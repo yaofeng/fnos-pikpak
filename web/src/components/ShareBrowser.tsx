@@ -247,7 +247,7 @@ export default function ShareBrowser({
         setStack(skip ? [{ id: skip.id, name: skip.name }] : [])
         setRootSkipped(Boolean(skip))
         setQ('')
-        if (skip) void loadFolder(skip.id, info.share_id)
+        if (skip) void loadFolder(skip.id, info.share_id, { force: opts?.force })
         setNeedPass(false)
         setPassCode(code)
         callbacks.current.onState?.({ title: name, passCode: code, protected: info.protected, owner: info.owner ?? '' })
@@ -292,19 +292,24 @@ export default function ShareBrowser({
     writeDir<ShareCacheEntry>(key, { ...prev, items: rows, token: '' })
   }
 
-  async function loadFolder(parentId: string, sid = shareId) {
+  async function loadFolder(parentId: string, sid = shareId, opts?: { force?: boolean }) {
     const key = shareDirKey(cacheSource, parentId)
-    const cached = readDir<ShareCacheEntry>(key)
-    if (cached) {
-      // A hit repaints outright and settles the loading flag an orphaned
-      // request was still holding: a replay never spins. A stale one gets a
-      // quiet refresh behind the replayed rows; a fresh one is done.
-      reqId.current++
-      setLoading(false)
-      setItems(cached.entry.value.items ?? [])
-      setQ('')
-      if (!cached.fresh) void refreshFolder(key, parentId, sid, reqId.current)
-      return
+    // force skips the replay and fetches outright, so a 刷新 that already
+    // refetched the root cannot then show a day-old skip folder from the
+    // cache — the refreshed listing must be the fetched one.
+    if (!opts?.force) {
+      const cached = readDir<ShareCacheEntry>(key)
+      if (cached) {
+        // A hit repaints outright and settles the loading flag an orphaned
+        // request was still holding: a replay never spins. A stale one gets a
+        // quiet refresh behind the replayed rows; a fresh one is done.
+        reqId.current++
+        setLoading(false)
+        setItems(cached.entry.value.items ?? [])
+        setQ('')
+        if (!cached.fresh) void refreshFolder(key, parentId, sid, reqId.current)
+        return
+      }
     }
     const id = ++reqId.current
     setLoading(true)
