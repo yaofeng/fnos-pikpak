@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { apiDownload, apiGet, apiPut, apiUploadJSON } from '../api'
+import { ApiError, apiDownload, apiGet, apiPut, apiUploadJSON } from '../api'
 import { restoreSummary, type RestoreResult } from '../backup'
 import { formatSize } from '../files'
 import { askPath, hostAvailable, pickDirectory } from '../fnosSdk'
 import { changedSettings, globalSettingKeys, pickSettings, userSettingKeys, type SettingValues } from '../settings'
 import { AccountSection } from '../components/AccountSection'
 import { getLang, makeT } from '../i18n'
-import { notifyError } from '../toast'
+import { notify, notifyError } from '../toast'
 
 type Me = { uid: number; bound: boolean; display_name: string }
 
@@ -87,9 +87,7 @@ export default function Settings() {
   const [folders, setFolders] = useState<Folder[]>([])
   const [diag, setDiag] = useState<Diag | null>(null)
   const [saving, setSaving] = useState('')
-  const [saved, setSaved] = useState('')
   const [backupBusy, setBackupBusy] = useState('')
-  const [backupNote, setBackupNote] = useState('')
   const backupFile = useRef<HTMLInputElement>(null)
   // Baseline = what the server currently holds, so a save only sends edits.
   const baseline = useRef<{ global: SettingValues; user: SettingValues }>({ global: {}, user: {} })
@@ -123,11 +121,10 @@ export default function Settings() {
   // One 保存 button covers the whole page: each scope is sent only when one of
   // its keys changed, so a save never rewrites settings the user did not touch.
   async function saveAll() {
-    setSaved('')
     const userPatch = changedSettings(baseline.current.user, pickSettings(userSettings, userSettingKeys))
     const globalPatch = changedSettings(baseline.current.global, pickSettings(globalSettings, globalSettingKeys))
     if (Object.keys(userPatch).length === 0 && Object.keys(globalPatch).length === 0) {
-      setSaved(t('settings.no_changes'))
+      notify(t('settings.no_changes'), 'ok')
       return
     }
     setSaving('save')
@@ -157,9 +154,11 @@ export default function Settings() {
         notes.push(makeT(savedLang)('settings.saved'))
         if ('download_concurrency' in globalPatch) notes.push(makeT(savedLang)('settings.concurrency_restart'))
       }
-      setSaved(notes.join(savedLang === 'en' ? '; ' : '；'))
+      // One-shot success receipts ride the notification center like every
+      // other notice; no inline copy lingers on the page.
+      notify(notes.join(savedLang === 'en' ? '; ' : '；'), 'ok')
     } catch (e) {
-      notifyError((e as Error).message)
+      if (!(e instanceof ApiError)) notifyError((e as Error).message)
     } finally {
       setSaving('')
     }
@@ -180,7 +179,6 @@ export default function Settings() {
   }
 
   async function exportBackup() {
-    setBackupNote('')
     setBackupBusy('export')
     try {
       const { blob, filename } = await apiDownload('backup')
@@ -195,24 +193,23 @@ export default function Settings() {
       // Revoking immediately can cancel the save in some browsers; give the
       // download a moment to start.
       setTimeout(() => URL.revokeObjectURL(url), 1000)
-      setBackupNote(t('backup.exported').replace('{name}', filename))
+      notify(t('backup.exported').replace('{name}', filename), 'ok')
     } catch (e) {
-      notifyError((e as Error).message)
+      if (!(e instanceof ApiError)) notifyError((e as Error).message)
     } finally {
       setBackupBusy('')
     }
   }
 
   async function restoreBackupFile(file: File) {
-    setBackupNote('')
     setBackupBusy('restore')
     try {
       const result = await apiUploadJSON<RestoreResult>('restore', await file.text())
-      setBackupNote(restoreSummary(result, lang))
+      notify(restoreSummary(result, lang), 'ok')
       // The restore may have overwritten settings this form is showing.
       await load()
     } catch (e) {
-      notifyError((e as Error).message)
+      if (!(e instanceof ApiError)) notifyError((e as Error).message)
     } finally {
       setBackupBusy('')
     }
@@ -227,12 +224,10 @@ export default function Settings() {
 
   function editUser(key: string, value: string) {
     setUserSettings((prev) => ({ ...prev, [key]: value }))
-    setSaved('')
   }
 
   function editGlobal(key: string, value: string) {
     setGlobalSettings((prev) => ({ ...prev, [key]: value }))
-    setSaved('')
   }
 
   const dirty =
@@ -241,8 +236,6 @@ export default function Settings() {
 
   return (
     <>
-      {saved && <p className="ok muted small">{saved}</p>}
-
       <p className="muted small">{t('settings.privacy_line').replace('{uid}', String(me?.uid ?? '—'))}</p>
       <AccountSection />
 
@@ -426,7 +419,6 @@ export default function Settings() {
           />
         </div>
         <p className="muted small">{t('backup.warning')}</p>
-        {backupNote && <p className="ok muted small">{backupNote}</p>}
       </section>
 
       <section className="card">
