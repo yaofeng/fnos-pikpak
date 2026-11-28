@@ -1,6 +1,6 @@
 import { TrimApp } from '@trimjs/web-app'
 import { useCallback, useEffect, useState } from 'react'
-import { apiGet, apiPost } from '../api'
+import { ApiError, apiGet, apiPost } from '../api'
 import { getLang, makeT } from '../i18n'
 import { notifyError } from '../toast'
 import { AccountSection } from '../components/AccountSection'
@@ -56,7 +56,7 @@ function GatewayCard() {
     try {
       setInfo(await apiGet<GatewayInfo>('gateway/info?probe=1'))
     } catch (e) {
-      notifyError((e as Error).message)
+      if (!(e instanceof ApiError)) notifyError((e as Error).message)
     }
   }, [])
 
@@ -267,7 +267,7 @@ function ProbesCard() {
       const res = await apiPost<{ results: ProbeResult[] }>('probes/run', {})
       setResults(res.results)
     } catch (e) {
-      notifyError((e as Error).message)
+      if (!(e instanceof ApiError)) notifyError((e as Error).message)
     } finally {
       setRunning(false)
     }
@@ -348,7 +348,7 @@ function ACLCard() {
       setPicked(paths)
       setResult(await apiPost<ACLProbeResponse>('fs/probe-acl', { paths, language: 'zh-CN' }))
     } catch (e) {
-      notifyError((e as Error).message)
+      if (!(e instanceof ApiError)) notifyError((e as Error).message)
     }
   }, [])
 
@@ -454,7 +454,9 @@ function UploadCard({ refresh }: { refresh: number }) {
         setConfig(c)
         setBound(c.bound)
       })
-      .catch((e: Error) => notifyError(e.message))
+      .catch((e: Error) => {
+        if (!(e instanceof ApiError)) notifyError(e.message)
+      })
   }, [refresh])
 
   async function upload(localPath: string) {
@@ -468,7 +470,7 @@ function UploadCard({ refresh }: { refresh: number }) {
         }),
       )
     } catch (e) {
-      notifyError((e as Error).message)
+      if (!(e instanceof ApiError)) notifyError((e as Error).message)
     } finally {
       setBusy(false)
     }
@@ -555,12 +557,23 @@ function UploadCard({ refresh }: { refresh: number }) {
 export default function Debug() {
   const t = makeT(getLang())
   const [health, setHealth] = useState<Health | null>(null)
+  // Set when the health check failed: the「检查中…」placeholder must not
+  // keep running forever after the fetch died — the toast carries the failure.
+  const [failed, setFailed] = useState(false)
   const [refresh, setRefresh] = useState(0)
 
   const loadHealth = useCallback(() => {
     apiGet<Health>('health')
-      .then(setHealth)
-      .catch((e: Error) => notifyError(e.message))
+      .then((h) => {
+        setHealth(h)
+        setFailed(false)
+      })
+      .catch((e: Error) => {
+        setFailed(true)
+        // The api layer already reported the ApiError itself; re-reporting it
+        // here would double-count the failure in the history.
+        if (!(e instanceof ApiError)) notifyError(e.message)
+      })
   }, [])
 
   useEffect(() => {
@@ -587,7 +600,7 @@ export default function Debug() {
 
       <section className="card">
         <h2>{t('debug.health')}</h2>
-        {!health && <p className="muted">{t('debug.checking')}</p>}
+        {!health && !failed && <p className="muted">{t('debug.checking')}</p>}
         {health && (
           <dl className="kv">
             <dt>{t('about.version')}</dt>

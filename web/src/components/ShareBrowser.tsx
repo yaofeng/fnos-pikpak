@@ -205,6 +205,10 @@ export default function ShareBrowser({
           return
         }
       }
+      // The API path owns the view from here: orphan any listing request a
+      // previous view left in flight, so its response cannot land after the
+      // refetch and paint subfolder rows over the fresh root.
+      reqId.current++
       setOpening(true)
       try {
         const base = favoriteId
@@ -334,7 +338,7 @@ export default function ShareBrowser({
         void open(passCode, { force: true })
         return
       }
-      notifyError((err as Error).message)
+      if (!(err instanceof ApiError)) notifyError((err as Error).message)
     } finally {
       if (id === reqId.current) setLoading(false)
     }
@@ -358,7 +362,7 @@ export default function ShareBrowser({
         void open(passCode, { force: true })
         return
       }
-      notifyError((err as Error).message)
+      if (!(err instanceof ApiError)) notifyError((err as Error).message)
     }
   }
 
@@ -468,7 +472,7 @@ export default function ShareBrowser({
       // Force: a cached view must not stand in for the session the server
       // just lost — the reopen has to reach the API to rebuild it.
       if (err instanceof ApiError && err.code === 'share_session_missing') void open(passCode, { force: true })
-      else notifyError((err as Error).message)
+      else if (!(err instanceof ApiError)) notifyError((err as Error).message)
     }
   }
 
@@ -501,7 +505,7 @@ export default function ShareBrowser({
       // Force: a cached view must not stand in for the session the server
       // just lost — the reopen has to reach the API to rebuild it.
       if (err instanceof ApiError && err.code === 'share_session_missing') void open(passCode, { force: true })
-      else notifyError((err as Error).message)
+      else if (!(err instanceof ApiError)) notifyError((err as Error).message)
     } finally {
       setBusy('')
     }
@@ -545,7 +549,7 @@ export default function ShareBrowser({
         stream_url: job.stream_url,
       })
     } catch (err) {
-      notifyError((err as Error).message)
+      if (!(err instanceof ApiError)) notifyError((err as Error).message)
     } finally {
       setBusy('')
     }
@@ -570,7 +574,7 @@ export default function ShareBrowser({
         notify(t('share.favorited'), 'ok')
       }
     } catch (err) {
-      notifyError((err as Error).message)
+      if (!(err instanceof ApiError)) notifyError((err as Error).message)
     } finally {
       setBusy('')
     }
@@ -601,7 +605,7 @@ export default function ShareBrowser({
       notify(await queueDownloads(copies, lang), 'ok')
       clearSelection()
     } catch (err) {
-      notifyError(downloadErrorMessage(err, lang))
+      if (!(err instanceof ApiError)) notifyError(downloadErrorMessage(err, lang))
     } finally {
       setBusy('')
     }
@@ -644,7 +648,7 @@ export default function ShareBrowser({
       )
       clearSelection()
     } catch (err) {
-      notifyError((err as Error).message)
+      if (!(err instanceof ApiError)) notifyError((err as Error).message)
     } finally {
       setBusy('')
     }

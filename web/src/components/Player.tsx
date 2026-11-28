@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { apiGet, basePath } from '../api'
+import { ApiError, apiGet, basePath } from '../api'
 import { getLang, makeT } from '../i18n'
 import { formatClock, guessMime, playPath } from '../player'
 import { reopenKey, shouldSkipReopen } from '../reopen'
@@ -38,6 +38,9 @@ export default function Player({
 }) {
   const t = makeT(getLang())
   const [info, setInfo] = useState<PlayInfo | null>(null)
+  // Set when the info fetch failed: the placeholder below must not keep
+  // claiming a load that already died — the toast carries the failure.
+  const [failed, setFailed] = useState(false)
   const [rate, setRate] = useState(1)
   const [unsupported, setUnsupported] = useState(false)
   const [time, setTime] = useState(0)
@@ -60,6 +63,7 @@ export default function Player({
     if (shouldSkipReopen(loadedKey.current, depsKey)) return
     let alive = true
     setInfo(null)
+    setFailed(false)
     if (streamURL) {
       // A signed URL needs no fetch: the load settles right here.
       loadedKey.current = depsKey
@@ -78,7 +82,10 @@ export default function Player({
       .catch((e: Error) => {
         if (alive) {
           loadedKey.current = depsKey
-          notifyError(e.message)
+          setFailed(true)
+          // The api layer already reported the ApiError itself; re-reporting
+          // it here would double-count the failure in the history.
+          if (!(e instanceof ApiError)) notifyError(e.message)
         }
       })
     return () => {
@@ -151,7 +158,7 @@ export default function Player({
           </div>
         </header>
 
-        {!info && <p className="muted">{t('player.loading')}</p>}
+        {!info && !failed && <p className="muted">{t('player.loading')}</p>}
         {unsupported && (
           <p className="notice">{t('player.unsupported').replace('{mime}', mime)}</p>
         )}

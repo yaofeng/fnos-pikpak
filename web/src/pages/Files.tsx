@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from 'react'
 import StatusBar from '../components/StatusBar'
-import { apiGet, apiPatch, apiPost, basePath } from '../api'
+import { ApiError, apiGet, apiPatch, apiPost, basePath } from '../api'
 import { accountLabel } from '../accounts'
 import { downloadErrorMessage, queueDownloads } from '../downloads'
 import { useAccounts } from '../AccountContext'
@@ -141,7 +141,9 @@ export default function Files() {
         setAccountErrors(page.account_errors ?? [])
         writeDir<CachedList>(cacheKeys.files(scope, folderKey, kind), { items: nextItems, token: nextToken })
       } catch (e) {
-        if (id === reqId.current) notifyError((e as Error).message)
+        // The api layer already reported the ApiError itself; re-reporting it
+        // here would double-count the failure in the notification history.
+        if (id === reqId.current && !(e instanceof ApiError)) notifyError((e as Error).message)
         // A stale request must not blank what a newer one already rendered.
         if (id === reqId.current && reset) setItems([])
       } finally {
@@ -175,7 +177,7 @@ export default function Files() {
         setAccountErrors(page.account_errors ?? [])
         writeDir<CachedList>(key, { items: page.items, token: page.next_page_token || '' })
       } catch (e) {
-        if (id === reqId.current) notifyError((e as Error).message)
+        if (id === reqId.current && !(e instanceof ApiError)) notifyError((e as Error).message)
       } finally {
         if (id === reqId.current) setLoading(false)
         quietInFlight.current.delete(key)
@@ -201,6 +203,9 @@ export default function Files() {
       itemsRef.current = cached.entry.value.items
       setItems(cached.entry.value.items)
       setToken(cached.entry.value.token)
+      // The replayed folder has no per-account failures of its own; keep the
+      // previous folder's lines from lingering until a fetch resets them.
+      setAccountErrors([])
       if (cached.fresh) {
         // A fresh hit owns the render outright: orphan any request still in
         // flight for the folder we left — its response would otherwise pass
@@ -302,7 +307,7 @@ export default function Files() {
       dropPrefix('files:')
       await fetchPage('', true)
     } catch (e) {
-      notifyError((e as Error).message)
+      if (!(e instanceof ApiError)) notifyError((e as Error).message)
     } finally {
       setBusy(false)
     }
@@ -319,7 +324,7 @@ export default function Files() {
       dropPrefix('files:')
       await fetchPage('', true)
     } catch (e) {
-      notifyError((e as Error).message)
+      if (!(e instanceof ApiError)) notifyError((e as Error).message)
     } finally {
       setBusy(false)
     }
@@ -350,7 +355,7 @@ export default function Files() {
       dropPrefix('files:')
       await fetchPage('', true)
     } catch (e) {
-      notifyError((e as Error).message)
+      if (!(e instanceof ApiError)) notifyError((e as Error).message)
     } finally {
       setBusy(false)
     }
@@ -373,7 +378,7 @@ export default function Files() {
       dropPrefix('files:')
       await fetchPage('', true)
     } catch (e) {
-      notifyError((e as Error).message)
+      if (!(e instanceof ApiError)) notifyError((e as Error).message)
     } finally {
       setBusy(false)
     }
@@ -405,7 +410,7 @@ export default function Files() {
       )
       clearSelection()
     } catch (e) {
-      notifyError(downloadErrorMessage(e, lang))
+      if (!(e instanceof ApiError)) notifyError(downloadErrorMessage(e, lang))
     } finally {
       setBusy(false)
     }
@@ -432,7 +437,7 @@ export default function Files() {
       })
       notify(t('files.queued_uploads').replace('{n}', String(res.created.length)), 'ok')
     } catch (e) {
-      notifyError((e as Error).message)
+      if (!(e instanceof ApiError)) notifyError((e as Error).message)
     } finally {
       setBusy(false)
     }
@@ -468,7 +473,7 @@ export default function Files() {
         dropPrefix('files:')
       await fetchPage('', true)
       } catch (e) {
-        notifyError((e as Error).message)
+        if (!(e instanceof ApiError)) notifyError((e as Error).message)
       } finally {
         setBusy(false)
       }
