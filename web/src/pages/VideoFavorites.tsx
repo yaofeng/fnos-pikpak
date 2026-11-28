@@ -18,6 +18,7 @@ import {
   type VideoFavoriteGroup,
 } from '../videoFavorites'
 import { waitForVideoJob } from '../videoPrepare'
+import { notify, notifyError } from '../toast'
 import { getLang, makeT } from '../i18n'
 
 type PlayTarget = { file_id: string; name: string; stream_url: string }
@@ -48,8 +49,6 @@ export default function VideoFavorites() {
   const t = makeT(lang)
   const [items, setItems] = useState<VideoFavorite[] | null>(null)
   const [loading, setLoading] = useState(false)
-  const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState('')
   const [playing, setPlaying] = useState<PlayTarget | null>(null)
   // 我的文件 opens in the large-icon view; 视频收藏夹 does the same.
@@ -60,12 +59,11 @@ export default function VideoFavorites() {
 
   const load = useCallback(async () => {
     setLoading(true)
-    setError('')
     try {
       const body = await apiGet<{ items: VideoFavorite[] }>('video-favorites')
       setItems(body.items ?? [])
     } catch (err) {
-      setError((err as Error).message)
+      notifyError((err as Error).message)
       setItems([])
     } finally {
       setLoading(false)
@@ -89,21 +87,18 @@ export default function VideoFavorites() {
   }
 
   function playInline(target: PlayTarget) {
-    setNotice('')
     setPlaying(target)
   }
 
   // handToIINA opens the external player with the original link the server
   // supplied for 播放器 = IINA; nothing goes through this app.
-  function handToIINA(directURL: string, notice: string) {
+  function handToIINA(directURL: string, message: string) {
     openIINA(directURL)
-    setNotice(notice)
+    notify(message, 'ok')
   }
 
   async function preview(f: VideoFavorite) {
     setBusy('preview')
-    setError('')
-    setNotice('')
     try {
       const got = await apiPost<{ stream_url: string; direct_url?: string }>('videos/preview', {
         video_favorite_id: f.id,
@@ -114,7 +109,7 @@ export default function VideoFavorites() {
       }
       playInline({ file_id: f.file_id, name: f.display_name || f.name, stream_url: got.stream_url })
     } catch (err) {
-      setError((err as Error).message)
+      notifyError((err as Error).message)
     } finally {
       setBusy('')
     }
@@ -122,8 +117,7 @@ export default function VideoFavorites() {
 
   async function fullPlay(f: VideoFavorite) {
     setBusy('prepare')
-    setError('')
-    setNotice(f.restored ? t('vfav.opening_restored') : t('vfav.restoring'))
+    notify(f.restored ? t('vfav.opening_restored') : t('vfav.restoring'), 'ok')
     try {
       const started = await apiPost<{ job_id: string }>('videos/prepare', { video_favorite_id: f.id })
       const job = await waitForVideoJob(started.job_id, {
@@ -143,8 +137,7 @@ export default function VideoFavorites() {
       // The prepare recorded the restored copy, so the tile now earns its check badge.
       void load()
     } catch (err) {
-      setError((err as Error).message)
-      setNotice('')
+      notifyError((err as Error).message)
     } finally {
       setBusy('')
     }
@@ -155,8 +148,7 @@ export default function VideoFavorites() {
   async function download(list: VideoFavorite[]) {
     if (list.length === 0) return
     setBusy('download')
-    setError('')
-    setNotice(t('vfav.restoring_for_download').replace('{n}', String(list.length)))
+    notify(t('vfav.restoring_for_download').replace('{n}', String(list.length)), 'ok')
     try {
       // Each prepare job reports the account its restored copy lives on;
       // queue the download for exactly that account, so the job never
@@ -169,12 +161,11 @@ export default function VideoFavorites() {
         })
         if (job.file_id) copies.push({ file_id: job.file_id, account_id: job.account_id ?? '' })
       }
-      setNotice(await queueDownloads(copies, lang))
+      notify(await queueDownloads(copies, lang), 'ok')
       clear()
       void load()
     } catch (err) {
-      setError(downloadErrorMessage(err, lang))
-      setNotice('')
+      notifyError(downloadErrorMessage(err, lang))
     } finally {
       setBusy('')
     }
@@ -188,13 +179,12 @@ export default function VideoFavorites() {
     const label = next.trim()
     if (!label || label === group.label) return
     setBusy('group')
-    setError('')
     try {
       await apiPatch('video-favorites/groups', { from_key: group.key, label })
       await load()
-      setNotice(t('vfav.group_renamed').replace('{label}', label))
+      notify(t('vfav.group_renamed').replace('{label}', label), 'ok')
     } catch (err) {
-      setError((err as Error).message)
+      notifyError((err as Error).message)
     } finally {
       setBusy('')
     }
@@ -205,19 +195,19 @@ export default function VideoFavorites() {
     setDragging(null)
     if (!fav || groupKeyOf(fav) === target.key) return
     setBusy('group')
-    setError('')
     try {
       await apiPatch(`video-favorites/${fav.id}`, { group_label: target.label })
       setItems((prev) =>
         (prev ?? []).map((f) => (f.id === fav.id ? { ...f, group_label: target.label } : f)),
       )
-      setNotice(
+      notify(
         t('vfav.moved_to')
           .replace('{name}', fav.display_name || fav.name)
           .replace('{target}', target.label),
+        'ok',
       )
     } catch (err) {
-      setError((err as Error).message)
+      notifyError((err as Error).message)
     } finally {
       setBusy('')
     }
@@ -229,13 +219,12 @@ export default function VideoFavorites() {
     const next = window.prompt(t('favorites.rename_prompt'), f.display_name || f.name)
     if (next === null) return
     setBusy('rename')
-    setError('')
     try {
       await apiPatch(`video-favorites/${f.id}`, { name: next.trim() })
       patchLocal(f.id, next.trim())
-      setNotice(next.trim() ? t('favorites.renamed') : t('favorites.name_restored'))
+      notify(next.trim() ? t('favorites.renamed') : t('favorites.name_restored'), 'ok')
     } catch (err) {
-      setError((err as Error).message)
+      notifyError((err as Error).message)
     } finally {
       setBusy('')
     }
@@ -249,14 +238,13 @@ export default function VideoFavorites() {
         : t('vfav.count_label').replace('{n}', String(list.length))
     if (!window.confirm(t('vfav.confirm_remove').replace('{label}', label))) return
     setBusy('remove')
-    setError('')
     try {
       for (const f of list) await apiDelete(`video-favorites/${f.id}`)
       setItems((prev) => (prev ?? []).filter((f) => !list.some((gone) => gone.id === f.id)))
       clear()
-      setNotice(t('favorites.removed').replace('{label}', label))
+      notify(t('favorites.removed').replace('{label}', label), 'ok')
     } catch (err) {
-      setError((err as Error).message)
+      notifyError((err as Error).message)
     } finally {
       setBusy('')
     }
@@ -319,8 +307,6 @@ export default function VideoFavorites() {
       </div>
 
       <div className="file-body">
-        {error && <p className="error">{error}</p>}
-
         {items === null || (loading && items.length === 0) ? (
         <p className="muted">{t('common.loading')}</p>
       ) : items.length === 0 ? (
@@ -459,11 +445,7 @@ export default function VideoFavorites() {
       )}
       </div>
 
-      <StatusBar
-        selected={picked.length}
-        total={(items ?? []).length}
-        notice={notice}
-      />
+      <StatusBar selected={picked.length} total={(items ?? []).length} />
 
       {playing && (
         <Player

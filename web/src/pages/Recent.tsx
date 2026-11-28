@@ -6,6 +6,7 @@ import AccountSwitcher from '../components/AccountSwitcher'
 import FileTable from '../components/FileTable'
 import { RefreshIcon } from '../components/icons'
 import { cacheKeys, readCache, resetCache, writeCache } from '../listCache'
+import { notifyError } from '../toast'
 import { getLang, makeT } from '../i18n'
 import type { FileItem } from '../files'
 
@@ -20,7 +21,6 @@ export default function Recent() {
   const [items, setItems] = useState<FileItem[]>([])
   const [token, setToken] = useState('')
   const [loading, setLoading] = useState(false)
-  const [error, setError] = useState('')
   const [accountErrors, setAccountErrors] = useState<AccountError[]>([])
   const reqId = useRef(0)
   const itemsRef = useRef<FileItem[]>([])
@@ -33,7 +33,6 @@ export default function Recent() {
     async (pageToken: string, reset: boolean) => {
       const id = ++reqId.current
       setLoading(true)
-      setError('')
       try {
         // A concrete scope pins the listing to that account; 'all' keeps the
         // bare path, so the merged request stays parameter-free like 2.0's.
@@ -49,7 +48,7 @@ export default function Recent() {
         setAccountErrors(page.account_errors ?? [])
         writeCache<CachedList>(cacheKeys.recent(scope), { items: nextItems, token: nextToken })
       } catch (e) {
-        if (id === reqId.current) setError((e as Error).message)
+        if (id === reqId.current) notifyError((e as Error).message)
       } finally {
         if (id === reqId.current) setLoading(false)
       }
@@ -123,7 +122,6 @@ export default function Recent() {
       </div>
       <p className="muted small">{t('recent.hint')}</p>
 
-      {error && <p className="error">{error}</p>}
       {/* One line per account whose page could not load: its rows are simply
           missing, so the failure has to say itself. */}
       {accountErrors.length > 0 && (
@@ -138,7 +136,7 @@ export default function Recent() {
             .join(lang === 'en' ? '; ' : '；')}
         </p>
       )}
-      {!loading && items.length === 0 && !error && <p className="muted">{t('common.empty')}</p>}
+      {!loading && items.length === 0 && <p className="muted">{t('common.empty')}</p>}
       {items.length > 0 && <FileTable items={items} accountOf={accountOf} />}
       <div ref={sentinel} className="sentinel" />
       {loading && <p className="muted">{t('common.loading')}</p>}

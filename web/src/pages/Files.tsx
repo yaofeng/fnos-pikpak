@@ -26,7 +26,7 @@ import { askPath, hostAvailable, pickFiles } from '../fnosSdk'
 import { deletePlan, type DeleteMode } from '../deleteFlow'
 import { dropPrefix, readDir, writeDir } from '../dirCache'
 import { cacheKeys } from '../listCache'
-import { notifyError } from '../toast'
+import { notify, notifyError } from '../toast'
 import { useFileSelection } from '../useFileSelection'
 import { useMarquee } from '../useMarquee'
 import {
@@ -72,8 +72,6 @@ export default function Files() {
   const [items, setItems] = useState<FileItem[]>([])
   const [token, setToken] = useState('')
   const [loading, setLoading] = useState(false)
-  const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
   // Accounts whose page of a merged listing failed; single-account listings
   // leave it empty.
   const [accountErrors, setAccountErrors] = useState<AccountError[]>([])
@@ -126,7 +124,6 @@ export default function Files() {
     async (pageToken: string, reset: boolean) => {
       const id = ++reqId.current
       setLoading(true)
-      setError('')
       // filesQuery emits the scope's account/seg/parent_id/kind pairs; limit
       // and the pagination token append after it, keeping the single-account
       // parameter set identical to 2.0.0's.
@@ -144,7 +141,7 @@ export default function Files() {
         setAccountErrors(page.account_errors ?? [])
         writeDir<CachedList>(cacheKeys.files(scope, folderKey, kind), { items: nextItems, token: nextToken })
       } catch (e) {
-        if (id === reqId.current) setError((e as Error).message)
+        if (id === reqId.current) notifyError((e as Error).message)
         // A stale request must not blank what a newer one already rendered.
         if (id === reqId.current && reset) setItems([])
       } finally {
@@ -158,7 +155,7 @@ export default function Files() {
   // replaces the whole listing exactly like fetchPage('', true) on success —
   // same URL, cache write, items/token/accountErrors update — but quiet: the
   // loading flag stays off so the replayed rows never blank, and a failure
-  // only toasts (the inline error line goes in a later migration). Bumping
+  // only toasts. Bumping
   // reqId discards both this response and any fetchPage it superseded; the
   // guarded setLoading(false) in finally only clears a flag a superseded
   // fetchPage can no longer clear itself.
@@ -305,7 +302,7 @@ export default function Files() {
       dropPrefix('files:')
       await fetchPage('', true)
     } catch (e) {
-      setError((e as Error).message)
+      notifyError((e as Error).message)
     } finally {
       setBusy(false)
     }
@@ -322,7 +319,7 @@ export default function Files() {
       dropPrefix('files:')
       await fetchPage('', true)
     } catch (e) {
-      setError((e as Error).message)
+      notifyError((e as Error).message)
     } finally {
       setBusy(false)
     }
@@ -348,12 +345,12 @@ export default function Files() {
         const res = await apiPost<{ pending: boolean }>(withAccount(plan.path, acct), { ids: acctIds })
         if (res.pending) pending = true
       }
-      setNotice(pending ? t('common.submitted') : plan.notice)
+      notify(pending ? t('common.submitted') : plan.notice, 'ok')
       clearSelection()
       dropPrefix('files:')
       await fetchPage('', true)
     } catch (e) {
-      setError((e as Error).message)
+      notifyError((e as Error).message)
     } finally {
       setBusy(false)
     }
@@ -370,13 +367,13 @@ export default function Files() {
         ids: move.ids,
         to_parent_id: destId,
       })
-      setNotice(res.pending ? t('common.submitted') : move.mode === 'move' ? t('files.moved') : t('files.copied'))
+      notify(res.pending ? t('common.submitted') : move.mode === 'move' ? t('files.moved') : t('files.copied'), 'ok')
       setMove(null)
       clearSelection()
       dropPrefix('files:')
       await fetchPage('', true)
     } catch (e) {
-      setError((e as Error).message)
+      notifyError((e as Error).message)
     } finally {
       setBusy(false)
     }
@@ -388,7 +385,7 @@ export default function Files() {
       return f && !isFolder(f)
     })
     if (!fileIDs.length) {
-      setError(t('files.folder_download_unsupported'))
+      notifyError(t('files.folder_download_unsupported'))
       return
     }
     setBusy(true)
@@ -399,15 +396,16 @@ export default function Files() {
       // stamp, single-account rows fall back to the scope — so the queue acts
       // on the same drives the listing came from.
       const rowOf = new Map(items.map((f) => [f.id, f]))
-      setNotice(
+      notify(
         await queueDownloads(
           fileIDs.map((file_id) => ({ file_id, account_id: rowOf.get(file_id)?.account_id || scope })),
           lang,
         ),
+        'ok',
       )
       clearSelection()
     } catch (e) {
-      setError(downloadErrorMessage(e, lang))
+      notifyError(downloadErrorMessage(e, lang))
     } finally {
       setBusy(false)
     }
@@ -432,9 +430,9 @@ export default function Files() {
         local_paths: paths,
         parent_id: folderId,
       })
-      setNotice(t('files.queued_uploads').replace('{n}', String(res.created.length)))
+      notify(t('files.queued_uploads').replace('{n}', String(res.created.length)), 'ok')
     } catch (e) {
-      setError((e as Error).message)
+      notifyError((e as Error).message)
     } finally {
       setBusy(false)
     }
@@ -452,7 +450,7 @@ export default function Files() {
     dragged.current = null
     if (!f) return
     if (destId === f.id) {
-      setError(t('files.move_into_self'))
+      notifyError(t('files.move_into_self'))
       return
     }
     const ids = selected.has(f.id) ? [...selected] : [f.id]
@@ -464,13 +462,13 @@ export default function Files() {
           ids,
           to_parent_id: destId ?? '',
         })
-        setNotice(res.pending ? t('common.submitted') : t('files.moved'))
+        notify(res.pending ? t('common.submitted') : t('files.moved'), 'ok')
         setMove(null)
         clearSelection()
         dropPrefix('files:')
       await fetchPage('', true)
       } catch (e) {
-        setError((e as Error).message)
+        notifyError((e as Error).message)
       } finally {
         setBusy(false)
       }
@@ -614,7 +612,6 @@ export default function Files() {
         </div>
       </div>
 
-      {error && <p className="error">{error}</p>}
       {/* One line per account whose page of a merged listing failed: its rows
           are simply missing, so the failure has to say itself. */}
       {accountErrors.length > 0 && (
@@ -630,7 +627,7 @@ export default function Files() {
         </p>
       )}
 
-      {!loading && shown.length === 0 && !error && (
+      {!loading && shown.length === 0 && (
         <p className="muted">{items.length === 0 ? t('files.empty_folder') : t('files.no_match')}</p>
       )}
 
@@ -690,7 +687,7 @@ export default function Files() {
         {loading && <p className="muted">{t('common.loading')}</p>}
       </div>
 
-      <StatusBar selected={selectedIds.length} total={shown.length} notice={notice} />
+      <StatusBar selected={selectedIds.length} total={shown.length} />
 
       {menu && (
         <div className="context-menu" style={{ left: menu.x, top: menu.y }}>

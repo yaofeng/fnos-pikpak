@@ -13,6 +13,7 @@ import {
   taskTitle,
   type OfflineTask,
 } from '../tasks'
+import { notify, notifyError } from '../toast'
 import { getLang, makeT } from '../i18n'
 
 type AccountError = { account_id: string; account_name?: string; error: string }
@@ -32,8 +33,6 @@ export default function Tasks() {
   const { accounts, byId, scope, setCurrent } = useAccounts()
   const [items, setItems] = useState<OfflineTask[]>([])
   const [loading, setLoading] = useState(false)
-  const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
   const [accountErrors, setAccountErrors] = useState<AccountError[]>([])
   const [link, setLink] = useState('')
   const [busy, setBusy] = useState('')
@@ -57,14 +56,13 @@ export default function Tasks() {
       const page = await apiGet<{ items?: OfflineTask[]; account_errors?: AccountError[] }>(
         withScope('tasks', scope),
       )
-      // A newer load superseded this one; the winner owns the error and
-      // loading state too, so a dropped response touches neither.
+      // A newer load superseded this one; the winner owns the loading state
+      // too, so a dropped response touches neither.
       if (id !== reqId.current) return
       setItems(page.items ?? [])
       setAccountErrors(page.account_errors ?? [])
-      setError('')
     } catch (e) {
-      if (id === reqId.current) setError((e as Error).message)
+      if (id === reqId.current) notifyError((e as Error).message)
     } finally {
       if (id === reqId.current) setLoading(false)
     }
@@ -110,7 +108,6 @@ export default function Tasks() {
     const text = link.trim()
     if (!text) return
     setBusy('create')
-    setError('')
     try {
       // A concrete scope pins the new task to that account; 'all' leaves the
       // path bare, so the server picks the account for us (random rotation
@@ -121,13 +118,14 @@ export default function Tasks() {
         parent_id: '',
       })
       setLink('')
-      setNotice(
+      notify(
         t('tasks.created_via')
           .replace('{name}', accountLabel(byId, res.account_id, res.account_name, lang)),
+        'ok',
       )
       await load()
     } catch (e) {
-      setError((e as Error).message)
+      notifyError((e as Error).message)
     } finally {
       setBusy('')
     }
@@ -139,10 +137,10 @@ export default function Tasks() {
       // The merged listing knows which account owns the task; retrying it
       // anywhere else would be a 404 on that account.
       await apiPost(`tasks/${task.id}/retry?account=${encodeURIComponent(task.account_id ?? '')}`, {})
-      setNotice(t('tasks.retry_submitted'))
+      notify(t('tasks.retry_submitted'), 'ok')
       await load()
     } catch (e) {
-      setError((e as Error).message)
+      notifyError((e as Error).message)
     } finally {
       setBusy('')
     }
@@ -164,7 +162,7 @@ export default function Tasks() {
       }
       await load()
     } catch (e) {
-      setError((e as Error).message)
+      notifyError((e as Error).message)
     } finally {
       setBusy('')
     }
@@ -177,10 +175,10 @@ export default function Tasks() {
       // Same shape as the list: a concrete scope clears only that account's
       // finished tasks, 'all' keeps the bare path for every account.
       const res = await apiPost<{ deleted?: number }>(withScope('tasks/clear', scope), {})
-      setNotice(res.deleted ? t('tasks.cleared').replace('{n}', String(res.deleted)) : t('tasks.nothing_to_clear'))
+      notify(res.deleted ? t('tasks.cleared').replace('{n}', String(res.deleted)) : t('tasks.nothing_to_clear'), 'ok')
       await load()
     } catch (e) {
-      setError((e as Error).message)
+      notifyError((e as Error).message)
     } finally {
       setBusy('')
     }
@@ -227,7 +225,6 @@ export default function Tasks() {
         {t('tasks.delete_files_flag')}
       </label>
 
-      {error && <p className="error">{error}</p>}
       {/* One line per account whose task page could not load: its rows are
           simply missing, so the failure has to say itself. */}
       {accountErrors.length > 0 && (
@@ -242,8 +239,6 @@ export default function Tasks() {
             .join(lang === 'en' ? '; ' : '；')}
         </p>
       )}
-      {notice && <p className="ok small">{notice}</p>}
-
       {items.length === 0 && !loading && <p className="muted">{t('tasks.empty')}</p>}
 
       <ul className="transfer-list">

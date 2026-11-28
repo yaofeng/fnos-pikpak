@@ -21,6 +21,7 @@ import {
   type Sample,
   type TransferJob,
 } from '../transfers'
+import { notifyError } from '../toast'
 import { getLang, makeT } from '../i18n'
 
 type Kind = 'downloads' | 'uploads'
@@ -35,7 +36,6 @@ export default function Transfers() {
   const [downloads, setDownloads] = useState<TransferJob[]>([])
   const [uploads, setUploads] = useState<TransferJob[]>([])
   const [speeds, setSpeeds] = useState<Record<string, number>>({})
-  const [error, setError] = useState('')
   const [busy, setBusy] = useState('')
   const [loading, setLoading] = useState(false)
 
@@ -57,9 +57,8 @@ export default function Transfers() {
       setSpeeds((prev) => ({ ...prev, ...fresh }))
       if (kind === 'downloads') setDownloads(items)
       else setUploads(items)
-      setError('')
     } catch (e) {
-      setError((e as Error).message)
+      notifyError((e as Error).message)
     } finally {
       setLoading(false)
     }
@@ -100,7 +99,7 @@ export default function Transfers() {
       await apiPost(`${kind}/${job.id}/${action}`, {})
       await load(kind)
     } catch (e) {
-      setError((e as Error).message)
+      notifyError((e as Error).message)
     } finally {
       setBusy('')
     }
@@ -118,7 +117,7 @@ export default function Transfers() {
       samples.current.delete(job.id)
       await load(kind)
     } catch (e) {
-      setError((e as Error).message)
+      notifyError((e as Error).message)
     } finally {
       setBusy('')
     }
@@ -150,8 +149,6 @@ export default function Transfers() {
           </button>
         </div>
       </div>
-
-      {error && <p className="error">{error}</p>}
 
       <p className="muted small">
         {tab === 'downloads' ? t('transfers.hint_downloads') : t('transfers.hint_uploads')}

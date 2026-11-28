@@ -8,6 +8,7 @@ import FileTable from '../components/FileTable'
 import { RefreshIcon, RestoreIcon, TrashIcon } from '../components/icons'
 import { groupByAccount, trashQuery, type FileItem } from '../files'
 import { cacheKeys, dropCachePrefix, readCache, resetCache, writeCache } from '../listCache'
+import { notify, notifyError } from '../toast'
 import { getLang, makeT } from '../i18n'
 import { useFileSelection } from '../useFileSelection'
 import { useMarquee } from '../useMarquee'
@@ -32,8 +33,6 @@ export default function Trash() {
   const [items, setItems] = useState<FileItem[]>([])
   const [token, setToken] = useState('')
   const [loading, setLoading] = useState(false)
-  const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
   // Accounts whose page of a merged listing failed; single-account listings
   // leave it empty.
   const [accountErrors, setAccountErrors] = useState<AccountError[]>([])
@@ -56,7 +55,6 @@ export default function Trash() {
     async (pageToken: string, reset: boolean) => {
       const id = ++reqId.current
       setLoading(true)
-      setError('')
       try {
         // trashQuery emits the scope's account pair; the pagination token
         // rides in it, keeping the single-account parameter set identical to
@@ -72,7 +70,7 @@ export default function Trash() {
         writeCache<CachedList>(cacheKeys.trash(scope), { items: nextItems, token: nextToken })
         if (reset) clearSelection()
       } catch (e) {
-        if (id === reqId.current) setError((e as Error).message)
+        if (id === reqId.current) notifyError((e as Error).message)
       } finally {
         if (id === reqId.current) setLoading(false)
       }
@@ -155,19 +153,20 @@ export default function Trash() {
         const res = await apiPost<{ pending: boolean }>(withAccount(`files/${action}`, acct), { ids: acctIds })
         if (res.pending) pending = true
       }
-      setNotice(
+      notify(
         pending
           ? t('common.submitted')
           : action === 'untrash'
             ? t('trash.restored')
             : t('files.notice_deleted'),
+        'ok',
       )
       // The other scopes' cached listings show the rows we just restored or
       // purged; drop them so returning to those scopes refetches.
       dropCachePrefix('trash:')
       await fetchPage('', true)
     } catch (e) {
-      setError((e as Error).message)
+      notifyError((e as Error).message)
     } finally {
       setBusy(false)
     }
@@ -179,11 +178,11 @@ export default function Trash() {
     setBusy(true)
     try {
       const res = await apiPost<{ pending: boolean }>(withAccount('trash/empty', accountId), {})
-      setNotice(res.pending ? t('trash.empty_submitted') : t('trash.emptied'))
+      notify(res.pending ? t('trash.empty_submitted') : t('trash.emptied'), 'ok')
       dropCachePrefix('trash:')
       await fetchPage('', true)
     } catch (e) {
-      setError((e as Error).message)
+      notifyError((e as Error).message)
     } finally {
       setBusy(false)
     }
@@ -239,7 +238,6 @@ export default function Trash() {
         </button>
       </div>
 
-      {error && <p className="error">{error}</p>}
       {/* One line per account whose page of a merged listing failed: its rows
           are simply missing, so the failure has to say itself. */}
       {accountErrors.length > 0 && (
@@ -255,7 +253,7 @@ export default function Trash() {
         </p>
       )}
 
-      {!loading && items.length === 0 && !error && <p className="muted">{t('trash.empty_state')}</p>}
+      {!loading && items.length === 0 && <p className="muted">{t('trash.empty_state')}</p>}
 
       {items.length > 0 && (
         <div className="file-body" ref={bodyRef} onMouseDown={startMarquee}>
@@ -269,7 +267,7 @@ export default function Trash() {
         </div>
       )}
 
-      <StatusBar selected={ids.length} total={items.length} notice={notice} />
+      <StatusBar selected={ids.length} total={items.length} />
 
       <div ref={sentinel} className="sentinel" />
       {loading && <p className="muted">{t('common.loading')}</p>}
