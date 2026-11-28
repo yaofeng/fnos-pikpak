@@ -10,7 +10,7 @@ import { waitForVideoJob } from '../videoPrepare'
 import { filterFiles, isFolder, isVideo, sortFiles, thumbPath, type FileItem, type SortDir, type SortKey } from '../files'
 import { onlyFolderEntry, shareBadgeKind, shareDirKey } from '../shares'
 import { getLang, makeT } from '../i18n'
-import { notifyError } from '../toast'
+import { notify, notifyError } from '../toast'
 import { useFileSelection } from '../useFileSelection'
 import FileGrid from './FileGrid'
 import FileTable from './FileTable'
@@ -122,7 +122,6 @@ export default function ShareBrowser({
   const [owner, setOwner] = useState('')
   const [passCode, setPassCode] = useState('')
   const [needPass, setNeedPass] = useState(false)
-  const [openError, setOpenError] = useState('')
   const [opening, setOpening] = useState(false)
 
   const [items, setItems] = useState<FileItem[] | null>(null)
@@ -131,8 +130,6 @@ export default function ShareBrowser({
   // going "up" from that folder would only show a level with no choice.
   const [rootSkipped, setRootSkipped] = useState(false)
   const [loading, setLoading] = useState(false)
-  const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState('')
   const [playing, setPlaying] = useState<FileItem | null>(null)
   // directPlay carries a prepared copy's signed URL straight into the player.
@@ -184,9 +181,6 @@ export default function ShareBrowser({
         if (cached?.fresh) {
           const entry = cached.entry.value
           const name = entry.title || fallbackTitle.current || t('share.fallback_title')
-          setOpenError('')
-          setError('')
-          setNotice('')
           setShareId(entry.shareId ?? '')
           setTitle(name)
           setOwner(entry.owner ?? '')
@@ -212,9 +206,6 @@ export default function ShareBrowser({
         }
       }
       setOpening(true)
-      setOpenError('')
-      setError('')
-      setNotice('')
       try {
         const base = favoriteId
           ? `share?favorite_id=${favoriteId}`
@@ -255,14 +246,17 @@ export default function ShareBrowser({
         callbacks.current.onTitle?.(name)
       } catch (err) {
         const code2 = err instanceof ApiError ? err.code : ''
+        // A protected share's first open always answers pass_code_required:
+        // that is the form, not a failure to shout about. A wrong code reopens
+        // the form too, but the reason itself is spoken by a toast (the quiet
+        // read does not raise one), as is any other open failure.
         if (code2 === 'pass_code_required' || code2 === 'pass_code_wrong') {
+          if (code2 === 'pass_code_wrong') notifyError((err as Error).message)
           setNeedPass(true)
-          setOpenError((err as Error).message)
-          setItems(null)
         } else {
-          setOpenError((err as Error).message)
-          setItems(null)
+          notifyError((err as Error).message)
         }
+        setItems(null)
       } finally {
         setOpening(false)
       }
@@ -323,7 +317,6 @@ export default function ShareBrowser({
     }
     const id = ++reqId.current
     setLoading(true)
-    setError('')
     try {
       const page = await apiGet<SharePage>(
         `share/files?share_id=${encodeURIComponent(sid)}&parent_id=${encodeURIComponent(parentId)}`,
@@ -341,7 +334,7 @@ export default function ShareBrowser({
         void open(passCode, { force: true })
         return
       }
-      setError((err as Error).message)
+      notifyError((err as Error).message)
     } finally {
       if (id === reqId.current) setLoading(false)
     }
@@ -420,7 +413,10 @@ export default function ShareBrowser({
       const c = err instanceof ApiError ? err.code : ''
       if (c === 'pass_code_required' || c === 'pass_code_wrong') {
         setNeedPass(true)
-        setOpenError((err as Error).message)
+        // The quiet read raises no toast of its own: a wrong remembered code
+        // needs the reason spoken, while an expired session (required) just
+        // reopens the form.
+        if (c === 'pass_code_wrong') notifyError((err as Error).message)
       }
     }
   }
@@ -450,7 +446,7 @@ export default function ShareBrowser({
   // supplied for 播放器 = IINA. Nothing is proxied through this app.
   function handToIINA(directURL: string) {
     window.location.href = iinaURL(directURL)
-    setNotice(t('vfav.iina_hint'))
+    notify(t('vfav.iina_hint'), 'ok')
   }
 
   // preview plays the share's own stream: nothing is restored.
@@ -459,7 +455,6 @@ export default function ShareBrowser({
       enter(f)
       return
     }
-    setError('')
     try {
       const got = await apiGet<ShareFileUrls>(
         `share/file?share_id=${encodeURIComponent(shareId)}&file_id=${encodeURIComponent(f.id)}`,
@@ -473,7 +468,7 @@ export default function ShareBrowser({
       // Force: a cached view must not stand in for the session the server
       // just lost — the reopen has to reach the API to rebuild it.
       if (err instanceof ApiError && err.code === 'share_session_missing') void open(passCode, { force: true })
-      else setError((err as Error).message)
+      else notifyError((err as Error).message)
     }
   }
 
@@ -486,8 +481,6 @@ export default function ShareBrowser({
   async function restore(list: FileItem[]) {
     if (list.length === 0) return
     setBusy('restore')
-    setError('')
-    setNotice('')
     try {
       // The server rotates the restore across accounts; the response names
       // the account that took the copies. A per-account refusal travels in
@@ -497,17 +490,18 @@ export default function ShareBrowser({
         { share_id: shareId, file_ids: list.map((f) => f.id) },
       )
       const account = accountLabel(byId, res.account_id, res.account_name, lang)
-      setNotice(
+      notify(
         list.length === 1
           ? t('share.restored_one').replace('{name}', list[0].name).replace('{account}', account)
           : t('share.restored_many').replace('{n}', String(list.length)).replace('{account}', account),
+        'ok',
       )
       clearSelection()
     } catch (err) {
       // Force: a cached view must not stand in for the session the server
       // just lost — the reopen has to reach the API to rebuild it.
       if (err instanceof ApiError && err.code === 'share_session_missing') void open(passCode, { force: true })
-      else setError((err as Error).message)
+      else notifyError((err as Error).message)
     } finally {
       setBusy('')
     }
@@ -524,8 +518,7 @@ export default function ShareBrowser({
     const dir = stack
     const rows = items ?? []
     setBusy('prepare')
-    setError('')
-    setNotice(t('vfav.restoring'))
+    notify(t('vfav.restoring'), 'ok')
     try {
       const started = await apiPost<{ job_id: string }>('videos/prepare', {
         share_id: shareId,
@@ -551,10 +544,8 @@ export default function ShareBrowser({
         name: job.name || f.name,
         stream_url: job.stream_url,
       })
-      setNotice('')
     } catch (err) {
-      setError((err as Error).message)
-      setNotice('')
+      notifyError((err as Error).message)
     } finally {
       setBusy('')
     }
@@ -563,12 +554,11 @@ export default function ShareBrowser({
   async function toggleFavorite() {
     if (busy === 'favorite') return
     setBusy('favorite')
-    setError('')
     try {
       if (favoriteID) {
         await apiDelete(`share-favorites/${favoriteID}`)
         setFavoriteID(0)
-        setNotice(t('share.unfavorited'))
+        notify(t('share.unfavorited'), 'ok')
       } else {
         const created = await apiPost<{ id: number }>('share-favorites', {
           url: favoriteId ? undefined : url,
@@ -577,10 +567,10 @@ export default function ShareBrowser({
           pass_code: passCode,
         })
         setFavoriteID(created.id ?? 0)
-        setNotice(t('share.favorited'))
+        notify(t('share.favorited'), 'ok')
       }
     } catch (err) {
-      setError((err as Error).message)
+      notifyError((err as Error).message)
     } finally {
       setBusy('')
     }
@@ -592,8 +582,7 @@ export default function ShareBrowser({
     const videos = list.filter((f) => !isFolder(f) && isVideo(f))
     if (videos.length === 0) return
     setBusy('download')
-    setError('')
-    setNotice(t('vfav.restoring_for_download').replace('{n}', String(videos.length)))
+    notify(t('vfav.restoring_for_download').replace('{n}', String(videos.length)), 'ok')
     try {
       // Each copy lands on whichever account accepted the restore, and the
       // prepare job reports that account: queue the download for exactly it,
@@ -609,11 +598,10 @@ export default function ShareBrowser({
         })
         if (job.file_id) copies.push({ file_id: job.file_id, account_id: job.account_id ?? '' })
       }
-      setNotice(await queueDownloads(copies, lang))
+      notify(await queueDownloads(copies, lang), 'ok')
       clearSelection()
     } catch (err) {
-      setError(downloadErrorMessage(err, lang))
-      setNotice('')
+      notifyError(downloadErrorMessage(err, lang))
     } finally {
       setBusy('')
     }
@@ -628,8 +616,6 @@ export default function ShareBrowser({
     const dir = stack
     const rows = items ?? []
     setBusy('video-favorite')
-    setError('')
-    setNotice('')
     try {
       for (const f of list) {
         await apiPost('video-favorites', {
@@ -650,14 +636,15 @@ export default function ShareBrowser({
       if (stackRef.current === dir) {
         writeItems(dirKey(dir), rows.map((f) => (added.has(f.id) ? { ...f, favorited: true } : f)))
       }
-      setNotice(
+      notify(
         list.length === 1
           ? t('share.vfav_one').replace('{name}', list[0].name)
           : t('share.vfav_many').replace('{n}', String(list.length)),
+        'ok',
       )
       clearSelection()
     } catch (err) {
-      setError((err as Error).message)
+      notifyError((err as Error).message)
     } finally {
       setBusy('')
     }
@@ -679,7 +666,7 @@ export default function ShareBrowser({
             void open(passCode)
           }}
         >
-          <p className="muted">{openError || t('share.need_pass')}</p>
+          <p className="muted">{t('share.need_pass')}</p>
           <div className="dir-row">
             <input
               value={passCode}
@@ -695,8 +682,6 @@ export default function ShareBrowser({
         </form>
       ) : (
         <>
-          {openError && <p className="error">{openError}</p>}
-
           <div className="fm-nav">
             {onHome && (
               <button
@@ -862,8 +847,6 @@ export default function ShareBrowser({
             </div>
           </div>
 
-          {error && <p className="error">{error}</p>}
-
           {items !== null && shown.length === 0 && !loading && (
             <p className="muted">{(items?.length ?? 0) === 0 ? t('share.empty') : t('files.no_match')}</p>
           )}
@@ -892,7 +875,7 @@ export default function ShareBrowser({
             )}
           </div>
 
-          <StatusBar selected={ids.length} total={shown.length} notice={notice} />
+          <StatusBar selected={ids.length} total={shown.length} />
         </>
       )}
 

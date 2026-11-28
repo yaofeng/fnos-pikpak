@@ -1960,14 +1960,3 @@ a.btn-icon {
     padding: 0 16px;
   }
 }
-
-/* Action results ride the status bar instead of the page body, so a running
-   完整播放 or a favorite confirmation never pushes the file list down. */
-.status-note {
-  margin-left: auto;
-  padding-left: 16px;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}

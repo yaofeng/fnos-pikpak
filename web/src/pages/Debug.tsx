@@ -2,6 +2,7 @@ import { TrimApp } from '@trimjs/web-app'
 import { useCallback, useEffect, useState } from 'react'
 import { apiGet, apiPost } from '../api'
 import { getLang, makeT } from '../i18n'
+import { notifyError } from '../toast'
 import { AccountSection } from '../components/AccountSection'
 
 type Health = { ok: boolean; version: string; uid: number }
@@ -50,14 +51,12 @@ function GatewayCard() {
   const t = makeT(getLang())
   const [info, setInfo] = useState<GatewayInfo | null>(null)
   const [forged, setForged] = useState<{ header_count: number; duplicate_detected: boolean } | null>(null)
-  const [error, setError] = useState<string | null>(null)
 
   const load = useCallback(async () => {
-    setError(null)
     try {
       setInfo(await apiGet<GatewayInfo>('gateway/info?probe=1'))
     } catch (e) {
-      setError((e as Error).message)
+      notifyError((e as Error).message)
     }
   }, [])
 
@@ -66,7 +65,6 @@ function GatewayCard() {
   }, [load])
 
   async function testForged() {
-    setError(null)
     try {
       const res = await fetch(`api/gateway/forged?probe=${Date.now()}`, {
         method: 'POST',
@@ -74,7 +72,7 @@ function GatewayCard() {
       })
       setForged(await res.json())
     } catch (e) {
-      setError((e as Error).message)
+      notifyError((e as Error).message)
     }
   }
 
@@ -92,7 +90,6 @@ function GatewayCard() {
         </div>
       </div>
 
-      {error && <p className="error">{error}</p>}
       {info && (
         <dl className="kv">
           <dt>{t('debug.path')}</dt>
@@ -206,15 +203,13 @@ function RangeCard() {
   const tr = makeT(getLang())
   const [rows, setRows] = useState<RangeRow[]>([])
   const [running, setRunning] = useState(false)
-  const [error, setError] = useState<string | null>(null)
 
   async function run() {
     setRunning(true)
-    setError(null)
     try {
       setRows(await runRangeProbe(tr))
     } catch (e) {
-      setError((e as Error).message)
+      notifyError((e as Error).message)
     } finally {
       setRunning(false)
     }
@@ -231,7 +226,6 @@ function RangeCard() {
       <p className="muted">
         {tr('debug.range_hint')}
       </p>
-      {error && <p className="error">{error}</p>}
       {rows.length > 0 && (
         <table className="table">
           <thead>
@@ -265,17 +259,15 @@ function RangeCard() {
 function ProbesCard() {
   const t = makeT(getLang())
   const [results, setResults] = useState<ProbeResult[] | null>(null)
-  const [error, setError] = useState<string | null>(null)
   const [running, setRunning] = useState(false)
 
   async function run() {
     setRunning(true)
-    setError(null)
     try {
       const res = await apiPost<{ results: ProbeResult[] }>('probes/run', {})
       setResults(res.results)
     } catch (e) {
-      setError((e as Error).message)
+      notifyError((e as Error).message)
     } finally {
       setRunning(false)
     }
@@ -295,8 +287,7 @@ function ProbesCard() {
         </div>
       </div>
 
-      {error && <p className="error">{error}</p>}
-      {!results && !error && <p className="muted">{t('debug.not_run')}</p>}
+      {!results && <p className="muted">{t('debug.not_run')}</p>}
       {results && (
         <table className="table">
           <thead>
@@ -336,7 +327,6 @@ function ACLCard() {
   const [standalone, setStandalone] = useState(false)
   const [picked, setPicked] = useState<string[]>([])
   const [result, setResult] = useState<ACLProbeResponse | null>(null)
-  const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
     sdk
@@ -347,9 +337,8 @@ function ACLCard() {
 
   const pick = useCallback(async () => {
     const t = makeT(getLang())
-    setError(null)
     if (sdk.isStandaloneWeb) {
-      setError(t('debug.need_desktop_dir'))
+      notifyError(t('debug.need_desktop_dir'))
       return
     }
     try {
@@ -359,7 +348,7 @@ function ACLCard() {
       setPicked(paths)
       setResult(await apiPost<ACLProbeResponse>('fs/probe-acl', { paths, language: 'zh-CN' }))
     } catch (e) {
-      setError((e as Error).message)
+      notifyError((e as Error).message)
     }
   }, [])
 
@@ -372,7 +361,6 @@ function ACLCard() {
         </button>
       </div>
       {standalone && <p className="muted">{t('debug.not_in_desktop')}</p>}
-      {error && <p className="error">{error}</p>}
       {picked.length > 0 && (
         <p className="muted">
           {t('debug.picked')}<span className="mono">{picked.join(', ')}</span>
@@ -453,7 +441,6 @@ function UploadCard({ refresh }: { refresh: number }) {
   const [bound, setBound] = useState(false)
   const [parentId, setParentId] = useState('')
   const [report, setReport] = useState<UploadReport | null>(null)
-  const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [standalone, setStandalone] = useState(false)
 
@@ -467,12 +454,11 @@ function UploadCard({ refresh }: { refresh: number }) {
         setConfig(c)
         setBound(c.bound)
       })
-      .catch((e: Error) => setError(e.message))
+      .catch((e: Error) => notifyError(e.message))
   }, [refresh])
 
   async function upload(localPath: string) {
     setBusy(true)
-    setError(null)
     setReport(null)
     try {
       setReport(
@@ -482,16 +468,15 @@ function UploadCard({ refresh }: { refresh: number }) {
         }),
       )
     } catch (e) {
-      setError((e as Error).message)
+      notifyError((e as Error).message)
     } finally {
       setBusy(false)
     }
   }
 
   async function pickAndUpload() {
-    setError(null)
     if (sdk.isStandaloneWeb) {
-      setError(t('debug.need_desktop_file'))
+      notifyError(t('debug.need_desktop_file'))
       return
     }
     try {
@@ -500,7 +485,7 @@ function UploadCard({ refresh }: { refresh: number }) {
       if (paths.length === 0) return
       await upload(paths[0])
     } catch (e) {
-      setError((e as Error).message)
+      notifyError((e as Error).message)
     }
   }
 
@@ -510,7 +495,6 @@ function UploadCard({ refresh }: { refresh: number }) {
         <h2>{t('debug.upload_probe')}</h2>
       </div>
       {!bound && <p className="muted">{t('debug.bind_first')}</p>}
-      {error && <p className="error">{error}</p>}
       {config && bound && (
         <>
           <label className="field">
@@ -571,13 +555,12 @@ function UploadCard({ refresh }: { refresh: number }) {
 export default function Debug() {
   const t = makeT(getLang())
   const [health, setHealth] = useState<Health | null>(null)
-  const [error, setError] = useState<string | null>(null)
   const [refresh, setRefresh] = useState(0)
 
   const loadHealth = useCallback(() => {
     apiGet<Health>('health')
       .then(setHealth)
-      .catch((e: Error) => setError(e.message))
+      .catch((e: Error) => notifyError(e.message))
   }, [])
 
   useEffect(() => {
@@ -604,8 +587,7 @@ export default function Debug() {
 
       <section className="card">
         <h2>{t('debug.health')}</h2>
-        {error && <p className="error">{error}</p>}
-        {!error && !health && <p className="muted">{t('debug.checking')}</p>}
+        {!health && <p className="muted">{t('debug.checking')}</p>}
         {health && (
           <dl className="kv">
             <dt>{t('about.version')}</dt>

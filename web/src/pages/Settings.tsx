@@ -6,6 +6,7 @@ import { askPath, hostAvailable, pickDirectory } from '../fnosSdk'
 import { changedSettings, globalSettingKeys, pickSettings, userSettingKeys, type SettingValues } from '../settings'
 import { AccountSection } from '../components/AccountSection'
 import { getLang, makeT } from '../i18n'
+import { notifyError } from '../toast'
 
 type Me = { uid: number; bound: boolean; display_name: string }
 
@@ -87,7 +88,6 @@ export default function Settings() {
   const [diag, setDiag] = useState<Diag | null>(null)
   const [saving, setSaving] = useState('')
   const [saved, setSaved] = useState('')
-  const [error, setError] = useState('')
   const [backupBusy, setBackupBusy] = useState('')
   const [backupNote, setBackupNote] = useState('')
   const backupFile = useRef<HTMLInputElement>(null)
@@ -123,7 +123,6 @@ export default function Settings() {
   // One 保存 button covers the whole page: each scope is sent only when one of
   // its keys changed, so a save never rewrites settings the user did not touch.
   async function saveAll() {
-    setError('')
     setSaved('')
     const userPatch = changedSettings(baseline.current.user, pickSettings(userSettings, userSettingKeys))
     const globalPatch = changedSettings(baseline.current.global, pickSettings(globalSettings, globalSettingKeys))
@@ -160,14 +159,13 @@ export default function Settings() {
       }
       setSaved(notes.join(savedLang === 'en' ? '; ' : '；'))
     } catch (e) {
-      setError((e as Error).message)
+      notifyError((e as Error).message)
     } finally {
       setSaving('')
     }
   }
 
   async function chooseDownloadDir() {
-    setError('')
     let dir = ''
     if (hostAvailable()) {
       const picked = await pickDirectory(t('settings.pick_dir_dialog'))
@@ -182,7 +180,6 @@ export default function Settings() {
   }
 
   async function exportBackup() {
-    setError('')
     setBackupNote('')
     setBackupBusy('export')
     try {
@@ -200,14 +197,13 @@ export default function Settings() {
       setTimeout(() => URL.revokeObjectURL(url), 1000)
       setBackupNote(t('backup.exported').replace('{name}', filename))
     } catch (e) {
-      setError((e as Error).message)
+      notifyError((e as Error).message)
     } finally {
       setBackupBusy('')
     }
   }
 
   async function restoreBackupFile(file: File) {
-    setError('')
     setBackupNote('')
     setBackupBusy('restore')
     try {
@@ -216,7 +212,7 @@ export default function Settings() {
       // The restore may have overwritten settings this form is showing.
       await load()
     } catch (e) {
-      setError((e as Error).message)
+      notifyError((e as Error).message)
     } finally {
       setBackupBusy('')
     }
@@ -245,7 +241,6 @@ export default function Settings() {
 
   return (
     <>
-      {error && <p className="error">{error}</p>}
       {saved && <p className="ok muted small">{saved}</p>}
 
       <p className="muted small">{t('settings.privacy_line').replace('{uid}', String(me?.uid ?? '—'))}</p>

@@ -3,6 +3,7 @@ import { apiGet, basePath } from '../api'
 import { getLang, makeT } from '../i18n'
 import { formatClock, guessMime, playPath } from '../player'
 import { reopenKey, shouldSkipReopen } from '../reopen'
+import { notifyError } from '../toast'
 
 type PlayInfo = {
   file_id: string
@@ -37,7 +38,6 @@ export default function Player({
 }) {
   const t = makeT(getLang())
   const [info, setInfo] = useState<PlayInfo | null>(null)
-  const [error, setError] = useState('')
   const [rate, setRate] = useState(1)
   const [unsupported, setUnsupported] = useState(false)
   const [time, setTime] = useState(0)
@@ -60,7 +60,6 @@ export default function Player({
     if (shouldSkipReopen(loadedKey.current, depsKey)) return
     let alive = true
     setInfo(null)
-    setError('')
     if (streamURL) {
       // A signed URL needs no fetch: the load settles right here.
       loadedKey.current = depsKey
@@ -79,7 +78,7 @@ export default function Player({
       .catch((e: Error) => {
         if (alive) {
           loadedKey.current = depsKey
-          setError(e.message)
+          notifyError(e.message)
         }
       })
     return () => {
@@ -152,8 +151,7 @@ export default function Player({
           </div>
         </header>
 
-        {error && <p className="error">{error}</p>}
-        {!info && !error && <p className="muted">{t('player.loading')}</p>}
+        {!info && <p className="muted">{t('player.loading')}</p>}
         {unsupported && (
           <p className="notice">{t('player.unsupported').replace('{mime}', mime)}</p>
         )}

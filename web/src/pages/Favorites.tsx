@@ -21,6 +21,7 @@ import {
   type FavoriteSortKey,
 } from '../shares'
 import { getLang, makeT } from '../i18n'
+import { notify, notifyError } from '../toast'
 import { useFileSelection } from '../useFileSelection'
 
 // A saved share, as the list route returns it. The pass code never comes back
@@ -60,12 +61,9 @@ export default function Favorites() {
   const t = makeT(getLang())
   const [items, setItems] = useState<ShareFavorite[] | null>(null)
   const [loading, setLoading] = useState(false)
-  const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
   const [openFav, setOpenFav] = useState<ShareFavorite | null>(null)
   const [adding, setAdding] = useState(false)
   const [newURL, setNewURL] = useState('')
-  const [addError, setAddError] = useState('')
   const [saving, setSaving] = useState(false)
   const [q, setQ] = useState('')
   const [sortKey, setSortKey] = useState<FavoriteSortKey>('default')
@@ -80,12 +78,11 @@ export default function Favorites() {
   // the next look shows its numbers.
   const load = useCallback(async () => {
     setLoading(true)
-    setError('')
     try {
       const body = await apiGet<{ items: ShareFavorite[] }>('share-favorites')
       setItems(body.items ?? [])
     } catch (err) {
-      setError((err as Error).message)
+      notifyError((err as Error).message)
       setItems([])
     } finally {
       setLoading(false)
@@ -143,15 +140,14 @@ export default function Favorites() {
     const url = newURL.trim()
     if (!url) return
     setSaving(true)
-    setAddError('')
     try {
       await apiPost('share-favorites', { url })
       setNewURL('')
       setAdding(false)
-      setNotice(t('favorites.added'))
+      notify(t('favorites.added'), 'ok')
       await load()
     } catch (err) {
-      setAddError((err as Error).message)
+      notifyError((err as Error).message)
     } finally {
       setSaving(false)
     }
@@ -163,13 +159,12 @@ export default function Favorites() {
     const next = window.prompt(t('favorites.rename_prompt'), nameOf(fav))
     if (next === null) return
     setBusy(true)
-    setError('')
     try {
       const updated = await apiPatch<ShareFavorite>(`share-favorites/${fav.id}`, { title: next.trim() })
       setItems((prev) => (prev ?? []).map((f) => (f.id === fav.id ? { ...f, display_title: updated.display_title } : f)))
-      setNotice(next.trim() ? t('favorites.renamed') : t('favorites.name_restored'))
+      notify(next.trim() ? t('favorites.renamed') : t('favorites.name_restored'), 'ok')
     } catch (err) {
-      setError((err as Error).message)
+      notifyError((err as Error).message)
     } finally {
       setBusy(false)
     }
@@ -183,14 +178,13 @@ export default function Favorites() {
         : t('favorites.count_label').replace('{n}', String(list.length))
     if (!window.confirm(t('favorites.confirm_remove').replace('{label}', label))) return
     setBusy(true)
-    setError('')
     try {
       for (const fav of list) await apiDelete(`share-favorites/${fav.id}`)
       setItems((prev) => (prev ?? []).filter((f) => !list.some((gone) => gone.id === f.id)))
       clear()
-      setNotice(t('favorites.removed').replace('{label}', label))
+      notify(t('favorites.removed').replace('{label}', label), 'ok')
     } catch (err) {
-      setError((err as Error).message)
+      notifyError((err as Error).message)
     } finally {
       setBusy(false)
     }
@@ -203,7 +197,6 @@ export default function Favorites() {
   }
 
   function refresh() {
-    setNotice('')
     void load()
   }
 
@@ -252,7 +245,7 @@ export default function Favorites() {
       </div>
 
       <div className="fm-actions">
-        <button className="btn-icon" type="button" onClick={() => { setAdding((v) => !v); setAddError('') }}>
+        <button className="btn-icon" type="button" onClick={() => setAdding((v) => !v)}>
           <BookmarkIcon />
           {t('favorites.add')}
         </button>
@@ -325,10 +318,9 @@ export default function Favorites() {
           <button type="submit" className="primary" disabled={!newURL.trim() || saving}>
             {saving ? t('settings.saving') : t('settings.save')}
           </button>
-          <button type="button" onClick={() => { setAdding(false); setNewURL(''); setAddError('') }}>
+          <button type="button" onClick={() => { setAdding(false); setNewURL('') }}>
             {t('common.cancel')}
           </button>
-          {addError && <span className="error small">{addError}</span>}
         </form>
       )}
 
@@ -407,12 +399,7 @@ export default function Favorites() {
         )}
       </div>
 
-      <StatusBar
-        selected={picked.length}
-        total={(items ?? []).length}
-        notice={notice}
-        error={error}
-      />
+      <StatusBar selected={picked.length} total={(items ?? []).length} />
     </section>
   )
 }

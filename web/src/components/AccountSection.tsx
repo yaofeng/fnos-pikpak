@@ -4,6 +4,7 @@ import { useAccounts } from '../AccountContext'
 import { renameAccount, validateDisplayName, type AccountInfo } from '../accounts'
 import { copyText } from '../clipboard'
 import { getLang, makeT } from '../i18n'
+import { notifyError } from '../toast'
 
 type DeviceStart = {
   id: string
@@ -100,11 +101,9 @@ export function AccountSection() {
   const [flowTarget, setFlowTarget] = useState<string | null>(null)
   const [state, setState] = useState<FlowState | null>(null)
   const [left, setLeft] = useState(0)
-  const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
-  const [renameError, setRenameError] = useState('')
   const [confirmId, setConfirmId] = useState<string | null>(null)
 
   // refresh follows every unbind and completed bind: the context re-reads
@@ -137,7 +136,7 @@ export function AccountSection() {
           await refresh()
         }
       } catch (e) {
-        setError((e as Error).message)
+        notifyError((e as Error).message)
       }
     }, 1500)
     return () => clearInterval(timer)
@@ -147,7 +146,6 @@ export function AccountSection() {
   // that row (the server refuses a different PikPak identity); without one it
   // adds a new account.
   async function startBind(accountId?: string) {
-    setError(null)
     setBusy(true)
     try {
       const start = await apiPost<DeviceStart>('auth/device', accountId ? { account_id: accountId } : {})
@@ -162,14 +160,13 @@ export function AccountSection() {
         error: '',
       })
     } catch (e) {
-      setError((e as Error).message)
+      notifyError((e as Error).message)
     } finally {
       setBusy(false)
     }
   }
 
   async function unbind(accountId: string) {
-    setError(null)
     try {
       await apiPost('auth/logout', { account_id: accountId })
       setConfirmId(null)
@@ -178,14 +175,13 @@ export function AccountSection() {
       setState(null)
       await refresh()
     } catch (e) {
-      setError((e as Error).message)
+      notifyError((e as Error).message)
     }
   }
 
   // beginRename pre-fills the inline edit with the row's current label — the
   // same accountLabel the switcher shows.
   function beginRename(acct: AccountInfo) {
-    setRenameError('')
     setEditingId(acct.id)
     setDraft(acct.display_name || acct.id.slice(0, 6))
   }
@@ -193,17 +189,17 @@ export function AccountSection() {
   function cancelRename() {
     setEditingId(null)
     setDraft('')
-    setRenameError('')
   }
 
   // submitRename validates with the endpoint's own rules before the request;
   // blur after a successful Enter submit is a no-op because editingId is
-  // already null.
+  // already null. A refused rename (bad name or server refusal) leaves the
+  // edit open and speaks through a toast.
   async function submitRename(accountId: string) {
     if (editingId !== accountId) return
     const check = validateDisplayName(draft)
     if (!check.ok) {
-      setRenameError(check.error)
+      notifyError(check.error)
       return
     }
     try {
@@ -211,7 +207,7 @@ export function AccountSection() {
       cancelRename()
       await reload()
     } catch (e) {
-      setRenameError((e as Error).message)
+      notifyError((e as Error).message)
     }
   }
 
@@ -230,7 +226,7 @@ export function AccountSection() {
         }}
         onCopyFail={() => {
           void copyText(flow.verify_url).then((ok) => {
-            if (!ok) setError(t('flow.copy_failed'))
+            if (!ok) notifyError(t('flow.copy_failed'))
           })
         }}
       />
@@ -251,8 +247,6 @@ export function AccountSection() {
           </button>
         </span>
       </div>
-
-      {error && <p className="error">{error}</p>}
 
       {accounts.length === 0 && !flow && <p className="muted">{t('account.empty_hint')}</p>}
 
@@ -302,7 +296,6 @@ export function AccountSection() {
                   {acct.vip_type && <span className="muted small">{acct.vip_type}</span>}{' '}
                   <span className={tag.cls}>{tag.text}</span>
                 </p>
-                {renameError && editingId === acct.id && <p className="error small">{renameError}</p>}
                 {acct.error && <p className="muted small">{acct.error}</p>}
               </div>
               <div style={{ display: 'flex', gap: 8, flex: 'none' }}>

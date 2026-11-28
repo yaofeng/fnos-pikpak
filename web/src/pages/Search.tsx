@@ -14,6 +14,7 @@ import {
   type WebSearchPage,
 } from '../search'
 import { getLang, makeT } from '../i18n'
+import { notifyError } from '../toast'
 import { afterClose, openTab, type WebTab } from '../webTabs'
 
 // The provider serves ten pages, each one a paid query.
@@ -44,7 +45,6 @@ export default function Search() {
   const [loadingMore, setLoadingMore] = useState(false)
   // The wrapped result whose destination is being asked for right now.
   const [resolving, setResolving] = useState('')
-  const [error, setError] = useState('')
   const [needKey, setNeedKey] = useState(false)
 
   const [tabs, setTabs] = useState<WebTab[]>([])
@@ -84,7 +84,6 @@ export default function Search() {
     const keyword = q.trim()
     if (!keyword) return
     setLoading(true)
-    setError('')
     setNeedKey(false)
     setHasMore(false)
     try {
@@ -102,12 +101,11 @@ export default function Search() {
       setFirstShares(shareCount(got))
     } catch (err) {
       // A missing or rejected provider key is a setup step, not a failed
-      // search: point at 参数设置 instead of shouting in red.
+      // search: point at 参数设置 instead of shouting in red. Any other
+      // failure is already toasted by the api layer, so nothing to do here.
       const code = err instanceof ApiError ? err.code : ''
       if (code === 'search_key_missing' || code === 'search_key_rejected') {
         setNeedKey(true)
-      } else {
-        setError((err as Error).message)
       }
       setItems(null)
     } finally {
@@ -130,9 +128,9 @@ export default function Search() {
       setItems((prev) => appendResults(prev ?? [], got))
       setPage(next)
       setHasMore(hasMorePages(next, got.length, maxPage))
-    } catch (err) {
-      // Keep what is on screen; the person can search again.
-      setError((err as Error).message)
+    } catch {
+      // Keep what is on screen; the person can search again. The api layer
+      // has already toasted the failure.
       setHasMore(false)
     } finally {
       setLoadingMore(false)
@@ -177,7 +175,6 @@ export default function Search() {
       else openExternal(hit.url)
       return
     }
-    setError('')
     setResolving(hit.url)
     try {
       const body = await apiGet<{ url: string }>(
@@ -225,7 +222,6 @@ export default function Search() {
 
   async function addFavorite(tab: WebTab) {
     setTabMenu(null)
-    setError('')
     const state = tabStates[tab.id]
     try {
       await apiPost('share-favorites', {
@@ -234,8 +230,8 @@ export default function Search() {
         pass_code: state?.passCode ?? '',
       })
       setTabNote(t('search.added_favorite'))
-    } catch (err) {
-      setError((err as Error).message)
+    } catch {
+      // The api layer has already toasted the failure.
     }
   }
 
@@ -244,7 +240,7 @@ export default function Search() {
     if (await copyText(tab.url)) {
       setCopied(true)
     } else {
-      setError(t('search.copy_failed'))
+      notifyError(t('search.copy_failed'))
     }
   }
 
@@ -327,7 +323,6 @@ export default function Search() {
               {t('search.need_key_a')} <Link to="/settings">{t('settings.title')}</Link> {t('search.need_key_b')}
             </p>
           )}
-          {error && <p className="error se-error">{error}</p>}
 
           {searched && items.length > 0 && (
             <p className="se-count">{t('search.loaded_count').replace('{n}', String(items.length))}</p>
