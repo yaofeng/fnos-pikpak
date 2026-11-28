@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import { Activity, useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
 import { apiGet, apiPost, ApiError } from '../api'
 import { copyText } from '../clipboard'
@@ -295,16 +295,13 @@ export default function Search() {
         </div>
       )}
 
-      {active ? (
-        <ShareBrowser
-          key={active.id}
-          url={active.url}
-          initialTitle={active.title}
-          initialPassCode={tabStates[active.id]?.passCode}
-          onTitle={(title) => noteTabTitle(active.id, title)}
-          onState={(state) => setTabStates((prev) => ({ ...prev, [active.id]: state }))}
-        />
-      ) : (
+      {/* Every arm lives in an Activity, like the kept-alive pages in App:
+          the engine and each open tab keep their state and DOM while hidden,
+          so switching tabs never remounts or refetches. Hidden Activities
+          tear effects down, so children re-run them on re-show —
+          ShareBrowser's open guard turns those re-runs into no-ops. Closing
+          a tab removes its Activity outright: unmount is the destroy. */}
+      <Activity mode={active ? 'hidden' : 'visible'}>
         <div className={searched ? 'search-engine has-results' : 'search-engine'}>
           <form className="se-logo-form" onSubmit={(e) => void run(e)}>
             <h1 className="se-logo">
@@ -400,7 +397,18 @@ export default function Search() {
             </div>
           )}
         </div>
-      )}
+      </Activity>
+      {tabs.map((tab) => (
+        <Activity key={tab.id} mode={tab.id === activeId ? 'visible' : 'hidden'}>
+          <ShareBrowser
+            url={tab.url}
+            initialTitle={tab.title}
+            initialPassCode={tabStates[tab.id]?.passCode}
+            onTitle={(title) => noteTabTitle(tab.id, title)}
+            onState={(state) => setTabStates((prev) => ({ ...prev, [tab.id]: state }))}
+          />
+        </Activity>
+      ))}
 
       {tabMenu && (
         <div className="context-menu" style={{ left: tabMenu.x, top: tabMenu.y }}>

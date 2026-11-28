@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { apiGet, basePath } from '../api'
 import { getLang, makeT } from '../i18n'
 import { formatClock, guessMime, playPath } from '../player'
+import { reopenKey, shouldSkipReopen } from '../reopen'
 
 type PlayInfo = {
   file_id: string
@@ -44,7 +45,16 @@ export default function Player({
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const shellRef = useRef<HTMLDivElement | null>(null)
 
+  // An Activity re-show reruns this effect with the same file: the key
+  // remembers the load this instance already did, so returning to a hidden
+  // tab neither resets info nor refetches — the video element keeps its DOM
+  // and src through hidden mode and resumes at its position. A genuinely
+  // different file (or a fresh mount, which resets the ref) loads as before.
+  const loadedKey = useRef<string | null>(null)
   useEffect(() => {
+    const depsKey = reopenKey([fileId, infoPath, streamURL, account, name])
+    if (shouldSkipReopen(loadedKey.current, depsKey)) return
+    loadedKey.current = depsKey
     let alive = true
     setInfo(null)
     setError('')

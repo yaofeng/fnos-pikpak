@@ -4,6 +4,7 @@ import { accountLabel } from '../accounts'
 import { useAccounts } from '../AccountContext'
 import { downloadErrorMessage, queueDownloads, type DownloadItem } from '../downloads'
 import { readDir, writeDir } from '../dirCache'
+import { reopenKey, shouldSkipReopen } from '../reopen'
 import { iinaURL } from '../iina'
 import { waitForVideoJob } from '../videoPrepare'
 import { filterFiles, isFolder, isVideo, sortFiles, thumbPath, type FileItem, type SortDir, type SortKey } from '../files'
@@ -269,10 +270,19 @@ export default function ShareBrowser({
     [url, favoriteId, cacheSource],
   )
 
+  // An Activity re-show reruns this effect with the share unchanged: the key
+  // remembers the open this instance already did, and only a first run (or a
+  // remount, which resets the ref) goes through. Direct open() calls — the
+  // pass form and the refresh button — bypass the guard entirely; url and
+  // favoriteId never change for a mounted instance, so the key is stable.
+  const openedKey = useRef<string | null>(null)
   useEffect(() => {
+    const key = reopenKey([url, favoriteId])
+    if (shouldSkipReopen(openedKey.current, key)) return
+    openedKey.current = key
     setPassCode(rememberedCode.current)
     void open(rememberedCode.current)
-  }, [open])
+  }, [open, url, favoriteId])
 
   // dirKey names the cache slot of whatever folder the given stack shows:
   // its top crumb, or the share root when the stack is empty. The
