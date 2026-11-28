@@ -204,7 +204,19 @@ export default function Files() {
       itemsRef.current = cached.entry.value.items
       setItems(cached.entry.value.items)
       setToken(cached.entry.value.token)
-      if (!cached.fresh) void refreshQuiet(key)
+      if (cached.fresh) {
+        // A fresh hit owns the render outright: orphan any request still in
+        // flight for the folder we left — its response would otherwise pass
+        // the reqId guard and paint that folder's rows and token into this
+        // view — and settle the loading flag it was holding, which nothing
+        // else clears once it is superseded.
+        reqId.current++
+        setLoading(false)
+      } else {
+        // The stale path gets the same orphaning from refreshQuiet's own
+        // reqId bump the moment it starts.
+        void refreshQuiet(key)
+      }
       return
     }
     itemsRef.current = []
