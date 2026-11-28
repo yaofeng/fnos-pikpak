@@ -45,20 +45,25 @@ export default function Player({
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const shellRef = useRef<HTMLDivElement | null>(null)
 
-  // An Activity re-show reruns this effect with the same file: the key
-  // remembers the load this instance already did, so returning to a hidden
-  // tab neither resets info nor refetches — the video element keeps its DOM
-  // and src through hidden mode and resumes at its position. A genuinely
-  // different file (or a fresh mount, which resets the ref) loads as before.
+  // An Activity re-show reruns this effect with the same file: a settled
+  // load is remembered by key, so returning to a hidden tab neither resets
+  // info nor refetches — the video element keeps its DOM and src through
+  // hidden mode and resumes at its position. The key records at settle, not
+  // at start, and an unsettled run clears it in cleanup: a fetch torn down
+  // mid-flight (StrictMode's dev re-invoke, hiding the tab while loading)
+  // must retry on the next run instead of being remembered as done. A
+  // genuinely different file (or a fresh mount, which resets the ref) loads
+  // as before.
   const loadedKey = useRef<string | null>(null)
   useEffect(() => {
     const depsKey = reopenKey([fileId, infoPath, streamURL, account, name])
     if (shouldSkipReopen(loadedKey.current, depsKey)) return
-    loadedKey.current = depsKey
     let alive = true
     setInfo(null)
     setError('')
     if (streamURL) {
+      // A signed URL needs no fetch: the load settles right here.
+      loadedKey.current = depsKey
       setInfo({ file_id: fileId, name, mime: '', size: 0, stream_url: streamURL })
       return () => {
         alive = false
@@ -66,13 +71,22 @@ export default function Player({
     }
     apiGet<PlayInfo>(infoPath ?? playPath(fileId, account))
       .then((got) => {
-        if (alive) setInfo(got)
+        if (alive) {
+          loadedKey.current = depsKey
+          setInfo(got)
+        }
       })
       .catch((e: Error) => {
-        if (alive) setError(e.message)
+        if (alive) {
+          loadedKey.current = depsKey
+          setError(e.message)
+        }
       })
     return () => {
       alive = false
+      // Settled runs keep their key (the re-show skip depends on it);
+      // unsettled ones forget it so the next run retries the fetch.
+      if (loadedKey.current !== depsKey) loadedKey.current = null
     }
   }, [fileId, infoPath, streamURL, name, account])
 
