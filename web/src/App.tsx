@@ -4,6 +4,7 @@ import { apiGet } from './api'
 import { AccountProvider, useAccounts } from './AccountContext'
 import { sumQuota } from './accounts'
 import Toaster from './components/Toaster'
+import MessageCenter from './components/MessageCenter'
 import { BookmarkIcon, ClockIcon, FolderIcon, GearIcon, GlobeIcon, MagnetIcon, StarIcon, TransferIcon, TrashIcon, WrenchIcon } from './components/icons'
 import { detectLang, makeT, setLang, type Lang } from './i18n'
 import { activePath, KEEP_ALIVE_PATHS, nextVisited, pageKey, restoreScroll, saveScroll } from './keepAlive'
@@ -455,6 +456,7 @@ function Shell() {
         </main>
 
         <Toaster />
+        <MessageCenter />
 
       </div>
     </div>

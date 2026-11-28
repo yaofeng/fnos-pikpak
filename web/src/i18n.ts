@@ -26,6 +26,9 @@ const messages: Record<string, Entry> = {
   'action.rebind': { 'zh-CN': '重新登录', en: 'Sign in again' },
   'error.details': { 'zh-CN': '详情', en: 'Details' },
   'error.dismiss': { 'zh-CN': '关闭', en: 'Dismiss' },
+  'msg.title': { 'zh-CN': '消息', en: 'Messages' },
+  'msg.empty': { 'zh-CN': '暂无消息', en: 'No messages' },
+  'msg.clear': { 'zh-CN': '清空列表', en: 'Clear all' },
 
   // ---- 账号卡片 / Account section ----
   'account.title': { 'zh-CN': 'PikPak 账号', en: 'PikPak account' },
