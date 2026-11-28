@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { apiGet } from '../api'
+import { ApiError, apiGet } from '../api'
 import { accountLabel } from '../accounts'
 import { useAccounts } from '../AccountContext'
 import AccountSwitcher from '../components/AccountSwitcher'
@@ -48,7 +48,7 @@ export default function Recent() {
         setAccountErrors(page.account_errors ?? [])
         writeCache<CachedList>(cacheKeys.recent(scope), { items: nextItems, token: nextToken })
       } catch (e) {
-        if (id === reqId.current) notifyError((e as Error).message)
+        if (id === reqId.current && !(e instanceof ApiError)) notifyError((e as Error).message)
       } finally {
         if (id === reqId.current) setLoading(false)
       }

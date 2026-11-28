@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import StatusBar from '../components/StatusBar'
-import { apiGet, apiPost } from '../api'
+import { ApiError, apiGet, apiPost } from '../api'
 import { accountLabel } from '../accounts'
 import { useAccounts } from '../AccountContext'
 import AccountSwitcher from '../components/AccountSwitcher'
@@ -70,7 +70,7 @@ export default function Trash() {
         writeCache<CachedList>(cacheKeys.trash(scope), { items: nextItems, token: nextToken })
         if (reset) clearSelection()
       } catch (e) {
-        if (id === reqId.current) notifyError((e as Error).message)
+        if (id === reqId.current && !(e instanceof ApiError)) notifyError((e as Error).message)
       } finally {
         if (id === reqId.current) setLoading(false)
       }
@@ -166,7 +166,7 @@ export default function Trash() {
       dropCachePrefix('trash:')
       await fetchPage('', true)
     } catch (e) {
-      notifyError((e as Error).message)
+      if (!(e instanceof ApiError)) notifyError((e as Error).message)
     } finally {
       setBusy(false)
     }
@@ -182,7 +182,7 @@ export default function Trash() {
       dropCachePrefix('trash:')
       await fetchPage('', true)
     } catch (e) {
-      notifyError((e as Error).message)
+      if (!(e instanceof ApiError)) notifyError((e as Error).message)
     } finally {
       setBusy(false)
     }

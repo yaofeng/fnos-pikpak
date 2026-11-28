@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { apiDelete, apiGet, apiPost } from '../api'
+import { ApiError, apiDelete, apiGet, apiPost } from '../api'
 import { accountLabel } from '../accounts'
 import { useAccounts } from '../AccountContext'
 import AccountSwitcher from '../components/AccountSwitcher'
@@ -62,7 +62,7 @@ export default function Tasks() {
       setItems(page.items ?? [])
       setAccountErrors(page.account_errors ?? [])
     } catch (e) {
-      if (id === reqId.current) notifyError((e as Error).message)
+      if (id === reqId.current && !(e instanceof ApiError)) notifyError((e as Error).message)
     } finally {
       if (id === reqId.current) setLoading(false)
     }
@@ -125,7 +125,7 @@ export default function Tasks() {
       )
       await load()
     } catch (e) {
-      notifyError((e as Error).message)
+      if (!(e instanceof ApiError)) notifyError((e as Error).message)
     } finally {
       setBusy('')
     }
@@ -140,7 +140,7 @@ export default function Tasks() {
       notify(t('tasks.retry_submitted'), 'ok')
       await load()
     } catch (e) {
-      notifyError((e as Error).message)
+      if (!(e instanceof ApiError)) notifyError((e as Error).message)
     } finally {
       setBusy('')
     }
@@ -162,7 +162,7 @@ export default function Tasks() {
       }
       await load()
     } catch (e) {
-      notifyError((e as Error).message)
+      if (!(e instanceof ApiError)) notifyError((e as Error).message)
     } finally {
       setBusy('')
     }
@@ -178,7 +178,7 @@ export default function Tasks() {
       notify(res.deleted ? t('tasks.cleared').replace('{n}', String(res.deleted)) : t('tasks.nothing_to_clear'), 'ok')
       await load()
     } catch (e) {
-      notifyError((e as Error).message)
+      if (!(e instanceof ApiError)) notifyError((e as Error).message)
     } finally {
       setBusy('')
     }

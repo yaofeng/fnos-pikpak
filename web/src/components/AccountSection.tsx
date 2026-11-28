@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { apiGet, apiPost } from '../api'
+import { ApiError, apiGet, apiPost } from '../api'
 import { useAccounts } from '../AccountContext'
 import { renameAccount, validateDisplayName, type AccountInfo } from '../accounts'
 import { copyText } from '../clipboard'
@@ -136,7 +136,7 @@ export function AccountSection() {
           await refresh()
         }
       } catch (e) {
-        notifyError((e as Error).message)
+        if (!(e instanceof ApiError)) notifyError((e as Error).message)
       }
     }, 1500)
     return () => clearInterval(timer)
@@ -160,7 +160,7 @@ export function AccountSection() {
         error: '',
       })
     } catch (e) {
-      notifyError((e as Error).message)
+      if (!(e instanceof ApiError)) notifyError((e as Error).message)
     } finally {
       setBusy(false)
     }
@@ -175,7 +175,7 @@ export function AccountSection() {
       setState(null)
       await refresh()
     } catch (e) {
-      notifyError((e as Error).message)
+      if (!(e instanceof ApiError)) notifyError((e as Error).message)
     }
   }
 
@@ -207,7 +207,7 @@ export function AccountSection() {
       cancelRename()
       await reload()
     } catch (e) {
-      notifyError((e as Error).message)
+      if (!(e instanceof ApiError)) notifyError((e as Error).message)
     }
   }
 

@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import StatusBar from '../components/StatusBar'
-import { apiDelete, apiGet, apiPatch, apiPost, basePath } from '../api'
+import { ApiError, apiDelete, apiGet, apiPatch, apiPost, basePath } from '../api'
 import { dateText } from '../dates'
 import { downloadErrorMessage, queueDownloads, type DownloadItem } from '../downloads'
 import Player from '../components/Player'
@@ -63,7 +63,7 @@ export default function VideoFavorites() {
       const body = await apiGet<{ items: VideoFavorite[] }>('video-favorites')
       setItems(body.items ?? [])
     } catch (err) {
-      notifyError((err as Error).message)
+      if (!(err instanceof ApiError)) notifyError((err as Error).message)
       setItems([])
     } finally {
       setLoading(false)
@@ -109,7 +109,7 @@ export default function VideoFavorites() {
       }
       playInline({ file_id: f.file_id, name: f.display_name || f.name, stream_url: got.stream_url })
     } catch (err) {
-      notifyError((err as Error).message)
+      if (!(err instanceof ApiError)) notifyError((err as Error).message)
     } finally {
       setBusy('')
     }
@@ -137,7 +137,7 @@ export default function VideoFavorites() {
       // The prepare recorded the restored copy, so the tile now earns its check badge.
       void load()
     } catch (err) {
-      notifyError((err as Error).message)
+      if (!(err instanceof ApiError)) notifyError((err as Error).message)
     } finally {
       setBusy('')
     }
@@ -165,7 +165,7 @@ export default function VideoFavorites() {
       clear()
       void load()
     } catch (err) {
-      notifyError(downloadErrorMessage(err, lang))
+      if (!(err instanceof ApiError)) notifyError(downloadErrorMessage(err, lang))
     } finally {
       setBusy('')
     }
@@ -184,7 +184,7 @@ export default function VideoFavorites() {
       await load()
       notify(t('vfav.group_renamed').replace('{label}', label), 'ok')
     } catch (err) {
-      notifyError((err as Error).message)
+      if (!(err instanceof ApiError)) notifyError((err as Error).message)
     } finally {
       setBusy('')
     }
@@ -207,7 +207,7 @@ export default function VideoFavorites() {
         'ok',
       )
     } catch (err) {
-      notifyError((err as Error).message)
+      if (!(err instanceof ApiError)) notifyError((err as Error).message)
     } finally {
       setBusy('')
     }
@@ -224,7 +224,7 @@ export default function VideoFavorites() {
       patchLocal(f.id, next.trim())
       notify(next.trim() ? t('favorites.renamed') : t('favorites.name_restored'), 'ok')
     } catch (err) {
-      notifyError((err as Error).message)
+      if (!(err instanceof ApiError)) notifyError((err as Error).message)
     } finally {
       setBusy('')
     }
@@ -244,7 +244,7 @@ export default function VideoFavorites() {
       clear()
       notify(t('favorites.removed').replace('{label}', label), 'ok')
     } catch (err) {
-      notifyError((err as Error).message)
+      if (!(err instanceof ApiError)) notifyError((err as Error).message)
     } finally {
       setBusy('')
     }

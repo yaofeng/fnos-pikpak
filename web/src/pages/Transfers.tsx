@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { apiDelete, apiGet, apiPost } from '../api'
+import { ApiError, apiDelete, apiGet, apiPost } from '../api'
 import { accountLabel } from '../accounts'
 import { useAccounts } from '../AccountContext'
 import AccountSwitcher from '../components/AccountSwitcher'
@@ -58,7 +58,7 @@ export default function Transfers() {
       if (kind === 'downloads') setDownloads(items)
       else setUploads(items)
     } catch (e) {
-      notifyError((e as Error).message)
+      if (!(e instanceof ApiError)) notifyError((e as Error).message)
     } finally {
       setLoading(false)
     }
@@ -99,7 +99,7 @@ export default function Transfers() {
       await apiPost(`${kind}/${job.id}/${action}`, {})
       await load(kind)
     } catch (e) {
-      notifyError((e as Error).message)
+      if (!(e instanceof ApiError)) notifyError((e as Error).message)
     } finally {
       setBusy('')
     }
@@ -117,7 +117,7 @@ export default function Transfers() {
       samples.current.delete(job.id)
       await load(kind)
     } catch (e) {
-      notifyError((e as Error).message)
+      if (!(e instanceof ApiError)) notifyError((e as Error).message)
     } finally {
       setBusy('')
     }

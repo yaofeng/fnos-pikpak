@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState, type MouseEvent } from 'react'
 import StatusBar from '../components/StatusBar'
 import { Link } from 'react-router-dom'
 import { dateText } from '../dates'
-import { apiDelete, apiGet, apiPatch, apiPost, basePath } from '../api'
+import { ApiError, apiDelete, apiGet, apiPatch, apiPost, basePath } from '../api'
 import ShareBrowser from '../components/ShareBrowser'
 import {
   BookmarkIcon,
@@ -82,7 +82,7 @@ export default function Favorites() {
       const body = await apiGet<{ items: ShareFavorite[] }>('share-favorites')
       setItems(body.items ?? [])
     } catch (err) {
-      notifyError((err as Error).message)
+      if (!(err instanceof ApiError)) notifyError((err as Error).message)
       setItems([])
     } finally {
       setLoading(false)
@@ -147,7 +147,7 @@ export default function Favorites() {
       notify(t('favorites.added'), 'ok')
       await load()
     } catch (err) {
-      notifyError((err as Error).message)
+      if (!(err instanceof ApiError)) notifyError((err as Error).message)
     } finally {
       setSaving(false)
     }
@@ -164,7 +164,7 @@ export default function Favorites() {
       setItems((prev) => (prev ?? []).map((f) => (f.id === fav.id ? { ...f, display_title: updated.display_title } : f)))
       notify(next.trim() ? t('favorites.renamed') : t('favorites.name_restored'), 'ok')
     } catch (err) {
-      notifyError((err as Error).message)
+      if (!(err instanceof ApiError)) notifyError((err as Error).message)
     } finally {
       setBusy(false)
     }
@@ -184,7 +184,7 @@ export default function Favorites() {
       clear()
       notify(t('favorites.removed').replace('{label}', label), 'ok')
     } catch (err) {
-      notifyError((err as Error).message)
+      if (!(err instanceof ApiError)) notifyError((err as Error).message)
     } finally {
       setBusy(false)
     }
