@@ -9,6 +9,7 @@ import { BookmarkIcon, ClockIcon, FolderIcon, GearIcon, GlobeIcon, MagnetIcon, S
 import { detectLang, makeT, setLang, type Lang } from './i18n'
 import { activePath, KEEP_ALIVE_PATHS, nextVisited, pageKey, restoreScroll, saveScroll } from './keepAlive'
 import { resetCache } from './listCache'
+import { dropAll as dropDirCache } from './dirCache'
 import { formatSize } from './files'
 import { isActive, speedOf, transferred, type TransferJob } from './transfers'
 import Bind from './pages/Bind'
@@ -197,10 +198,12 @@ function Shell() {
     load()
     // Binding, rebinding or unbinding changes whose files everything is. The
     // page caches are module-global, so they would otherwise keep showing the
-    // previous PikPak account's listing until something forced a refresh.
-    // The account context hears the same event and refetches the list.
+    // previous PikPak account's listing until something forced a refresh;
+    // dirCache persists across reloads, so it drops with them. The account
+    // context hears the same event and refetches the list.
     const onAccount = () => {
       resetCache()
+      dropDirCache()
       load()
     }
     window.addEventListener('pikpak:account-changed', onAccount)

@@ -24,7 +24,9 @@ import {
 } from '../components/icons'
 import { askPath, hostAvailable, pickFiles } from '../fnosSdk'
 import { deletePlan, type DeleteMode } from '../deleteFlow'
-import { cacheKeys, dropCachePrefix, readCache, resetCache, writeCache } from '../listCache'
+import { dropPrefix, readDir, writeDir } from '../dirCache'
+import { cacheKeys } from '../listCache'
+import { notifyError } from '../toast'
 import { useFileSelection } from '../useFileSelection'
 import { useMarquee } from '../useMarquee'
 import {
@@ -90,6 +92,10 @@ export default function Files() {
   const [playing, setPlaying] = useState<FileItem | null>(null)
 
   const reqId = useRef(0)
+  // Folder keys with a refreshQuiet attempt in flight, so re-runs of the
+  // folder effect on the same stale entry do not stack duplicate page-1
+  // requests for the listing already being refreshed.
+  const quietInFlight = useRef(new Set<string>())
   const itemsRef = useRef<FileItem[]>([])
   const sentinel = useRef<HTMLDivElement | null>(null)
   const dragged = useRef<FileItem | null>(null)
@@ -136,7 +142,7 @@ export default function Files() {
         setItems(nextItems)
         setToken(nextToken)
         setAccountErrors(page.account_errors ?? [])
-        writeCache<CachedList>(cacheKeys.files(scope, folderKey, kind), { items: nextItems, token: nextToken })
+        writeDir<CachedList>(cacheKeys.files(scope, folderKey, kind), { items: nextItems, token: nextToken })
       } catch (e) {
         if (id === reqId.current) setError((e as Error).message)
         // A stale request must not blank what a newer one already rendered.
@@ -148,6 +154,39 @@ export default function Files() {
     [scope, stack, folderId, folderKey, kind],
   )
 
+  // refreshQuiet is the stale-hit background refresh: one page-1 request that
+  // replaces the whole listing exactly like fetchPage('', true) on success —
+  // same URL, cache write, items/token/accountErrors update — but quiet: the
+  // loading flag stays off so the replayed rows never blank, and a failure
+  // only toasts (the inline error line goes in a later migration). Bumping
+  // reqId discards both this response and any fetchPage it superseded; the
+  // guarded setLoading(false) in finally only clears a flag a superseded
+  // fetchPage can no longer clear itself.
+  const refreshQuiet = useCallback(
+    async (key: string) => {
+      if (quietInFlight.current.has(key)) return
+      quietInFlight.current.add(key)
+      const id = ++reqId.current
+      const params = new URLSearchParams({ limit: '100' })
+      const query = `${filesQuery(scope, stack.map((c) => c.name), folderId, kind)}&${params.toString()}`
+      try {
+        const page = await apiGet<Page>(`files?${query}`)
+        if (id !== reqId.current) return
+        itemsRef.current = page.items
+        setItems(page.items)
+        setToken(page.next_page_token || '')
+        setAccountErrors(page.account_errors ?? [])
+        writeDir<CachedList>(key, { items: page.items, token: page.next_page_token || '' })
+      } catch (e) {
+        if (id === reqId.current) notifyError((e as Error).message)
+      } finally {
+        if (id === reqId.current) setLoading(false)
+        quietInFlight.current.delete(key)
+      }
+    },
+    [scope, stack, folderId, kind],
+  )
+
   useEffect(() => {
     // The switch effect below owns the render in which the scope changed:
     // it refetches from the root, so the pre-switch folder request is skipped
@@ -156,19 +195,23 @@ export default function Files() {
     clearSelection()
     // Coming back to a folder shows the listing it had; 刷新 and the mutation
     // paths replace it. Keys carry the scope, so a cached listing can never
-    // be another scope's rows.
-    const cached = readCache<CachedList>(cacheKeys.files(scope, folderKey, kind))
+    // be another scope's rows. A fresh hit paints the stored rows with no
+    // request at all; a stale one paints them too, then quietly re-fetches
+    // page 1 behind them.
+    const key = cacheKeys.files(scope, folderKey, kind)
+    const cached = readDir<CachedList>(key)
     if (cached) {
-      itemsRef.current = cached.items
-      setItems(cached.items)
-      setToken(cached.token)
+      itemsRef.current = cached.entry.value.items
+      setItems(cached.entry.value.items)
+      setToken(cached.entry.value.token)
+      if (!cached.fresh) void refreshQuiet(key)
       return
     }
     itemsRef.current = []
     setItems([])
     setToken('')
     void fetchPage('', true)
-  }, [fetchPage, scope, folderKey, kind, clearSelection])
+  }, [fetchPage, refreshQuiet, scope, folderKey, kind, clearSelection])
 
   useEffect(() => {
     const el = sentinel.current
@@ -205,14 +248,16 @@ export default function Files() {
     return () => window.removeEventListener('keydown', onKey)
   }, [selectAll, clearSelection])
 
-  // Switching scopes changes whose files everything is: drop every page's
-  // cache, go back to the drive root with nothing selected, and refetch. The
-  // folder effect skips this same render (prevScope delta), so only this
-  // root request goes out; the reqId guard still drops anything stale.
+  // Switching scopes changes whose files everything is: drop this page's
+  // dirCache entries, go back to the drive root with nothing selected, and
+  // refetch. Recent/Trash keep their own listCache keys, which already carry
+  // the scope, so they are not touched. The folder effect skips this same
+  // render (prevScope delta), so only this root request goes out; the reqId
+  // guard still drops anything stale.
   useEffect(() => {
     if (prevScope.current === scope) return
     prevScope.current = scope
-    resetCache()
+    dropPrefix('files:')
     setStack([])
     itemsRef.current = []
     setItems([])
@@ -245,7 +290,7 @@ export default function Files() {
     setBusy(true)
     try {
       await apiPost(withAccount('folders', accountId), { parent_id: folderId, name: name.trim() })
-      dropCachePrefix('files:')
+      dropPrefix('files:')
       await fetchPage('', true)
     } catch (e) {
       setError((e as Error).message)
@@ -262,7 +307,7 @@ export default function Files() {
       // The row's own account: merged listings stamp it, single-account rows
       // fall back to the scope, which is the page's account there.
       await apiPatch(withAccount(`files/${f.id}`, f.account_id || scope), { name: name.trim() })
-      dropCachePrefix('files:')
+      dropPrefix('files:')
       await fetchPage('', true)
     } catch (e) {
       setError((e as Error).message)
@@ -293,7 +338,7 @@ export default function Files() {
       }
       setNotice(pending ? t('common.submitted') : plan.notice)
       clearSelection()
-      dropCachePrefix('files:')
+      dropPrefix('files:')
       await fetchPage('', true)
     } catch (e) {
       setError((e as Error).message)
@@ -316,7 +361,7 @@ export default function Files() {
       setNotice(res.pending ? t('common.submitted') : move.mode === 'move' ? t('files.moved') : t('files.copied'))
       setMove(null)
       clearSelection()
-      dropCachePrefix('files:')
+      dropPrefix('files:')
       await fetchPage('', true)
     } catch (e) {
       setError((e as Error).message)
@@ -410,7 +455,7 @@ export default function Files() {
         setNotice(res.pending ? t('common.submitted') : t('files.moved'))
         setMove(null)
         clearSelection()
-        dropCachePrefix('files:')
+        dropPrefix('files:')
       await fetchPage('', true)
       } catch (e) {
         setError((e as Error).message)
