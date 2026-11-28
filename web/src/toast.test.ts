@@ -1,5 +1,17 @@
 import { describe, expect, test } from 'vitest'
-import { dismiss, getToasts, notifyError, resetToasts, subscribeToasts } from './toast'
+import {
+  clearMessages,
+  deleteMessage,
+  dismiss,
+  getHistory,
+  getToasts,
+  markAllSeen,
+  notify,
+  notifyError,
+  resetToasts,
+  subscribeToasts,
+  unreadCount,
+} from './toast'
 
 describe('toast store', () => {
   test('adds a toast with the message and detail', () => {
@@ -42,5 +54,76 @@ describe('toast store', () => {
     off()
     notifyError('y')
     expect(seen).toBe(2)
+  })
+})
+
+describe('message history', () => {
+  test('notify defaults to error kind and records history', () => {
+    resetToasts()
+    notify('x')
+    const history = getHistory()
+    expect(history).toHaveLength(1)
+    expect(history[0].message).toBe('x')
+    expect(history[0].kind).toBe('error')
+    expect(history[0].count).toBe(1)
+    expect(history[0].seen).toBe(false)
+    expect(history[0].at).toBeGreaterThan(0)
+  })
+
+  test('repeated messages refresh one history entry and re-flag unread', () => {
+    resetToasts()
+    notify('x')
+    markAllSeen()
+    expect(unreadCount()).toBe(0)
+    notify('x')
+    const history = getHistory()
+    expect(history).toHaveLength(1)
+    expect(history[0].count).toBe(2)
+    expect(history[0].seen).toBe(false)
+    expect(unreadCount()).toBe(1)
+  })
+
+  test('different kinds with the same text are separate entries', () => {
+    resetToasts()
+    notify('done', 'ok')
+    notify('done', 'error')
+    const history = getHistory()
+    expect(history).toHaveLength(2)
+    expect(history.map((m) => m.kind)).toEqual(['ok', 'error'])
+  })
+
+  test('history keeps the newest 200', () => {
+    resetToasts()
+    for (let i = 0; i < 205; i++) notify(`消息 ${i}`)
+    const history = getHistory()
+    expect(history).toHaveLength(200)
+    expect(history[0].message).toBe('消息 5')
+    expect(history[history.length - 1].message).toBe('消息 204')
+  })
+
+  test('deleteMessage / clearMessages / markAllSeen behave', () => {
+    resetToasts()
+    notify('a')
+    notify('b')
+    expect(unreadCount()).toBe(2)
+    markAllSeen()
+    expect(unreadCount()).toBe(0)
+    const first = getHistory()[0]
+    deleteMessage(first.id)
+    const rest = getHistory()
+    expect(rest).toHaveLength(1)
+    expect(rest[0].message).toBe('b')
+    clearMessages()
+    expect(getHistory()).toHaveLength(0)
+    expect(unreadCount()).toBe(0)
+  })
+
+  test('resetToasts clears history too', () => {
+    resetToasts()
+    notify('x')
+    expect(getHistory()).toHaveLength(1)
+    resetToasts()
+    expect(getHistory()).toHaveLength(0)
+    expect(unreadCount()).toBe(0)
   })
 })
