@@ -131,7 +131,7 @@ export default function Settings() {
     const userPatch = changedSettings(baseline.current.user, pickSettings(userSettings, userSettingKeys))
     const globalPatch = changedSettings(baseline.current.global, pickSettings(globalSettings, globalSettingKeys))
     if (Object.keys(userPatch).length === 0 && Object.keys(globalPatch).length === 0) {
-      notify(t('settings.no_changes'), 'ok')
+      notify(t('settings.no_changes'), 'info')
       return
     }
     setSaving('save')
@@ -163,7 +163,7 @@ export default function Settings() {
       }
       // One-shot success receipts ride the notification center like every
       // other notice; no inline copy lingers on the page.
-      notify(notes.join(savedLang === 'en' ? '; ' : '；'), 'ok')
+      notify(notes.join(savedLang === 'en' ? '; ' : '；'), 'info')
     } catch (e) {
       if (!(e instanceof ApiError)) notifyError((e as Error).message)
     } finally {
@@ -190,11 +190,11 @@ export default function Settings() {
     // Check it before the request so a typo never produces an unopenable file.
     if (fullBackup) {
       if (pass.length < 8) {
-        notify(t('backup.passphrase_short'))
+        notify(t('backup.passphrase_short'), 'warn')
         return
       }
       if (pass !== pass2) {
-        notify(t('backup.passphrase_mismatch'))
+        notify(t('backup.passphrase_mismatch'), 'warn')
         return
       }
     }
@@ -214,7 +214,7 @@ export default function Settings() {
       // Revoking immediately can cancel the save in some browsers; give the
       // download a moment to start.
       setTimeout(() => URL.revokeObjectURL(url), 1000)
-      notify(t('backup.exported').replace('{name}', filename), 'ok')
+      notify(t('backup.exported').replace('{name}', filename), 'info')
     } catch (e) {
       if (!(e instanceof ApiError)) notifyError((e as Error).message)
     } finally {
@@ -226,7 +226,7 @@ export default function Settings() {
     setBackupBusy('restore')
     try {
       const result = await apiUploadJSON<RestoreResult>('restore', text)
-      notify(restoreSummary(result, lang), 'ok')
+      notify(restoreSummary(result, lang), 'info')
       setPendingBackup(null)
       setImportPass('')
       // The restore may have overwritten settings this form is showing, and
@@ -259,7 +259,7 @@ export default function Settings() {
   function submitPendingBackup() {
     if (!pendingBackup) return
     if (importPass === '') {
-      notify(errorText('backup_passphrase_required', lang) ?? t('backup.import_passphrase'))
+      notify(errorText('backup_passphrase_required', lang) ?? t('backup.import_passphrase'), 'warn')
       return
     }
     void restoreBackupFile(attachPassphrase(pendingBackup.text, importPass))

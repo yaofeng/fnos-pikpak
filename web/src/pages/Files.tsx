@@ -350,7 +350,7 @@ export default function Files() {
         const res = await apiPost<{ pending: boolean }>(withAccount(plan.path, acct), { ids: acctIds })
         if (res.pending) pending = true
       }
-      notify(pending ? t('common.submitted') : plan.notice, 'ok')
+      notify(pending ? t('common.submitted') : plan.notice, 'info')
       clearSelection()
       dropPrefix('files:')
       await fetchPage('', true)
@@ -372,7 +372,7 @@ export default function Files() {
         ids: move.ids,
         to_parent_id: destId,
       })
-      notify(res.pending ? t('common.submitted') : move.mode === 'move' ? t('files.moved') : t('files.copied'), 'ok')
+      notify(res.pending ? t('common.submitted') : move.mode === 'move' ? t('files.moved') : t('files.copied'), 'info')
       setMove(null)
       clearSelection()
       dropPrefix('files:')
@@ -406,7 +406,7 @@ export default function Files() {
           fileIDs.map((file_id) => ({ file_id, account_id: rowOf.get(file_id)?.account_id || scope })),
           lang,
         ),
-        'ok',
+        'info',
       )
       clearSelection()
     } catch (e) {
@@ -435,7 +435,7 @@ export default function Files() {
         local_paths: paths,
         parent_id: folderId,
       })
-      notify(t('files.queued_uploads').replace('{n}', String(res.created.length)), 'ok')
+      notify(t('files.queued_uploads').replace('{n}', String(res.created.length)), 'info')
     } catch (e) {
       if (!(e instanceof ApiError)) notifyError((e as Error).message)
     } finally {
@@ -467,7 +467,7 @@ export default function Files() {
           ids,
           to_parent_id: destId ?? '',
         })
-        notify(res.pending ? t('common.submitted') : t('files.moved'), 'ok')
+        notify(res.pending ? t('common.submitted') : t('files.moved'), 'info')
         setMove(null)
         clearSelection()
         dropPrefix('files:')

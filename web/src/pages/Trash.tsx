@@ -159,7 +159,7 @@ export default function Trash() {
           : action === 'untrash'
             ? t('trash.restored')
             : t('files.notice_deleted'),
-        'ok',
+        'info',
       )
       // The other scopes' cached listings show the rows we just restored or
       // purged; drop them so returning to those scopes refetches.
@@ -178,7 +178,7 @@ export default function Trash() {
     setBusy(true)
     try {
       const res = await apiPost<{ pending: boolean }>(withAccount('trash/empty', accountId), {})
-      notify(res.pending ? t('trash.empty_submitted') : t('trash.emptied'), 'ok')
+      notify(res.pending ? t('trash.empty_submitted') : t('trash.emptied'), 'info')
       dropCachePrefix('trash:')
       await fetchPage('', true)
     } catch (e) {

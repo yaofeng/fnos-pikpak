@@ -121,7 +121,7 @@ export default function Tasks() {
       notify(
         t('tasks.created_via')
           .replace('{name}', accountLabel(byId, res.account_id, res.account_name, lang)),
-        'ok',
+        'info',
       )
       await load()
     } catch (e) {
@@ -137,7 +137,7 @@ export default function Tasks() {
       // The merged listing knows which account owns the task; retrying it
       // anywhere else would be a 404 on that account.
       await apiPost(`tasks/${task.id}/retry?account=${encodeURIComponent(task.account_id ?? '')}`, {})
-      notify(t('tasks.retry_submitted'), 'ok')
+      notify(t('tasks.retry_submitted'), 'info')
       await load()
     } catch (e) {
       if (!(e instanceof ApiError)) notifyError((e as Error).message)
@@ -175,7 +175,7 @@ export default function Tasks() {
       // Same shape as the list: a concrete scope clears only that account's
       // finished tasks, 'all' keeps the bare path for every account.
       const res = await apiPost<{ deleted?: number }>(withScope('tasks/clear', scope), {})
-      notify(res.deleted ? t('tasks.cleared').replace('{n}', String(res.deleted)) : t('tasks.nothing_to_clear'), 'ok')
+      notify(res.deleted ? t('tasks.cleared').replace('{n}', String(res.deleted)) : t('tasks.nothing_to_clear'), 'info')
       await load()
     } catch (e) {
       if (!(e instanceof ApiError)) notifyError((e as Error).message)

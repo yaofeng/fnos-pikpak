@@ -62,7 +62,7 @@ export default function Toaster() {
       {items.map((toast) => (
         <div
           key={toast.id}
-          className={`toast${toast.kind === 'ok' ? ' ok' : ''}${leaving.has(toast.id) ? ' out' : ''}`}
+          className={`toast${toast.kind === 'info' ? ' ok' : ''}${leaving.has(toast.id) ? ' out' : ''}`}
         >
           <div className="toast-head">
             <span className="toast-message">{toast.message}</span>

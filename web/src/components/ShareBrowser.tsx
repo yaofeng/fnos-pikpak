@@ -450,7 +450,7 @@ export default function ShareBrowser({
   // supplied for 播放器 = IINA. Nothing is proxied through this app.
   function handToIINA(directURL: string) {
     window.location.href = iinaURL(directURL)
-    notify(t('vfav.iina_hint'), 'ok')
+    notify(t('vfav.iina_hint'), 'info')
   }
 
   // preview plays the share's own stream: nothing is restored.
@@ -498,7 +498,7 @@ export default function ShareBrowser({
         list.length === 1
           ? t('share.restored_one').replace('{name}', list[0].name).replace('{account}', account)
           : t('share.restored_many').replace('{n}', String(list.length)).replace('{account}', account),
-        'ok',
+        'info',
       )
       clearSelection()
     } catch (err) {
@@ -522,7 +522,7 @@ export default function ShareBrowser({
     const dir = stack
     const rows = items ?? []
     setBusy('prepare')
-    notify(t('vfav.restoring'), 'ok')
+    notify(t('vfav.restoring'), 'info')
     try {
       const started = await apiPost<{ job_id: string }>('videos/prepare', {
         share_id: shareId,
@@ -562,7 +562,7 @@ export default function ShareBrowser({
       if (favoriteID) {
         await apiDelete(`share-favorites/${favoriteID}`)
         setFavoriteID(0)
-        notify(t('share.unfavorited'), 'ok')
+        notify(t('share.unfavorited'), 'info')
       } else {
         const created = await apiPost<{ id: number }>('share-favorites', {
           url: favoriteId ? undefined : url,
@@ -571,7 +571,7 @@ export default function ShareBrowser({
           pass_code: passCode,
         })
         setFavoriteID(created.id ?? 0)
-        notify(t('share.favorited'), 'ok')
+        notify(t('share.favorited'), 'info')
       }
     } catch (err) {
       if (!(err instanceof ApiError)) notifyError((err as Error).message)
@@ -586,7 +586,7 @@ export default function ShareBrowser({
     const videos = list.filter((f) => !isFolder(f) && isVideo(f))
     if (videos.length === 0) return
     setBusy('download')
-    notify(t('vfav.restoring_for_download').replace('{n}', String(videos.length)), 'ok')
+    notify(t('vfav.restoring_for_download').replace('{n}', String(videos.length)), 'info')
     try {
       // Each copy lands on whichever account accepted the restore, and the
       // prepare job reports that account: queue the download for exactly it,
@@ -602,7 +602,7 @@ export default function ShareBrowser({
         })
         if (job.file_id) copies.push({ file_id: job.file_id, account_id: job.account_id ?? '' })
       }
-      notify(await queueDownloads(copies, lang), 'ok')
+      notify(await queueDownloads(copies, lang), 'info')
       clearSelection()
     } catch (err) {
       if (!(err instanceof ApiError)) notifyError(downloadErrorMessage(err, lang))
@@ -644,7 +644,7 @@ export default function ShareBrowser({
         list.length === 1
           ? t('share.vfav_one').replace('{name}', list[0].name)
           : t('share.vfav_many').replace('{n}', String(list.length)),
-        'ok',
+        'info',
       )
       clearSelection()
     } catch (err) {
