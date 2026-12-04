@@ -900,6 +900,19 @@ a.btn-icon {
   font-size: 13px;
 }
 
+/* The settings link and the message-centre bell share one row: the link takes
+   the room, the bell sits at its right. */
+.sidebar-settings-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.sidebar-settings-row .nav-item {
+  flex: 1;
+  min-width: 0;
+}
+
 /* Running transfers sit above the quota: one bar and two speeds for all of
    them, not one row per job. */
 .sidebar-transfer {
@@ -1025,7 +1038,10 @@ a.btn-icon {
     border-bottom: 1px solid var(--border);
     overflow-x: auto;
     overflow-y: hidden;
-    z-index: 10;
+    /* The message-centre panel is fixed (below) and escapes this overflow, but
+       a fixed child still inherits the sidebar's stacking context; raise it
+       above the toast stack (60) so the panel stays over the toasts. */
+    z-index: 70;
   }
 
   .brand {
@@ -1068,6 +1084,17 @@ a.btn-icon {
   .sidebar-transfer,
   .sidebar-quota {
     display: none;
+  }
+
+  /* In the top bar the panel cannot be absolute — the bar's overflow would
+     clip it — so it opens downward under the bar, viewport-relative. The
+     `.sidebar` prefix outranks the later base `.msg-panel` rule. */
+  .sidebar .msg-panel {
+    position: fixed;
+    top: calc(54px + 6px);
+    bottom: auto;
+    right: 8px;
+    left: auto;
   }
 
   .content {
@@ -1345,13 +1372,11 @@ a.btn-icon {
   overflow: auto;
 }
 
-/* MessageCenter — the bell and its history panel, fixed at the top-right.
-   The bell sits above the toast stack; the panel drops below it and overlays
-   whatever toasts are showing (z-index above .toasts' 60). */
+/* MessageCenter — the bell and its history panel, in the sidebar footer.
+   The panel opens upward and to the right, over the content area, and
+   overlays whatever toasts are showing (z-index above .toasts' 60). */
 .msg-root {
-  position: fixed;
-  top: 8px;
-  right: 16px;
+  position: relative;
   z-index: 70;
 }
 
@@ -1377,8 +1402,10 @@ a.btn-icon {
 
 .msg-panel {
   position: absolute;
-  top: calc(100% + 6px);
-  right: 0;
+  bottom: calc(100% + 6px);
+  left: 0;
+  right: auto;
+  top: auto;
   width: min(380px, calc(100vw - 32px));
   max-height: 60vh;
   display: flex;

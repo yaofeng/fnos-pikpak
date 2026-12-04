@@ -11,8 +11,8 @@ import {
 } from '../toast'
 import { BellIcon, CloseIcon } from './icons'
 
-// MessageCenter is the session's notification history: a fixed bell at the
-// top-right whose panel lists every notification the session raised. The
+// MessageCenter is the session's notification history: a bell in the sidebar
+// footer whose panel lists every notification the session raised. The
 // store keeps insertion order — a deduped entry keeps its original index even
 // after its timestamp refreshed — so the panel sorts its own copy by `at`
 // instead of trusting array order.
