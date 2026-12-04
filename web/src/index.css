@@ -7,6 +7,7 @@
   --border: #e5e7eb;
   --accent: #1b2a4a;
   --error: #b42318;
+  --warn: #b45309;
   /* Selection mirrors fnOS 文件管理: a light blue wash, text keeps its color. */
   --sel-bg: #d8e6fd;
   font-family: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
@@ -21,6 +22,7 @@
     --border: #30343b;
     --accent: #8ab4f8;
     --error: #f28b82;
+    --warn: #fbbf24;
     --sel-bg: #2a4a74;
   }
 }
@@ -1264,7 +1266,7 @@ a.btn-icon {
 
 .toast {
   background: var(--card);
-  border: 1px solid var(--error);
+  border: 1px solid var(--border);
   border-radius: 8px;
   padding: 10px 12px;
   font-size: 13px;
@@ -1272,14 +1274,30 @@ a.btn-icon {
   animation: toast-in 300ms ease-out;
 }
 
-/* ok toasts are neutral: no success token exists, so a muted border and the
-   default text color keep them clearly not-an-error. */
-.toast.ok {
+/* Each kind colours its border and message explicitly, so error is never the
+   silent default. */
+.toast.error {
+  border-color: var(--error);
+}
+
+.toast.error .toast-message {
+  color: var(--error);
+}
+
+.toast.info {
   border-color: var(--border);
 }
 
-.toast.ok .toast-message {
+.toast.info .toast-message {
   color: var(--fg);
+}
+
+.toast.warn {
+  border-color: var(--warn);
+}
+
+.toast.warn .toast-message {
+  color: var(--warn);
 }
 
 .toast.out {
@@ -1313,10 +1331,6 @@ a.btn-icon {
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
-}
-
-.toast-message {
-  color: var(--error);
 }
 
 .toast-detail {
@@ -1426,7 +1440,15 @@ a.btn-icon {
   background: var(--error);
 }
 
-.msg-dot.ok {
+.msg-dot.error {
+  background: var(--error);
+}
+
+.msg-dot.warn {
+  background: var(--warn);
+}
+
+.msg-dot.info {
   background: var(--border);
 }
 

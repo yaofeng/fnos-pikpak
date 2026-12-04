@@ -97,7 +97,7 @@ export default function MessageCenter() {
                     <div className="msg-meta">
                       {m.count > 1 && <span className="msg-count">×{m.count}</span>}
                       <span className="msg-time">{new Date(m.at).toLocaleString()}</span>
-                      {m.kind === 'error' && m.detail && (
+                      {m.detail && (
                         <button
                           type="button"
                           className="link"
@@ -107,7 +107,7 @@ export default function MessageCenter() {
                         </button>
                       )}
                     </div>
-                    {detailId === m.id && m.kind === 'error' && m.detail && (
+                    {detailId === m.id && m.detail && (
                       <pre className="toast-detail">{m.detail}</pre>
                     )}
                   </div>
