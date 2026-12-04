@@ -190,6 +190,26 @@ const messages: Record<string, Entry> = {
     'zh-CN': '账号新增 {a}、已存在 {s}',
     en: 'accounts: {a} added, {s} already existed',
   },
+  'backup.full_checkbox': {
+    'zh-CN': '包含登录信息与密钥（完整备份）',
+    en: 'Include account logins and keys (full backup)',
+  },
+  'backup.passphrase': { 'zh-CN': '备份口令（至少 8 位）', en: 'Backup passphrase (at least 8 characters)' },
+  'backup.passphrase_confirm': { 'zh-CN': '确认口令', en: 'Confirm passphrase' },
+  'backup.passphrase_short': { 'zh-CN': '口令至少 8 位', en: 'The passphrase must be at least 8 characters' },
+  'backup.passphrase_mismatch': {
+    'zh-CN': '两次输入的口令不一致',
+    en: 'The two passphrases do not match',
+  },
+  'backup.import_passphrase': {
+    'zh-CN': '该备份已加密，请输入口令',
+    en: 'This backup is encrypted. Enter its passphrase.',
+  },
+  'backup.unlock': { 'zh-CN': '解密并导入', en: 'Decrypt and restore' },
+  'backup.full_warning': {
+    'zh-CN': '完整备份含登录凭证与应用密钥，请妥善保管。',
+    en: 'A full backup contains account credentials and the app key. Keep it safe.',
+  },
 
   // ---- 共享文件夹 / Shared folders ----
   'folders.title': { 'zh-CN': '已授权的共享文件夹', en: 'Authorized shared folders' },
@@ -807,6 +827,18 @@ const errorMessages: Record<string, Entry> = {
   search_failed: {
     'zh-CN': '搜索服务暂时不可用，请稍后重试',
     en: 'The search service is unavailable. Try again later.',
+  },
+  backup_passphrase_wrong: {
+    'zh-CN': '备份口令不正确',
+    en: 'Incorrect backup passphrase',
+  },
+  backup_passphrase_required: {
+    'zh-CN': '请输入备份口令',
+    en: 'Enter the backup passphrase',
+  },
+  backup_passphrase_short: {
+    'zh-CN': '口令至少 8 位',
+    en: 'The passphrase must be at least 8 characters',
   },
 }
 
