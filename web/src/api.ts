@@ -70,11 +70,15 @@ export const apiPut = <T,>(path: string, data: unknown) =>
 export const apiDelete = <T,>(path: string, data?: unknown) =>
   request<T>(path, { method: 'DELETE', body: data === undefined ? undefined : JSON.stringify(data) })
 
-// apiDownload fetches a binary response (the backup file) and reports the name
-// the server suggested, so the page can save it with a download link.
-export async function apiDownload(path: string): Promise<{ blob: Blob; filename: string }> {
+// downloadBlob fetches a binary response and reports the name the server
+// suggested, so the page can save it with a download link.
+async function downloadBlob(
+  path: string,
+  init?: RequestInit,
+): Promise<{ blob: Blob; filename: string }> {
   const res = await fetch(`${basePath}/api/${path.replace(/^\/+/, '')}`, {
     credentials: 'same-origin',
+    ...init,
   })
   if (!res.ok) {
     const text = await res.text()
@@ -92,6 +96,24 @@ export async function apiDownload(path: string): Promise<{ blob: Blob; filename:
     blob: await res.blob(),
     filename: filenameFromDisposition(res.headers.get('Content-Disposition')),
   }
+}
+
+// apiDownload fetches a binary response (the backup file).
+export function apiDownload(path: string): Promise<{ blob: Blob; filename: string }> {
+  return downloadBlob(path)
+}
+
+// apiDownloadPost is apiDownload with a JSON body (the full backup export),
+// with the same error handling and filename reporting.
+export function apiDownloadPost(
+  path: string,
+  data: unknown,
+): Promise<{ blob: Blob; filename: string }> {
+  return downloadBlob(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data ?? {}),
+  })
 }
 
 // apiUploadJSON posts a document that is already JSON text. A backup file can

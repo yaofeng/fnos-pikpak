@@ -186,6 +186,10 @@ const messages: Record<string, Entry> = {
     'zh-CN': '分组新增 {a}、合并 {m}',
     en: 'groups: {a} added, {m} merged',
   },
+  'backup.summary_accounts': {
+    'zh-CN': '账号新增 {a}、已存在 {s}',
+    en: 'accounts: {a} added, {s} already existed',
+  },
 
   // ---- 共享文件夹 / Shared folders ----
   'folders.title': { 'zh-CN': '已授权的共享文件夹', en: 'Authorized shared folders' },
