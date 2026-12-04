@@ -189,7 +189,7 @@ export default function Settings() {
     // A full backup encrypts credentials and the app key with this passphrase.
     // Check it before the request so a typo never produces an unopenable file.
     if (fullBackup) {
-      if (pass.length < 8) {
+      if ([...pass].length < 8) {
         notify(t('backup.passphrase_short'), 'warn')
         return
       }
@@ -215,6 +215,12 @@ export default function Settings() {
       // download a moment to start.
       setTimeout(() => URL.revokeObjectURL(url), 1000)
       notify(t('backup.exported').replace('{name}', filename), 'info')
+      // A full export used the passphrase pair; drop it so it never lingers
+      // in form state. The plain export has no passphrase to clear.
+      if (fullBackup) {
+        setPass('')
+        setPass2('')
+      }
     } catch (e) {
       if (!(e instanceof ApiError)) notifyError((e as Error).message)
     } finally {

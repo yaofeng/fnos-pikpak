@@ -26,9 +26,10 @@ const (
 // caller only. Keys outside settingSpecs are skipped, which keeps a backup
 // from an older build from writing settings this build never reads.
 //
-// The search API key is not exported: it is a secret, and the file is meant to
-// be copied between machines. A restore still accepts one written into the
-// file by hand or by an older build, because isGlobalSettingKey covers it.
+// The search API key is not included in the plaintext export (GET /api/backup):
+// it is a secret, and the file is meant to be copied between machines. The
+// admin full backup (POST /api/backup/full) does carry it, and a restore
+// imports it only for an admin and only into an empty local slot.
 var backupGlobalSettingKeys = []string{"download_concurrency"}
 
 var backupUserSettingKeys = []string{"conflict", "play_mode", "player", "tile_size", "language", "search_scope", "download_dir"}
@@ -411,7 +412,11 @@ func restoreBackup(ctx context.Context, deps Deps, uid int, isAdmin bool, doc ba
 			if !isAdmin {
 				continue
 			}
-			if current, err := st.GetSetting(ctx, key); err == nil && current != "" {
+			current, err := st.GetSetting(ctx, key)
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				return result, err
+			}
+			if err == nil && current != "" {
 				continue
 			}
 		}
