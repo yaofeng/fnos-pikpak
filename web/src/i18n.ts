@@ -675,6 +675,12 @@ const messages: Record<string, Entry> = {
     en: 'Trashed items can still be restored; permanent deletion skips the trash and cannot be undone.',
   },
 
+  // ---- 缓存 / Cache ----
+  'cache.refresh_failed': {
+    'zh-CN': '后台刷新失败，仍显示缓存内容',
+    en: 'Background refresh failed; showing cached content',
+  },
+
   // ---- 调试 / Debug ----
   'debug.title': { 'zh-CN': 'PikPak 调试', en: 'PikPak Debug' },
   'debug.m0': { 'zh-CN': 'M0 验证版', en: 'M0 verification build' },
