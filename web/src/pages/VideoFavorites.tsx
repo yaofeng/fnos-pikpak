@@ -94,7 +94,7 @@ export default function VideoFavorites() {
   // supplied for 播放器 = IINA; nothing goes through this app.
   function handToIINA(directURL: string, message: string) {
     openIINA(directURL)
-    notify(message, 'ok')
+    notify(message, 'info')
   }
 
   async function preview(f: VideoFavorite) {
@@ -117,7 +117,7 @@ export default function VideoFavorites() {
 
   async function fullPlay(f: VideoFavorite) {
     setBusy('prepare')
-    notify(f.restored ? t('vfav.opening_restored') : t('vfav.restoring'), 'ok')
+    notify(f.restored ? t('vfav.opening_restored') : t('vfav.restoring'), 'info')
     try {
       const started = await apiPost<{ job_id: string }>('videos/prepare', { video_favorite_id: f.id })
       const job = await waitForVideoJob(started.job_id, {
@@ -148,7 +148,7 @@ export default function VideoFavorites() {
   async function download(list: VideoFavorite[]) {
     if (list.length === 0) return
     setBusy('download')
-    notify(t('vfav.restoring_for_download').replace('{n}', String(list.length)), 'ok')
+    notify(t('vfav.restoring_for_download').replace('{n}', String(list.length)), 'info')
     try {
       // Each prepare job reports the account its restored copy lives on;
       // queue the download for exactly that account, so the job never
@@ -161,7 +161,7 @@ export default function VideoFavorites() {
         })
         if (job.file_id) copies.push({ file_id: job.file_id, account_id: job.account_id ?? '' })
       }
-      notify(await queueDownloads(copies, lang), 'ok')
+      notify(await queueDownloads(copies, lang), 'info')
       clear()
       void load()
     } catch (err) {
@@ -182,7 +182,7 @@ export default function VideoFavorites() {
     try {
       await apiPatch('video-favorites/groups', { from_key: group.key, label })
       await load()
-      notify(t('vfav.group_renamed').replace('{label}', label), 'ok')
+      notify(t('vfav.group_renamed').replace('{label}', label), 'info')
     } catch (err) {
       if (!(err instanceof ApiError)) notifyError((err as Error).message)
     } finally {
@@ -204,7 +204,7 @@ export default function VideoFavorites() {
         t('vfav.moved_to')
           .replace('{name}', fav.display_name || fav.name)
           .replace('{target}', target.label),
-        'ok',
+        'info',
       )
     } catch (err) {
       if (!(err instanceof ApiError)) notifyError((err as Error).message)
@@ -222,7 +222,7 @@ export default function VideoFavorites() {
     try {
       await apiPatch(`video-favorites/${f.id}`, { name: next.trim() })
       patchLocal(f.id, next.trim())
-      notify(next.trim() ? t('favorites.renamed') : t('favorites.name_restored'), 'ok')
+      notify(next.trim() ? t('favorites.renamed') : t('favorites.name_restored'), 'info')
     } catch (err) {
       if (!(err instanceof ApiError)) notifyError((err as Error).message)
     } finally {
@@ -242,7 +242,7 @@ export default function VideoFavorites() {
       for (const f of list) await apiDelete(`video-favorites/${f.id}`)
       setItems((prev) => (prev ?? []).filter((f) => !list.some((gone) => gone.id === f.id)))
       clear()
-      notify(t('favorites.removed').replace('{label}', label), 'ok')
+      notify(t('favorites.removed').replace('{label}', label), 'info')
     } catch (err) {
       if (!(err instanceof ApiError)) notifyError((err as Error).message)
     } finally {

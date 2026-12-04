@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import {
+  autoDismissMs,
   clearMessages,
   deleteMessage,
   dismiss,
@@ -57,6 +58,14 @@ describe('toast store', () => {
   })
 })
 
+describe('auto dismiss', () => {
+  test('only info and warn auto-dismiss', () => {
+    expect(autoDismissMs('error')).toBe(0)
+    expect(autoDismissMs('info')).toBe(5000)
+    expect(autoDismissMs('warn')).toBe(5000)
+  })
+})
+
 describe('message history', () => {
   test('notify defaults to error kind and records history', () => {
     resetToasts()
@@ -85,11 +94,18 @@ describe('message history', () => {
 
   test('different kinds with the same text are separate entries', () => {
     resetToasts()
-    notify('done', 'ok')
+    notify('done', 'info')
     notify('done', 'error')
     const history = getHistory()
     expect(history).toHaveLength(2)
-    expect(history.map((m) => m.kind)).toEqual(['ok', 'error'])
+    expect(history.map((m) => m.kind)).toEqual(['info', 'error'])
+  })
+
+  test('records warn and info history without deduping across kinds', () => {
+    resetToasts()
+    notify('same line', 'info')
+    notify('same line', 'warn')
+    expect(getHistory().length).toBe(2)
   })
 
   test('history keeps the newest 200', () => {

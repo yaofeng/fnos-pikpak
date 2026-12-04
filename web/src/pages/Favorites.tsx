@@ -144,7 +144,7 @@ export default function Favorites() {
       await apiPost('share-favorites', { url })
       setNewURL('')
       setAdding(false)
-      notify(t('favorites.added'), 'ok')
+      notify(t('favorites.added'), 'info')
       await load()
     } catch (err) {
       if (!(err instanceof ApiError)) notifyError((err as Error).message)
@@ -162,7 +162,7 @@ export default function Favorites() {
     try {
       const updated = await apiPatch<ShareFavorite>(`share-favorites/${fav.id}`, { title: next.trim() })
       setItems((prev) => (prev ?? []).map((f) => (f.id === fav.id ? { ...f, display_title: updated.display_title } : f)))
-      notify(next.trim() ? t('favorites.renamed') : t('favorites.name_restored'), 'ok')
+      notify(next.trim() ? t('favorites.renamed') : t('favorites.name_restored'), 'info')
     } catch (err) {
       if (!(err instanceof ApiError)) notifyError((err as Error).message)
     } finally {
@@ -182,7 +182,7 @@ export default function Favorites() {
       for (const fav of list) await apiDelete(`share-favorites/${fav.id}`)
       setItems((prev) => (prev ?? []).filter((f) => !list.some((gone) => gone.id === f.id)))
       clear()
-      notify(t('favorites.removed').replace('{label}', label), 'ok')
+      notify(t('favorites.removed').replace('{label}', label), 'info')
     } catch (err) {
       if (!(err instanceof ApiError)) notifyError((err as Error).message)
     } finally {

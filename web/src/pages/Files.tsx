@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState, type MouseEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import StatusBar from '../components/StatusBar'
-import { ApiError, apiGet, apiPatch, apiPost, basePath } from '../api'
+import { ApiError, apiGet, apiGetQuiet, apiPatch, apiPost, basePath } from '../api'
 import { accountLabel } from '../accounts'
 import { downloadErrorMessage, queueDownloads } from '../downloads'
 import { useAccounts } from '../AccountContext'
@@ -58,7 +58,7 @@ function withAccount(path: string, accountId: string): string {
 
 export default function Files() {
   const lang = getLang()
-  const t = makeT(lang)
+  const t = useMemo(() => makeT(lang), [lang])
   const { accounts, byId, currentId: accountId, scope, setCurrent } = useAccounts()
   // 'all' is the merged view: one listing across every account, walked by
   // path names because folder ids only mean something inside one account.
@@ -157,7 +157,8 @@ export default function Files() {
   // replaces the whole listing exactly like fetchPage('', true) on success —
   // same URL, cache write, items/token/accountErrors update — but quiet: the
   // loading flag stays off so the replayed rows never blank, and a failure
-  // only toasts. Bumping
+  // warns (the cached rows stay put) instead of erroring. It uses the quiet
+  // request so the api layer does not toast the failure itself. Bumping
   // reqId discards both this response and any fetchPage it superseded; the
   // guarded setLoading(false) in finally only clears a flag a superseded
   // fetchPage can no longer clear itself.
@@ -169,7 +170,7 @@ export default function Files() {
       const params = new URLSearchParams({ limit: '100' })
       const query = `${filesQuery(scope, stack.map((c) => c.name), folderId, kind)}&${params.toString()}`
       try {
-        const page = await apiGet<Page>(`files?${query}`)
+        const page = await apiGetQuiet<Page>(`files?${query}`)
         if (id !== reqId.current) return
         itemsRef.current = page.items
         setItems(page.items)
@@ -177,13 +178,18 @@ export default function Files() {
         setAccountErrors(page.account_errors ?? [])
         writeDir<CachedList>(key, { items: page.items, token: page.next_page_token || '' })
       } catch (e) {
-        if (id === reqId.current && !(e instanceof ApiError)) notifyError((e as Error).message)
+        if (id === reqId.current)
+          notify(
+            t('cache.refresh_failed'),
+            'warn',
+            e instanceof ApiError ? e.detail : (e as Error).message,
+          )
       } finally {
         if (id === reqId.current) setLoading(false)
         quietInFlight.current.delete(key)
       }
     },
-    [scope, stack, folderId, kind],
+    [scope, stack, folderId, kind, t],
   )
 
   useEffect(() => {
@@ -350,7 +356,7 @@ export default function Files() {
         const res = await apiPost<{ pending: boolean }>(withAccount(plan.path, acct), { ids: acctIds })
         if (res.pending) pending = true
       }
-      notify(pending ? t('common.submitted') : plan.notice, 'ok')
+      notify(pending ? t('common.submitted') : plan.notice, 'info')
       clearSelection()
       dropPrefix('files:')
       await fetchPage('', true)
@@ -372,7 +378,7 @@ export default function Files() {
         ids: move.ids,
         to_parent_id: destId,
       })
-      notify(res.pending ? t('common.submitted') : move.mode === 'move' ? t('files.moved') : t('files.copied'), 'ok')
+      notify(res.pending ? t('common.submitted') : move.mode === 'move' ? t('files.moved') : t('files.copied'), 'info')
       setMove(null)
       clearSelection()
       dropPrefix('files:')
@@ -406,7 +412,7 @@ export default function Files() {
           fileIDs.map((file_id) => ({ file_id, account_id: rowOf.get(file_id)?.account_id || scope })),
           lang,
         ),
-        'ok',
+        'info',
       )
       clearSelection()
     } catch (e) {
@@ -435,7 +441,7 @@ export default function Files() {
         local_paths: paths,
         parent_id: folderId,
       })
-      notify(t('files.queued_uploads').replace('{n}', String(res.created.length)), 'ok')
+      notify(t('files.queued_uploads').replace('{n}', String(res.created.length)), 'info')
     } catch (e) {
       if (!(e instanceof ApiError)) notifyError((e as Error).message)
     } finally {
@@ -467,7 +473,7 @@ export default function Files() {
           ids,
           to_parent_id: destId ?? '',
         })
-        notify(res.pending ? t('common.submitted') : t('files.moved'), 'ok')
+        notify(res.pending ? t('common.submitted') : t('files.moved'), 'info')
         setMove(null)
         clearSelection()
         dropPrefix('files:')

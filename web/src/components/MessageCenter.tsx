@@ -11,8 +11,8 @@ import {
 } from '../toast'
 import { BellIcon, CloseIcon } from './icons'
 
-// MessageCenter is the session's notification history: a fixed bell at the
-// top-right whose panel lists every notification the session raised. The
+// MessageCenter is the session's notification history: a bell in the sidebar
+// footer whose panel lists every notification the session raised. The
 // store keeps insertion order — a deduped entry keeps its original index even
 // after its timestamp refreshed — so the panel sorts its own copy by `at`
 // instead of trusting array order.
@@ -97,7 +97,7 @@ export default function MessageCenter() {
                     <div className="msg-meta">
                       {m.count > 1 && <span className="msg-count">×{m.count}</span>}
                       <span className="msg-time">{new Date(m.at).toLocaleString()}</span>
-                      {m.kind === 'error' && m.detail && (
+                      {m.detail && (
                         <button
                           type="button"
                           className="link"
@@ -107,7 +107,7 @@ export default function MessageCenter() {
                         </button>
                       )}
                     </div>
-                    {detailId === m.id && m.kind === 'error' && m.detail && (
+                    {detailId === m.id && m.detail && (
                       <pre className="toast-detail">{m.detail}</pre>
                     )}
                   </div>

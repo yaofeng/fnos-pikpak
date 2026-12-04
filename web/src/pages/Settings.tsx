@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ApiError, apiDownload, apiGet, apiPut, apiUploadJSON } from '../api'
-import { restoreSummary, type RestoreResult } from '../backup'
+import { ApiError, apiDownload, apiDownloadPost, apiGet, apiPut, apiUploadJSON } from '../api'
+import { attachPassphrase, isEncryptedBackup, restoreSummary, type RestoreResult } from '../backup'
 import { formatSize } from '../files'
 import { askPath, hostAvailable, pickDirectory } from '../fnosSdk'
 import { changedSettings, globalSettingKeys, pickSettings, userSettingKeys, type SettingValues } from '../settings'
 import { AccountSection } from '../components/AccountSection'
-import { getLang, makeT } from '../i18n'
+import { errorText, getLang, makeT } from '../i18n'
 import { notify, notifyError } from '../toast'
 
 type Me = { uid: number; bound: boolean; display_name: string }
@@ -88,6 +88,13 @@ export default function Settings() {
   const [diag, setDiag] = useState<Diag | null>(null)
   const [saving, setSaving] = useState('')
   const [backupBusy, setBackupBusy] = useState('')
+  // Full (encrypted) export: the checkbox reveals the passphrase pair.
+  const [fullBackup, setFullBackup] = useState(false)
+  const [pass, setPass] = useState('')
+  const [pass2, setPass2] = useState('')
+  // An encrypted backup waits here until its passphrase is entered.
+  const [pendingBackup, setPendingBackup] = useState<{ text: string } | null>(null)
+  const [importPass, setImportPass] = useState('')
   const backupFile = useRef<HTMLInputElement>(null)
   // Baseline = what the server currently holds, so a save only sends edits.
   const baseline = useRef<{ global: SettingValues; user: SettingValues }>({ global: {}, user: {} })
@@ -124,7 +131,7 @@ export default function Settings() {
     const userPatch = changedSettings(baseline.current.user, pickSettings(userSettings, userSettingKeys))
     const globalPatch = changedSettings(baseline.current.global, pickSettings(globalSettings, globalSettingKeys))
     if (Object.keys(userPatch).length === 0 && Object.keys(globalPatch).length === 0) {
-      notify(t('settings.no_changes'), 'ok')
+      notify(t('settings.no_changes'), 'info')
       return
     }
     setSaving('save')
@@ -156,7 +163,7 @@ export default function Settings() {
       }
       // One-shot success receipts ride the notification center like every
       // other notice; no inline copy lingers on the page.
-      notify(notes.join(savedLang === 'en' ? '; ' : '；'), 'ok')
+      notify(notes.join(savedLang === 'en' ? '; ' : '；'), 'info')
     } catch (e) {
       if (!(e instanceof ApiError)) notifyError((e as Error).message)
     } finally {
@@ -179,9 +186,23 @@ export default function Settings() {
   }
 
   async function exportBackup() {
+    // A full backup encrypts credentials and the app key with this passphrase.
+    // Check it before the request so a typo never produces an unopenable file.
+    if (fullBackup) {
+      if ([...pass].length < 8) {
+        notify(t('backup.passphrase_short'), 'warn')
+        return
+      }
+      if (pass !== pass2) {
+        notify(t('backup.passphrase_mismatch'), 'warn')
+        return
+      }
+    }
     setBackupBusy('export')
     try {
-      const { blob, filename } = await apiDownload('backup')
+      const { blob, filename } = fullBackup
+        ? await apiDownloadPost('backup/full', { passphrase: pass })
+        : await apiDownload('backup')
       const url = URL.createObjectURL(blob)
       const link = document.createElement('a')
       link.href = url
@@ -193,7 +214,13 @@ export default function Settings() {
       // Revoking immediately can cancel the save in some browsers; give the
       // download a moment to start.
       setTimeout(() => URL.revokeObjectURL(url), 1000)
-      notify(t('backup.exported').replace('{name}', filename), 'ok')
+      notify(t('backup.exported').replace('{name}', filename), 'info')
+      // A full export used the passphrase pair; drop it so it never lingers
+      // in form state. The plain export has no passphrase to clear.
+      if (fullBackup) {
+        setPass('')
+        setPass2('')
+      }
     } catch (e) {
       if (!(e instanceof ApiError)) notifyError((e as Error).message)
     } finally {
@@ -201,13 +228,17 @@ export default function Settings() {
     }
   }
 
-  async function restoreBackupFile(file: File) {
+  async function restoreBackupFile(text: string) {
     setBackupBusy('restore')
     try {
-      const result = await apiUploadJSON<RestoreResult>('restore', await file.text())
-      notify(restoreSummary(result, lang), 'ok')
-      // The restore may have overwritten settings this form is showing.
+      const result = await apiUploadJSON<RestoreResult>('restore', text)
+      notify(restoreSummary(result, lang), 'info')
+      setPendingBackup(null)
+      setImportPass('')
+      // The restore may have overwritten settings this form is showing, and
+      // other pages showing accounts have to refetch them.
       await load()
+      window.dispatchEvent(new Event('pikpak:account-changed'))
     } catch (e) {
       if (!(e instanceof ApiError)) notifyError((e as Error).message)
     } finally {
@@ -219,7 +250,30 @@ export default function Settings() {
     const file = e.target.files?.[0]
     // Clear the input so picking the same file again still fires a change.
     e.target.value = ''
-    if (file) void restoreBackupFile(file)
+    if (!file) return
+    void (async () => {
+      const text = await file.text()
+      if (isEncryptedBackup(text)) {
+        setPendingBackup({ text })
+        setImportPass('')
+        return
+      }
+      await restoreBackupFile(text)
+    })()
+  }
+
+  function submitPendingBackup() {
+    if (!pendingBackup) return
+    if (importPass === '') {
+      notify(errorText('backup_passphrase_required', lang) ?? t('backup.import_passphrase'), 'warn')
+      return
+    }
+    void restoreBackupFile(attachPassphrase(pendingBackup.text, importPass))
+  }
+
+  function cancelPendingBackup() {
+    setPendingBackup(null)
+    setImportPass('')
   }
 
   function editUser(key: string, value: string) {
@@ -403,6 +457,33 @@ export default function Settings() {
           <h2>{t('backup.title')}</h2>
         </div>
         <p className="muted">{t('backup.hint')}</p>
+        <label className="muted small">
+          <input type="checkbox" checked={fullBackup} onChange={(e) => setFullBackup(e.target.checked)} />
+          {t('backup.full_checkbox')}
+        </label>
+        {fullBackup && (
+          <>
+            <label className="field">
+              <span>{t('backup.passphrase')}</span>
+              <input
+                type="password"
+                autoComplete="new-password"
+                value={pass}
+                onChange={(e) => setPass(e.target.value)}
+              />
+            </label>
+            <label className="field">
+              <span>{t('backup.passphrase_confirm')}</span>
+              <input
+                type="password"
+                autoComplete="new-password"
+                value={pass2}
+                onChange={(e) => setPass2(e.target.value)}
+              />
+            </label>
+            <p className="muted small">{t('backup.full_warning')}</p>
+          </>
+        )}
         <div className="actions">
           <button type="button" disabled={backupBusy !== ''} onClick={() => void exportBackup()}>
             {backupBusy === 'export' ? t('backup.exporting') : t('backup.export')}
@@ -418,6 +499,25 @@ export default function Settings() {
             onChange={onBackupFilePicked}
           />
         </div>
+        {pendingBackup && (
+          <div className="pending-backup">
+            <p className="muted">{t('backup.import_passphrase')}</p>
+            <div className="dir-row">
+              <input
+                type="password"
+                autoComplete="off"
+                value={importPass}
+                onChange={(e) => setImportPass(e.target.value)}
+              />
+              <button type="button" disabled={backupBusy !== ''} onClick={submitPendingBackup}>
+                {t('backup.unlock')}
+              </button>
+              <button type="button" disabled={backupBusy !== ''} onClick={cancelPendingBackup}>
+                {t('common.cancel')}
+              </button>
+            </div>
+          </div>
+        )}
         <p className="muted small">{t('backup.warning')}</p>
       </section>
 

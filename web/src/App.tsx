@@ -370,10 +370,13 @@ function Shell() {
               </span>
             </span>
           )}
-          <NavLink to="/settings" className={({ isActive }) => (isActive ? 'nav-item active' : 'nav-item')}>
-            {navIcons['/settings']}
-            <span>{t('nav.settings')}</span>
-          </NavLink>
+          <div className="sidebar-settings-row">
+            <NavLink to="/settings" className={({ isActive }) => (isActive ? 'nav-item active' : 'nav-item')}>
+              {navIcons['/settings']}
+              <span>{t('nav.settings')}</span>
+            </NavLink>
+            <MessageCenter />
+          </div>
           {me?.debug && (
             <NavLink to="/debug" className="nav-item subtle">
               {navIcons['/debug']}
@@ -459,7 +462,6 @@ function Shell() {
         </main>
 
         <Toaster />
-        <MessageCenter />
 
       </div>
     </div>

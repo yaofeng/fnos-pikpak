@@ -11,6 +11,7 @@ export type RestoreResult = {
   share_favorites: RestoreCounts
   video_favorites: RestoreCounts
   video_groups: RestoreGroupCounts
+  accounts: RestoreCounts
 }
 
 function pad2(n: number): string {
@@ -48,6 +49,26 @@ export function restoreSummary(result: RestoreResult, lang?: Lang): string {
     t('backup.summary_groups')
       .replace('{a}', String(result.video_groups.added))
       .replace('{m}', String(result.video_groups.merged)),
+    t('backup.summary_accounts')
+      .replace('{a}', String(result.accounts.added))
+      .replace('{s}', String(result.accounts.skipped)),
   ]
   return parts.join(lang === 'en' ? '; ' : '；')
+}
+
+// isEncryptedBackup tells a full (passphrase-protected) backup apart from a
+// plain one before the page asks for the passphrase. Text that is not JSON is
+// simply not an encrypted backup.
+export function isEncryptedBackup(text: string): boolean {
+  try {
+    return JSON.parse(text)?.encrypted === true
+  } catch {
+    return false
+  }
+}
+
+// attachPassphrase adds the passphrase to an encrypted envelope without
+// touching any of its other fields, so it can be sent to the restore endpoint.
+export function attachPassphrase(text: string, passphrase: string): string {
+  return JSON.stringify({ ...JSON.parse(text), passphrase })
 }

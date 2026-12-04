@@ -2,7 +2,15 @@
 // so every page reports them the same way instead of each keeping its own
 // error string. Every notification also lands in a session-long message
 // history (the MessageCenter panel reads it), deduped by message+kind.
-export type ToastKind = 'error' | 'ok'
+export type ToastKind = 'info' | 'warn' | 'error'
+
+// How long a toast stays up: errors wait for the user, everything else clears
+// itself so routine confirmations do not pile up.
+export const toastAutoCloseMs = 5000
+
+export function autoDismissMs(kind: ToastKind): number {
+  return kind === 'error' ? 0 : toastAutoCloseMs
+}
 
 export type Toast = {
   id: number
