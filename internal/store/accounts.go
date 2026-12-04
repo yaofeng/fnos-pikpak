@@ -89,9 +89,11 @@ FROM pikpak_accounts WHERE id = ? AND uid = ?`, id, uid).
 
 // ListAccounts returns the user's accounts oldest-bound first, which is the
 // order the default-account fallback and the switcher present them in.
+// A status-only row has a NULL id (SetAccountStatus' fallback INSERT); it is
+// listed with an empty id so callers can skip it instead of failing the scan.
 func (s *Store) ListAccounts(ctx context.Context, uid int) ([]PikPakAccount, error) {
 	rows, err := s.db.QueryContext(ctx, `
-SELECT id, uid, pikpak_sub, display_name, avatar, vip_type, vip_expire, status, bound_at, updated_at
+SELECT COALESCE(id, ''), uid, pikpak_sub, display_name, avatar, vip_type, vip_expire, status, bound_at, updated_at
 FROM pikpak_accounts WHERE uid = ? ORDER BY bound_at`, uid)
 	if err != nil {
 		return nil, err

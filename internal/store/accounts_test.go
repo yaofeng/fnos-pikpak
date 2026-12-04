@@ -328,3 +328,26 @@ func TestSetAccountDisplayName(t *testing.T) {
 		t.Fatalf("DisplayName after rebind = %q, want 改回", got.DisplayName)
 	}
 }
+
+// TestListAccountsToleratesStatusOnlyRows covers SetAccountStatus' fallback
+// INSERT, which writes a NULL id (SQLite allows NULL in a non-INTEGER PRIMARY
+// KEY). The scanner must surface that placeholder as an empty id instead of
+// failing the whole list, because /api/accounts and the full backup read it.
+func TestListAccountsToleratesStatusOnlyRows(t *testing.T) {
+	s, _ := newStore(t)
+	ctx := context.Background()
+
+	if _, err := s.db.ExecContext(ctx, `
+INSERT INTO pikpak_accounts(uid, status, bound_at, updated_at) VALUES(?,?,?,?)`,
+		1001, "reauth_required", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"); err != nil {
+		t.Fatalf("insert status-only row: %v", err)
+	}
+
+	accounts, err := s.ListAccounts(ctx, 1001)
+	if err != nil {
+		t.Fatalf("ListAccounts: %v", err)
+	}
+	if len(accounts) != 1 || accounts[0].ID != "" || accounts[0].Status != "reauth_required" {
+		t.Fatalf("ListAccounts = %+v, want one status-only row with an empty id", accounts)
+	}
+}

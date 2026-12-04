@@ -286,12 +286,10 @@ func TestFullBackupEncryptsAndIncludesAccounts(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("PutAccount no credential: %v", err)
 	}
-	// A status-only row (no id, no credential) must never be exported. The
-	// store's SetAccountStatus fallback inserts one of these.
-	if err := deps.Store.PutAccount(ctx, store.PikPakAccount{
-		UID: 1000, Status: "reauth_required",
-	}); err != nil {
-		t.Fatalf("PutAccount status-only: %v", err)
+	// SetAccountStatus' fallback INSERT creates a status-only row with a NULL
+	// id; the export must skip it rather than fail the list.
+	if err := deps.Store.SetAccountStatus(ctx, 1000, "ghost", "reauth_required"); err != nil {
+		t.Fatalf("SetAccountStatus: %v", err)
 	}
 
 	h := NewMux(deps)
