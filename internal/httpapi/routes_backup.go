@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"sort"
 	"strconv"
@@ -174,13 +175,57 @@ func registerBackupRoutes(mux *http.ServeMux, deps Deps) {
 	})
 
 	mux.HandleFunc("POST /api/restore", func(w http.ResponseWriter, r *http.Request) {
-		var doc backupDocument
-		if !decodeBackup(w, r, &doc) {
+		raw, ok := readBackupBody(w, r)
+		if !ok {
 			return
 		}
-		if doc.Format != backupFormat {
-			writeError(w, http.StatusBadRequest, "bad_backup_format", "备份文件格式不受支持或已损坏")
+		var doc backupDocument
+		var probe struct {
+			Encrypted bool `json:"encrypted"`
+		}
+		if err := json.Unmarshal(raw, &probe); err != nil {
+			writeError(w, http.StatusBadRequest, "bad_json", "备份文件不是合法的 JSON")
 			return
+		}
+		if probe.Encrypted {
+			var body struct {
+				backupEnvelope
+				Passphrase string `json:"passphrase"`
+			}
+			if err := json.Unmarshal(raw, &body); err != nil {
+				writeError(w, http.StatusBadRequest, "bad_json", "备份文件不是合法的 JSON")
+				return
+			}
+			if body.Passphrase == "" {
+				writeError(w, http.StatusBadRequest, "backup_passphrase_required", "备份已加密，请输入口令")
+				return
+			}
+			decrypted, err := decryptBackupEnvelope(body.backupEnvelope, body.Passphrase)
+			switch {
+			case errors.Is(err, errBackupPassphrase):
+				writeError(w, http.StatusBadRequest, "backup_passphrase_wrong", "口令错误，或备份文件已损坏")
+				return
+			case errors.Is(err, errBackupEnvelope):
+				writeError(w, http.StatusBadRequest, "bad_backup_format", "备份文件格式不受支持或已损坏")
+				return
+			case err != nil:
+				writeError(w, http.StatusInternalServerError, "internal", "恢复备份失败")
+				return
+			}
+			if decrypted.Format != backupCryptoFormat {
+				writeError(w, http.StatusBadRequest, "bad_backup_format", "备份文件格式不受支持或已损坏")
+				return
+			}
+			doc = decrypted
+		} else {
+			if err := json.Unmarshal(raw, &doc); err != nil {
+				writeError(w, http.StatusBadRequest, "bad_json", "备份文件不是合法的 JSON")
+				return
+			}
+			if doc.Format != backupFormat {
+				writeError(w, http.StatusBadRequest, "bad_backup_format", "备份文件格式不受支持或已损坏")
+				return
+			}
 		}
 		current := deps.Version
 		if current == "" {
@@ -191,7 +236,7 @@ func registerBackupRoutes(mux *http.ServeMux, deps Deps) {
 			return
 		}
 		id, _ := fnos.IdentityFrom(r.Context())
-		result, err := restoreBackup(r.Context(), deps, id.UID, doc)
+		result, err := restoreBackup(r.Context(), deps, id.UID, id.IsAdmin, doc)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "internal", "恢复备份失败")
 			return
@@ -349,15 +394,26 @@ func buildFullBackup(ctx context.Context, deps Deps, uid int, isAdmin bool) (bac
 	return doc, nil
 }
 
-// restoreBackup merges favourites and overwrites settings. It validates the
+// restoreBackup merges favourites, accounts and settings. It validates the
 // document before calling it, so a rejected format never leaves a half import.
-func restoreBackup(ctx context.Context, deps Deps, uid int, doc backupDocument) (restoreResult, error) {
+func restoreBackup(ctx context.Context, deps Deps, uid int, isAdmin bool, doc backupDocument) (restoreResult, error) {
 	st := deps.Store
 	result := restoreResult{}
 
 	for key, value := range doc.Settings {
 		if _, ok := settingSpecs[key]; !ok {
 			continue
+		}
+		// The search key is machine-wide and secret: only an admin may set it,
+		// and only into a slot that is still empty. Every other key keeps the
+		// overwrite behaviour.
+		if key == "search_api_key" {
+			if !isAdmin {
+				continue
+			}
+			if current, err := st.GetSetting(ctx, key); err == nil && current != "" {
+				continue
+			}
 		}
 		// A download directory grant belongs to the machine the backup came
 		// from, so the restore writes the saved path as-is instead of asking
@@ -372,6 +428,55 @@ func restoreBackup(ctx context.Context, deps Deps, uid int, doc backupDocument) 
 			return result, err
 		}
 		result.SettingsOverwritten++
+	}
+
+	for _, item := range doc.Accounts {
+		matched, err := matchesLocalAccount(ctx, st, uid, item)
+		if err != nil {
+			return result, err
+		}
+		if matched {
+			result.Accounts.Skipped++
+			continue
+		}
+		// pikpak_accounts.id is a global primary key, so an imported account
+		// always gets a fresh local id rather than reusing the exported one.
+		accountID, err := store.NewAccountID()
+		if err != nil {
+			return result, err
+		}
+		if err := st.PutAccount(ctx, store.PikPakAccount{
+			ID:          accountID,
+			UID:         uid,
+			PikPakSub:   item.PikPakSub,
+			DisplayName: item.DisplayName,
+			Avatar:      item.Avatar,
+			VIPType:     item.VIPType,
+			VIPExpire:   item.VIPExpire,
+			Status:      normalizeAccountStatus(item.Status),
+			BoundAt:     parseBackupTime(item.BoundAt),
+		}); err != nil {
+			return result, err
+		}
+		// PutCredential seals the tokens under this machine's master key. On a
+		// failure, drop the account row so a half-imported account is not left
+		// without its session.
+		if err := st.PutCredential(ctx, store.Credential{
+			UID:              uid,
+			AccountID:        accountID,
+			AuthType:         item.AuthType,
+			ClientID:         item.ClientID,
+			AccessToken:      item.AccessToken,
+			RefreshToken:     item.RefreshToken,
+			DeviceID:         item.DeviceID,
+			AccessExpiresAt:  parseBackupTime(item.AccessExpiresAt),
+			RefreshExpiresAt: parseBackupTime(item.RefreshExpiresAt),
+			Scopes:           item.Scopes,
+		}); err != nil {
+			_ = st.DeleteAccount(ctx, uid, accountID)
+			return result, err
+		}
+		result.Accounts.Added++
 	}
 
 	for _, item := range doc.ShareFavorites {
@@ -471,21 +576,75 @@ func restoreBackup(ctx context.Context, deps Deps, uid int, doc backupDocument) 
 	return result, nil
 }
 
-func decodeBackup(w http.ResponseWriter, r *http.Request, v any) bool {
+// matchesLocalAccount reports whether an imported account is already bound for
+// uid. The stable PikPak subject wins; without one, the credential's client_id
+// and device_id pair identifies the login. A document carrying neither key is
+// always treated as a new account.
+func matchesLocalAccount(ctx context.Context, st *store.Store, uid int, item backupAccount) (bool, error) {
+	if item.PikPakSub != "" {
+		_, err := st.AccountIDBySub(ctx, uid, item.PikPakSub)
+		if err == nil {
+			return true, nil
+		}
+		if !errors.Is(err, store.ErrNotFound) {
+			return false, err
+		}
+		return false, nil
+	}
+	if item.ClientID == "" && item.DeviceID == "" {
+		return false, nil
+	}
+	local, err := st.ListAccounts(ctx, uid)
+	if err != nil {
+		return false, err
+	}
+	for _, a := range local {
+		if a.ID == "" {
+			continue
+		}
+		cred, err := st.GetAccountCredential(ctx, uid, a.ID)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		if cred.ClientID == item.ClientID && cred.DeviceID == item.DeviceID {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// normalizeAccountStatus keeps the three statuses the UI understands and folds
+// anything else (an older or corrupted backup) onto active.
+func normalizeAccountStatus(status string) string {
+	switch status {
+	case "active", "reauth_required", "disabled":
+		return status
+	default:
+		return "active"
+	}
+}
+
+// readBackupBody enforces the JSON content type and the 8 MiB cap. Both backup
+// formats share it, so a malformed or oversized upload gets the same codes.
+func readBackupBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
 	if !requireJSONBody(w, r) {
-		return false
+		return nil, false
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxBackupBytes)
-	if err := json.NewDecoder(r.Body).Decode(v); err != nil {
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
 			writeError(w, http.StatusRequestEntityTooLarge, "backup_too_large", "备份文件过大，最大支持 8 MiB")
-			return false
+			return nil, false
 		}
 		writeError(w, http.StatusBadRequest, "bad_json", "备份文件不是合法的 JSON")
-		return false
+		return nil, false
 	}
-	return true
+	return raw, true
 }
 
 func isGlobalSettingKey(key string) bool {

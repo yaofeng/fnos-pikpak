@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -137,7 +138,6 @@ func TestRestoreMergesFavoritesAndOverwritesSettings(t *testing.T) {
 		"exported_at": time.Now().UTC().Format(time.RFC3339),
 		"settings": map[string]string{
 			"language":             "en",
-			"search_api_key":       "sk-restored",
 			"download_concurrency": "4",
 			"future_key":           "ignored",
 		},
@@ -165,7 +165,7 @@ func TestRestoreMergesFavoritesAndOverwritesSettings(t *testing.T) {
 		t.Fatalf("status = %d body=%v", rec.Code, body)
 	}
 
-	if body["settings_overwritten"] != float64(3) {
+	if body["settings_overwritten"] != float64(2) {
 		t.Fatalf("settings_overwritten = %v (unknown keys must be skipped)", body["settings_overwritten"])
 	}
 	shares, _ := body["share_favorites"].(map[string]any)
@@ -183,9 +183,6 @@ func TestRestoreMergesFavoritesAndOverwritesSettings(t *testing.T) {
 
 	if v, err := deps.Store.GetUserSetting(ctx, 1000, "language"); err != nil || v != "en" {
 		t.Fatalf("language = %q, %v", v, err)
-	}
-	if v, err := deps.Store.GetSetting(ctx, "search_api_key"); err != nil || v != "sk-restored" {
-		t.Fatalf("search_api_key = %q, %v", v, err)
 	}
 	if v, err := deps.Store.GetSetting(ctx, "download_concurrency"); err != nil || v != "4" {
 		t.Fatalf("download_concurrency = %q, %v", v, err)
@@ -423,5 +420,393 @@ func TestRestoreRejectsAnOversizedBody(t *testing.T) {
 
 	if rec.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+// postRestore posts a restore body with an optional gateway admin flag,
+// mirroring how fnos.WithIdentity fills the context.
+func postRestore(t *testing.T, h http.Handler, uid string, admin bool, body string) (*httptest.ResponseRecorder, map[string]any) {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, "/api/restore", strings.NewReader(body))
+	req.Header.Set("X-Trim-Userid", uid)
+	req.Header.Set("Content-Type", "application/json")
+	if admin {
+		req.Header.Set("X-Trim-Isadmin", "1")
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	var out map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	return rec, out
+}
+
+// restoreEnvelope is the wire shape of an encrypted restore: the envelope's
+// flattened fields plus the passphrase the user typed.
+type restoreEnvelope struct {
+	backupEnvelope
+	Passphrase string `json:"passphrase"`
+}
+
+func marshalRestoreEnvelope(t *testing.T, env backupEnvelope, passphrase string) string {
+	t.Helper()
+	raw, err := json.Marshal(restoreEnvelope{backupEnvelope: env, Passphrase: passphrase})
+	if err != nil {
+		t.Fatalf("marshal restore envelope: %v", err)
+	}
+	return string(raw)
+}
+
+func plainBackupBody(t *testing.T, settings map[string]string) string {
+	t.Helper()
+	raw, err := json.Marshal(map[string]any{
+		"format":      1,
+		"app_version": "test",
+		"settings":    settings,
+	})
+	if err != nil {
+		t.Fatalf("marshal plain backup: %v", err)
+	}
+	return string(raw)
+}
+
+// TestRestoreEncryptedFullBackupMergesAccounts is the point of the task: an
+// encrypted full backup decrypts with the passphrase, imports the account under
+// a fresh local id and re-encrypts its tokens under the local master key. A
+// second import matches the same subject and changes nothing.
+func TestRestoreEncryptedFullBackupMergesAccounts(t *testing.T) {
+	deps, _ := newAuthTestDeps(t, "http://127.0.0.1:1")
+	ctx := context.Background()
+	const passphrase = "correct horse battery"
+	const sourceUID = 1000
+	const targetUID = 1001
+
+	if err := deps.Store.PutAccount(ctx, store.PikPakAccount{
+		ID: "src-acct", UID: sourceUID, PikPakSub: "sub-src", DisplayName: "源账号",
+		Avatar: "https://img/a.png", VIPType: "platinum", VIPExpire: "2027-01-01",
+		Status: "active", BoundAt: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
+	}); err != nil {
+		t.Fatalf("PutAccount: %v", err)
+	}
+	if err := deps.Store.PutCredential(ctx, store.Credential{
+		UID: sourceUID, AccountID: "src-acct", AuthType: "oauth", ClientID: "cid-src",
+		AccessToken: "access-src", RefreshToken: "refresh-src", DeviceID: "device-src",
+		AccessExpiresAt:  time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC),
+		RefreshExpiresAt: time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC),
+		Scopes:           "scope-src",
+	}); err != nil {
+		t.Fatalf("PutCredential: %v", err)
+	}
+
+	doc, err := buildFullBackup(ctx, deps, sourceUID, false)
+	if err != nil {
+		t.Fatalf("buildFullBackup: %v", err)
+	}
+	if len(doc.Accounts) != 1 {
+		t.Fatalf("source accounts = %d, want 1", len(doc.Accounts))
+	}
+	// A hand-written key must not reach the machine-wide setting through a
+	// non-admin restore.
+	doc.Settings["search_api_key"] = "sk-injected"
+	env, err := encryptBackupDoc(passphrase, doc)
+	if err != nil {
+		t.Fatalf("encrypt: %v", err)
+	}
+	body := marshalRestoreEnvelope(t, env, passphrase)
+
+	h := NewMux(deps)
+	rec, out := postRestore(t, h, "1001", false, body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%v", rec.Code, out)
+	}
+	counts, _ := out["accounts"].(map[string]any)
+	if counts["added"] != float64(1) || counts["skipped"] != float64(0) {
+		t.Fatalf("accounts = %v", counts)
+	}
+
+	restored, err := deps.Store.ListAccounts(ctx, targetUID)
+	if err != nil {
+		t.Fatalf("list accounts: %v", err)
+	}
+	if len(restored) != 1 {
+		t.Fatalf("restored accounts = %d, want 1", len(restored))
+	}
+	if restored[0].ID == "" || restored[0].ID == "src-acct" {
+		t.Fatalf("restore must mint a fresh account id, got %q", restored[0].ID)
+	}
+	if restored[0].PikPakSub != "sub-src" || restored[0].DisplayName != "源账号" || restored[0].Status != "active" {
+		t.Fatalf("restored account = %+v", restored[0])
+	}
+	cred, err := deps.Store.GetAccountCredential(ctx, targetUID, restored[0].ID)
+	if err != nil {
+		t.Fatalf("restored credential: %v", err)
+	}
+	if cred.AccessToken != "access-src" || cred.RefreshToken != "refresh-src" ||
+		cred.ClientID != "cid-src" || cred.DeviceID != "device-src" ||
+		cred.AuthType != "oauth" || cred.Scopes != "scope-src" {
+		t.Fatalf("restored credential = %+v", cred)
+	}
+	if v, err := deps.Store.GetSetting(ctx, "search_api_key"); err == nil {
+		t.Fatalf("non-admin restore wrote the search key: %q", v)
+	}
+
+	// The same body again: the stable subject matches the row just imported,
+	// so the second pass skips it and leaves both rows byte-for-byte alone.
+	rec, out = postRestore(t, h, "1001", false, body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("second status = %d body=%v", rec.Code, out)
+	}
+	counts, _ = out["accounts"].(map[string]any)
+	if counts["added"] != float64(0) || counts["skipped"] != float64(1) {
+		t.Fatalf("second accounts = %v", counts)
+	}
+	again, err := deps.Store.ListAccounts(ctx, targetUID)
+	if err != nil {
+		t.Fatalf("list accounts again: %v", err)
+	}
+	if !reflect.DeepEqual(restored, again) {
+		t.Fatalf("account rows changed on re-import: %+v -> %+v", restored, again)
+	}
+	credAgain, err := deps.Store.GetAccountCredential(ctx, targetUID, restored[0].ID)
+	if err != nil {
+		t.Fatalf("credential again: %v", err)
+	}
+	if !reflect.DeepEqual(cred, credAgain) {
+		t.Fatalf("credential changed on re-import: %+v -> %+v", cred, credAgain)
+	}
+}
+
+// TestRestoreMatchesAccountByCredentialPair covers the fallback when the
+// export has no pikpak_sub: the client_id + device_id pair identifies an
+// account, and a document with neither key is always treated as new.
+func TestRestoreMatchesAccountByCredentialPair(t *testing.T) {
+	deps, _ := newAuthTestDeps(t, "http://127.0.0.1:1")
+	ctx := context.Background()
+	const passphrase = "correct horse battery"
+
+	paired := backupDocument{
+		Format: backupCryptoFormat, AppVersion: "test",
+		Accounts: []backupAccount{{
+			DisplayName: "无 sub 账号", Status: "disabled",
+			AuthType: "oauth", ClientID: "cid-pair", DeviceID: "device-pair",
+			AccessToken: "at-pair", RefreshToken: "rt-pair",
+			BoundAt: time.Now().UTC().Format(time.RFC3339),
+		}},
+	}
+	env, err := encryptBackupDoc(passphrase, paired)
+	if err != nil {
+		t.Fatalf("encrypt: %v", err)
+	}
+	body := marshalRestoreEnvelope(t, env, passphrase)
+
+	h := NewMux(deps)
+	rec, out := postRestore(t, h, "2000", false, body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%v", rec.Code, out)
+	}
+	counts, _ := out["accounts"].(map[string]any)
+	if counts["added"] != float64(1) {
+		t.Fatalf("first accounts = %v", counts)
+	}
+	rec, out = postRestore(t, h, "2000", false, body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("second status = %d body=%v", rec.Code, out)
+	}
+	counts, _ = out["accounts"].(map[string]any)
+	if counts["added"] != float64(0) || counts["skipped"] != float64(1) {
+		t.Fatalf("second accounts = %v", counts)
+	}
+	local, err := deps.Store.ListAccounts(ctx, 2000)
+	if err != nil {
+		t.Fatalf("list accounts: %v", err)
+	}
+	if len(local) != 1 || local[0].Status != "disabled" {
+		t.Fatalf("local accounts = %+v", local)
+	}
+
+	// No subject, no client id, no device id: never a match, so it is added
+	// every time; an unknown status falls back to active.
+	unmatched := backupDocument{
+		Format: backupCryptoFormat, AppVersion: "test",
+		Accounts: []backupAccount{{DisplayName: "无匹配键", Status: "mystery"}},
+	}
+	env, err = encryptBackupDoc(passphrase, unmatched)
+	if err != nil {
+		t.Fatalf("encrypt unmatched: %v", err)
+	}
+	body = marshalRestoreEnvelope(t, env, passphrase)
+	for i := 0; i < 2; i++ {
+		rec, out = postRestore(t, h, "2001", false, body)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("unmatched %d status = %d body=%v", i, rec.Code, out)
+		}
+		counts, _ = out["accounts"].(map[string]any)
+		if counts["added"] != float64(1) {
+			t.Fatalf("unmatched %d accounts = %v", i, counts)
+		}
+	}
+	local, err = deps.Store.ListAccounts(ctx, 2001)
+	if err != nil {
+		t.Fatalf("list unmatched: %v", err)
+	}
+	if len(local) != 2 {
+		t.Fatalf("unmatched accounts = %d, want 2", len(local))
+	}
+	for _, a := range local {
+		if a.Status != "active" {
+			t.Fatalf("unknown status was not normalized: %+v", a)
+		}
+	}
+}
+
+func TestRestoreWrongPassphraseLeavesDataAlone(t *testing.T) {
+	deps, _ := newAuthTestDeps(t, "http://127.0.0.1:1")
+	ctx := context.Background()
+	bindTestUser(t, deps.Store, 1000)
+	if _, err := deps.Store.AddShareFavorite(ctx, 1000, "share-local", "本地", ""); err != nil {
+		t.Fatalf("seed share: %v", err)
+	}
+	if err := deps.Store.SetUserSetting(ctx, 1000, "language", "zh-CN"); err != nil {
+		t.Fatalf("seed language: %v", err)
+	}
+	if err := deps.Store.SetSetting(ctx, "download_concurrency", "2"); err != nil {
+		t.Fatalf("seed concurrency: %v", err)
+	}
+
+	doc := backupDocument{
+		Format: backupCryptoFormat, AppVersion: "test",
+		Settings:       map[string]string{"language": "en", "download_concurrency": "4"},
+		ShareFavorites: []backupShareFavorite{{ShareID: "share-new", Title: "新"}},
+		Accounts:       []backupAccount{{DisplayName: "新账号", Status: "active", AccessToken: "at", RefreshToken: "rt"}},
+	}
+	env, err := encryptBackupDoc("correct horse battery", doc)
+	if err != nil {
+		t.Fatalf("encrypt: %v", err)
+	}
+	body := marshalRestoreEnvelope(t, env, "wrong passphrase!")
+
+	h := NewMux(deps)
+	rec, out := postRestore(t, h, "1000", false, body)
+	if rec.Code != http.StatusBadRequest || errCode(out) != "backup_passphrase_wrong" {
+		t.Fatalf("status = %d body=%v", rec.Code, out)
+	}
+
+	shares, err := deps.Store.ListShareFavorites(ctx, 1000)
+	if err != nil {
+		t.Fatalf("list shares: %v", err)
+	}
+	if len(shares) != 1 || shares[0].ShareID != "share-local" {
+		t.Fatalf("share favorites changed: %+v", shares)
+	}
+	if v, _ := deps.Store.GetUserSetting(ctx, 1000, "language"); v != "zh-CN" {
+		t.Fatalf("language changed: %q", v)
+	}
+	if v, _ := deps.Store.GetSetting(ctx, "download_concurrency"); v != "2" {
+		t.Fatalf("download_concurrency changed: %q", v)
+	}
+	accounts, err := deps.Store.ListAccounts(ctx, 1000)
+	if err != nil {
+		t.Fatalf("list accounts: %v", err)
+	}
+	if len(accounts) != 1 {
+		t.Fatalf("accounts changed: %d", len(accounts))
+	}
+}
+
+// TestRestoreEncryptedErrorCodes pins the envelope failures to their distinct
+// codes: a missing passphrase, a malformed header and an inner format that is
+// not the encrypted one.
+func TestRestoreEncryptedErrorCodes(t *testing.T) {
+	deps, _ := newAuthTestDeps(t, "http://127.0.0.1:1")
+	deps.Version = "1.0.0"
+	h := NewMux(deps)
+	const passphrase = "correct horse battery"
+
+	env, err := encryptBackupDoc(passphrase, backupDocument{Format: backupCryptoFormat, AppVersion: "test"})
+	if err != nil {
+		t.Fatalf("encrypt: %v", err)
+	}
+
+	rec, out := postRestore(t, h, "1000", false, marshalRestoreEnvelope(t, env, ""))
+	if rec.Code != http.StatusBadRequest || errCode(out) != "backup_passphrase_required" {
+		t.Fatalf("empty passphrase: status = %d body=%v", rec.Code, out)
+	}
+
+	bad := env
+	bad.KDF = "md5"
+	rec, out = postRestore(t, h, "1000", false, marshalRestoreEnvelope(t, bad, passphrase))
+	if rec.Code != http.StatusBadRequest || errCode(out) != "bad_backup_format" {
+		t.Fatalf("bad header: status = %d body=%v", rec.Code, out)
+	}
+
+	inner, err := encryptBackupDoc(passphrase, backupDocument{Format: backupFormat, AppVersion: "test"})
+	if err != nil {
+		t.Fatalf("encrypt inner: %v", err)
+	}
+	rec, out = postRestore(t, h, "1000", false, marshalRestoreEnvelope(t, inner, passphrase))
+	if rec.Code != http.StatusBadRequest || errCode(out) != "bad_backup_format" {
+		t.Fatalf("inner format: status = %d body=%v", rec.Code, out)
+	}
+
+	// The version check runs on the decrypted document too.
+	newer, err := encryptBackupDoc(passphrase, backupDocument{Format: backupCryptoFormat, AppVersion: "2.0.0"})
+	if err != nil {
+		t.Fatalf("encrypt newer: %v", err)
+	}
+	rec, out = postRestore(t, h, "1000", false, marshalRestoreEnvelope(t, newer, passphrase))
+	if rec.Code != http.StatusBadRequest || errCode(out) != "backup_version_too_new" {
+		t.Fatalf("newer version: status = %d body=%v", rec.Code, out)
+	}
+}
+
+func TestRestoreSearchKeyRules(t *testing.T) {
+	deps, _ := newAuthTestDeps(t, "http://127.0.0.1:1")
+	ctx := context.Background()
+	h := NewMux(deps)
+
+	// A non-admin restore never writes the machine-wide search key.
+	rec, out := postRestore(t, h, "1000", false, plainBackupBody(t, map[string]string{"search_api_key": "sk-new"}))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("non-admin status = %d body=%v", rec.Code, out)
+	}
+	if v, err := deps.Store.GetSetting(ctx, "search_api_key"); err == nil {
+		t.Fatalf("non-admin restore wrote the search key: %q", v)
+	}
+
+	// An admin writes it only into an empty slot.
+	rec, out = postRestore(t, h, "1000", true, plainBackupBody(t, map[string]string{"search_api_key": "sk-new"}))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("admin empty status = %d body=%v", rec.Code, out)
+	}
+	if v, err := deps.Store.GetSetting(ctx, "search_api_key"); err != nil || v != "sk-new" {
+		t.Fatalf("admin empty search_key = %q, %v", v, err)
+	}
+
+	if err := deps.Store.SetSetting(ctx, "search_api_key", "sk-local"); err != nil {
+		t.Fatalf("seed local key: %v", err)
+	}
+	rec, out = postRestore(t, h, "1000", true, plainBackupBody(t, map[string]string{"search_api_key": "sk-new"}))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("admin existing status = %d body=%v", rec.Code, out)
+	}
+	if v, err := deps.Store.GetSetting(ctx, "search_api_key"); err != nil || v != "sk-local" {
+		t.Fatalf("admin restore overwrote the local key: %q, %v", v, err)
+	}
+}
+
+func TestRestorePlainFormatStillWorks(t *testing.T) {
+	deps, _ := newAuthTestDeps(t, "http://127.0.0.1:1")
+	ctx := context.Background()
+	h := NewMux(deps)
+
+	rec, out := postRestore(t, h, "1000", false, `{"format":1,"app_version":"test","settings":{"language":"en"}}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%v", rec.Code, out)
+	}
+	if v, err := deps.Store.GetUserSetting(ctx, 1000, "language"); err != nil || v != "en" {
+		t.Fatalf("language = %q, %v", v, err)
+	}
+	counts, _ := out["accounts"].(map[string]any)
+	if counts["added"] != float64(0) || counts["skipped"] != float64(0) {
+		t.Fatalf("accounts = %v", counts)
 	}
 }
