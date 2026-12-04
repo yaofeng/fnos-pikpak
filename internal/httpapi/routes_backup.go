@@ -38,9 +38,31 @@ type backupDocument struct {
 	ExportedAt string `json:"exported_at"`
 
 	Settings       map[string]string     `json:"settings"`
+	Accounts       []backupAccount       `json:"accounts,omitempty"`
 	ShareFavorites []backupShareFavorite `json:"share_favorites"`
 	VideoFavorites []backupVideoFavorite `json:"video_favorites"`
 	VideoGroups    []backupVideoGroup    `json:"video_groups"`
+}
+
+// backupAccount is one bound account together with its OAuth session. It only
+// ever appears inside the encrypted full backup; the plain export deliberately
+// leaves credentials out.
+type backupAccount struct {
+	PikPakSub        string `json:"pikpak_sub"`
+	DisplayName      string `json:"display_name"`
+	Avatar           string `json:"avatar"`
+	VIPType          string `json:"vip_type"`
+	VIPExpire        string `json:"vip_expire"`
+	Status           string `json:"status"`
+	BoundAt          string `json:"bound_at"`
+	AuthType         string `json:"auth_type"`
+	ClientID         string `json:"client_id"`
+	AccessToken      string `json:"access_token"`
+	RefreshToken     string `json:"refresh_token"`
+	DeviceID         string `json:"device_id"`
+	AccessExpiresAt  string `json:"access_expires_at"`
+	RefreshExpiresAt string `json:"refresh_expires_at"`
+	Scopes           string `json:"scopes"`
 }
 
 type backupShareFavorite struct {
@@ -78,6 +100,7 @@ type backupVideoGroup struct {
 
 type restoreResult struct {
 	SettingsOverwritten int                `json:"settings_overwritten"`
+	Accounts            restoreCounts      `json:"accounts"`
 	ShareFavorites      restoreCounts      `json:"share_favorites"`
 	VideoFavorites      restoreCounts      `json:"video_favorites"`
 	VideoGroups         restoreGroupCounts `json:"video_groups"`
@@ -109,6 +132,45 @@ func registerBackupRoutes(mux *http.ServeMux, deps Deps) {
 		w.Header().Set("Content-Disposition", `attachment; filename="`+filename+`"`)
 		w.WriteHeader(http.StatusOK)
 		_ = json.NewEncoder(w).Encode(doc)
+	})
+
+	mux.HandleFunc("POST /api/backup/full", func(w http.ResponseWriter, r *http.Request) {
+		if !requireJSONBody(w, r) {
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+		var req struct {
+			Passphrase string `json:"passphrase"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			var tooLarge *http.MaxBytesError
+			if errors.As(err, &tooLarge) {
+				writeError(w, http.StatusRequestEntityTooLarge, "backup_too_large", "请求体过大，最大支持 1 MiB")
+				return
+			}
+			writeError(w, http.StatusBadRequest, "bad_json", "请求体不是合法的 JSON")
+			return
+		}
+		if !validBackupPassphrase(req.Passphrase) {
+			writeError(w, http.StatusBadRequest, "backup_passphrase_short", "口令至少 8 位")
+			return
+		}
+		id, _ := fnos.IdentityFrom(r.Context())
+		doc, err := buildFullBackup(r.Context(), deps, id.UID, id.IsAdmin)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal", "导出备份失败")
+			return
+		}
+		env, err := encryptBackupDoc(req.Passphrase, doc)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal", "导出备份失败")
+			return
+		}
+		filename := "pikpak-backup-full-" + time.Now().Format("20060102") + ".json"
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Content-Disposition", `attachment; filename="`+filename+`"`)
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(env)
 	})
 
 	mux.HandleFunc("POST /api/restore", func(w http.ResponseWriter, r *http.Request) {
@@ -226,6 +288,63 @@ func buildBackup(ctx context.Context, deps Deps, uid int) (backupDocument, error
 	sort.Strings(names)
 	for _, name := range names {
 		doc.VideoGroups = append(doc.VideoGroups, backupVideoGroup{Name: name})
+	}
+	return doc, nil
+}
+
+// buildFullBackup extends the plain export with this user's account sessions,
+// so a file can restore a binding on another machine without re-authorizing.
+// Only accounts that actually hold a credential are written: a status-only row
+// is not a login, and importing it would fake a bound account with no token.
+func buildFullBackup(ctx context.Context, deps Deps, uid int, isAdmin bool) (backupDocument, error) {
+	doc, err := buildBackup(ctx, deps, uid)
+	if err != nil {
+		return backupDocument{}, err
+	}
+	doc.Format = backupCryptoFormat
+
+	accounts, err := deps.Store.ListAccounts(ctx, uid)
+	if err != nil {
+		return backupDocument{}, err
+	}
+	for _, a := range accounts {
+		// The SetAccountStatus fallback inserts a row with no id; it carries
+		// no credential to export either.
+		if a.ID == "" {
+			continue
+		}
+		cred, err := deps.Store.GetAccountCredential(ctx, uid, a.ID)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return backupDocument{}, err
+		}
+		doc.Accounts = append(doc.Accounts, backupAccount{
+			PikPakSub:        a.PikPakSub,
+			DisplayName:      a.DisplayName,
+			Avatar:           a.Avatar,
+			VIPType:          a.VIPType,
+			VIPExpire:        a.VIPExpire,
+			Status:           a.Status,
+			BoundAt:          backupTime(a.BoundAt),
+			AuthType:         cred.AuthType,
+			ClientID:         cred.ClientID,
+			AccessToken:      cred.AccessToken,
+			RefreshToken:     cred.RefreshToken,
+			DeviceID:         cred.DeviceID,
+			AccessExpiresAt:  backupTime(cred.AccessExpiresAt),
+			RefreshExpiresAt: backupTime(cred.RefreshExpiresAt),
+			Scopes:           cred.Scopes,
+		})
+	}
+
+	// The search key is global to the machine, so only an admin's export
+	// carries it. An empty value is the same as unset.
+	if isAdmin {
+		if key, err := deps.Store.GetSetting(ctx, "search_api_key"); err == nil && key != "" {
+			doc.Settings["search_api_key"] = key
+		}
 	}
 	return doc, nil
 }

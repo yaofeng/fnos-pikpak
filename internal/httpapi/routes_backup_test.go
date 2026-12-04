@@ -227,6 +227,163 @@ func TestRestoreMergesFavoritesAndOverwritesSettings(t *testing.T) {
 	}
 }
 
+// postFullBackup posts to the encrypted export endpoint with an optional
+// gateway admin flag, mirroring how fnos.WithIdentity fills the context.
+func postFullBackup(t *testing.T, h http.Handler, uid string, admin bool, body string) (*httptest.ResponseRecorder, map[string]any) {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, "/api/backup/full", strings.NewReader(body))
+	req.Header.Set("X-Trim-Userid", uid)
+	req.Header.Set("Content-Type", "application/json")
+	if admin {
+		req.Header.Set("X-Trim-Isadmin", "1")
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	var out map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	return rec, out
+}
+
+func decryptFullBackup(t *testing.T, rec *httptest.ResponseRecorder, passphrase string) backupDocument {
+	t.Helper()
+	var env backupEnvelope
+	if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+		t.Fatalf("decode envelope: %v body=%s", err, rec.Body.String())
+	}
+	doc, err := decryptBackupEnvelope(env, passphrase)
+	if err != nil {
+		t.Fatalf("decrypt envelope: %v", err)
+	}
+	return doc
+}
+
+// TestFullBackupEncryptsAndIncludesAccounts covers the point of the endpoint:
+// the response is an encrypted format 2 envelope whose inner document carries
+// the account's OAuth session, while rows without a credential never appear.
+func TestFullBackupEncryptsAndIncludesAccounts(t *testing.T) {
+	deps, _ := newAuthTestDeps(t, "http://127.0.0.1:1")
+	ctx := context.Background()
+	boundAt := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+
+	if err := deps.Store.PutAccount(ctx, store.PikPakAccount{
+		ID: "acct-full", UID: 1000, PikPakSub: "sub-1", DisplayName: "完整账号",
+		Avatar: "https://img/av.png", VIPType: "platinum", VIPExpire: "2027-01-01",
+		Status: "active", BoundAt: boundAt,
+	}); err != nil {
+		t.Fatalf("PutAccount: %v", err)
+	}
+	if err := deps.Store.PutCredential(ctx, store.Credential{
+		UID: 1000, AccountID: "acct-full", AuthType: "oauth", ClientID: "cid-1",
+		AccessToken: "access-1", RefreshToken: "refresh-1", DeviceID: "device-1",
+		AccessExpiresAt: time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC), Scopes: "scope-1",
+	}); err != nil {
+		t.Fatalf("PutCredential: %v", err)
+	}
+	// A real account row with no credential row must be skipped.
+	if err := deps.Store.PutAccount(ctx, store.PikPakAccount{
+		ID: "acct-no-cred", UID: 1000, DisplayName: "无凭据", Status: "active",
+		BoundAt: boundAt.Add(time.Minute),
+	}); err != nil {
+		t.Fatalf("PutAccount no credential: %v", err)
+	}
+	// A status-only row (no id, no credential) must never be exported. The
+	// store's SetAccountStatus fallback inserts one of these.
+	if err := deps.Store.PutAccount(ctx, store.PikPakAccount{
+		UID: 1000, Status: "reauth_required",
+	}); err != nil {
+		t.Fatalf("PutAccount status-only: %v", err)
+	}
+
+	h := NewMux(deps)
+	const passphrase = "correct horse battery"
+	rec, body := postFullBackup(t, h, "1000", false, `{"passphrase":"`+passphrase+`"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%v", rec.Code, body)
+	}
+	if body["encrypted"] != true {
+		t.Fatalf("encrypted = %v", body["encrypted"])
+	}
+	if body["format"] != float64(2) {
+		t.Fatalf("format = %v", body["format"])
+	}
+	if body["kdf"] != "pbkdf2-sha256" {
+		t.Fatalf("kdf = %v", body["kdf"])
+	}
+	disposition := rec.Header().Get("Content-Disposition")
+	if !strings.HasPrefix(disposition, `attachment; filename="pikpak-backup-full-`) || !strings.HasSuffix(disposition, `.json"`) {
+		t.Fatalf("Content-Disposition = %q", disposition)
+	}
+
+	doc := decryptFullBackup(t, rec, passphrase)
+	if doc.Format != backupCryptoFormat {
+		t.Fatalf("inner format = %d", doc.Format)
+	}
+	if len(doc.Accounts) != 1 {
+		t.Fatalf("accounts = %+v, want the one credential-bearing account", doc.Accounts)
+	}
+	acct := doc.Accounts[0]
+	if acct.PikPakSub != "sub-1" || acct.DisplayName != "完整账号" || acct.Status != "active" {
+		t.Fatalf("account display fields = %+v", acct)
+	}
+	if acct.AccessToken != "access-1" || acct.RefreshToken != "refresh-1" {
+		t.Fatalf("account tokens = %q / %q", acct.AccessToken, acct.RefreshToken)
+	}
+	if acct.AuthType != "oauth" || acct.ClientID != "cid-1" || acct.DeviceID != "device-1" || acct.Scopes != "scope-1" {
+		t.Fatalf("account credential fields = %+v", acct)
+	}
+	if acct.BoundAt == "" || acct.AccessExpiresAt == "" {
+		t.Fatalf("account times are empty: %+v", acct)
+	}
+	if _, ok := doc.Settings["search_api_key"]; ok {
+		t.Fatalf("non-admin export carried search_api_key: %v", doc.Settings["search_api_key"])
+	}
+}
+
+func TestFullBackupPassphraseValidation(t *testing.T) {
+	deps, _ := newAuthTestDeps(t, "http://127.0.0.1:1")
+	h := NewMux(deps)
+
+	cases := []string{
+		`{"passphrase":"short"}`,
+		`{}`,
+		`{"passphrase":""}`,
+		`{"passphrase":"` + strings.Repeat("a", backupMaxPassphrase+1) + `"}`,
+	}
+	for _, raw := range cases {
+		rec, body := postFullBackup(t, h, "1000", false, raw)
+		if rec.Code != http.StatusBadRequest || errCode(body) != "backup_passphrase_short" {
+			t.Fatalf("body=%s: status = %d body=%v", raw, rec.Code, body)
+		}
+	}
+}
+
+func TestFullBackupAdminIncludesSearchKey(t *testing.T) {
+	deps, _ := newAuthTestDeps(t, "http://127.0.0.1:1")
+	if err := deps.Store.SetSetting(context.Background(), "search_api_key", "sk-test"); err != nil {
+		t.Fatalf("SetSetting: %v", err)
+	}
+	h := NewMux(deps)
+	const passphrase = "correct horse battery"
+
+	rec, body := postFullBackup(t, h, "1000", true, `{"passphrase":"`+passphrase+`"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("admin: status = %d body=%v", rec.Code, body)
+	}
+	doc := decryptFullBackup(t, rec, passphrase)
+	if got := doc.Settings["search_api_key"]; got != "sk-test" {
+		t.Fatalf("admin settings.search_api_key = %q", got)
+	}
+
+	rec, body = postFullBackup(t, h, "1000", false, `{"passphrase":"`+passphrase+`"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("non-admin: status = %d body=%v", rec.Code, body)
+	}
+	doc = decryptFullBackup(t, rec, passphrase)
+	if _, ok := doc.Settings["search_api_key"]; ok {
+		t.Fatalf("non-admin export carried search_api_key: %v", doc.Settings["search_api_key"])
+	}
+}
+
 func TestRestoreRejectsAnUnknownFormat(t *testing.T) {
 	deps, _ := newAuthTestDeps(t, "http://127.0.0.1:1")
 	h := NewMux(deps)
