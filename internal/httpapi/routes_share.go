@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -70,12 +71,16 @@ func registerShareRoutes(mux *http.ServeMux, deps Deps) {
 		deps.ShareSessions.put(id.UID, acct.ID, shareID, info.PassCodeToken, passCode, time.Now())
 
 		// GetShare answers the root's first page only. Record it so a later browse
-		// can start from the cache; a next page means the row is partial, and an
-		// empty listing cannot prove the folder was read (PikPak omits files in
-		// some responses), so both stay partial and the crawler finishes them.
-		// The response reuses these same rows, badges included.
+		// can start from the cache, but never downgrade a complete row to a
+		// partial first page: the crawler or a fetch-all may already hold the
+		// whole directory. The response keeps the open's own rows.
 		entries := shareCacheEntriesFromFiles(r.Context(), deps, id.UID, shareID, "", info.Files)
-		_, _ = deps.Store.ReplaceShareCacheDir(r.Context(), id.UID, shareID, "", time.Now(), shareOpenComplete(info), entries)
+		complete := shareOpenComplete(info)
+		if complete || !shareCacheRootComplete(r.Context(), deps, id.UID, shareID) {
+			if _, err := deps.Store.ReplaceShareCacheDir(r.Context(), id.UID, shareID, "", time.Now(), complete, entries); err != nil {
+				logShareCacheIssue(deps, "share cache: record opened root", err)
+			}
+		}
 
 		// 分享收藏夹 never walks a share on open; the background indexer does
 		// it when the cached tree is missing or stale.
@@ -116,7 +121,9 @@ func registerShareRoutes(mux *http.ServeMux, deps Deps) {
 
 		// Cache first: a complete fresh directory needs no pass-code token and
 		// no upstream call. A stale one still shows its rows and queues the
-		// background reindex; a fresh but partial one is completed below.
+		// background reindex; a fresh but partial one is completed below. A
+		// cache read failure is a miss, never an error: the live listing can
+		// still be fetched.
 		if !refresh {
 			dir, entries, err := deps.Store.GetShareCacheDir(r.Context(), id.UID, shareID, folderID)
 			switch {
@@ -127,11 +134,8 @@ func registerShareRoutes(mux *http.ServeMux, deps Deps) {
 				writeShareDir(w, shareCacheItems(entries), dir.Complete)
 				ensureShareCacheForFavorite(r.Context(), deps, id.UID, shareID)
 				return
-			case err == nil, errors.Is(err, store.ErrNotFound):
-				// Missing or a fresh-but-partial row: fetch every page below.
-			default:
-				writeError(w, http.StatusInternalServerError, "internal", "读取分享缓存失败")
-				return
+			case err != nil && !errors.Is(err, store.ErrNotFound):
+				logShareCacheIssue(deps, "share cache: read directory", err)
 			}
 		}
 
@@ -146,8 +150,8 @@ func registerShareRoutes(mux *http.ServeMux, deps Deps) {
 		}
 		entries := shareCacheEntriesFromFiles(r.Context(), deps, id.UID, shareID, folderID, items)
 		if _, err := deps.Store.ReplaceShareCacheDir(r.Context(), id.UID, shareID, folderID, time.Now(), complete, entries); err != nil {
-			writeError(w, http.StatusInternalServerError, "internal", "写入分享缓存失败")
-			return
+			// The listing was fetched; a broken cache must not fail it.
+			logShareCacheIssue(deps, "share cache: record fetched directory", err)
 		}
 		if !refresh {
 			ensureShareCacheForFavorite(r.Context(), deps, id.UID, shareID)
@@ -367,6 +371,24 @@ func shareOpenComplete(info pikpak.ShareInfo) bool {
 	return info.NextPageToken == "" && len(info.Files) > 0
 }
 
+// shareCacheRootComplete reports whether a complete root row is already on
+// record, so an open that only saw a partial first page does not downgrade it.
+func shareCacheRootComplete(ctx context.Context, deps Deps, uid int, shareID string) bool {
+	dir, _, err := deps.Store.GetShareCacheDir(ctx, uid, shareID, "")
+	return err == nil && dir.Complete
+}
+
+// logShareCacheIssue records a cache failure that the live listing survives.
+// The cache is an accelerator: a read that fails is a miss, a write that fails
+// leaves the previous rows in place, and neither should fail the request.
+func logShareCacheIssue(deps Deps, msg string, err error) {
+	logger := deps.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	logger.Warn(msg, "err", err)
+}
+
 // shareCacheTitle prefers the name the user gave the favourite, then the name
 // the index recorded, then the raw share id.
 func shareCacheTitle(fav store.ShareFavorite, state store.ShareCacheState, shareID string) string {
@@ -433,8 +455,18 @@ func serveCachedShareRoot(ctx context.Context, w http.ResponseWriter, deps Deps,
 	}
 	deps.ShareSessions.put(uid, acct.ID, fav.ShareID, info.PassCodeToken, fav.PassCode, now)
 
-	entries = shareCacheEntriesFromFiles(ctx, deps, uid, fav.ShareID, "", info.Files)
-	_, _ = deps.Store.ReplaceShareCacheDir(ctx, uid, fav.ShareID, "", now, shareOpenComplete(info), entries)
+	// GetShare was only needed to seed the session. Its listing replaces the
+	// cached root only when it can be trusted; an empty or partial listing (a
+	// response that omitted files) must not wipe the good rows loaded above or
+	// shrink the response to nothing.
+	if shareOpenComplete(info) {
+		fresh := shareCacheEntriesFromFiles(ctx, deps, uid, fav.ShareID, "", info.Files)
+		if _, err := deps.Store.ReplaceShareCacheDir(ctx, uid, fav.ShareID, "", now, true, fresh); err != nil {
+			logShareCacheIssue(deps, "share cache: refresh root after session seed", err)
+		} else {
+			entries = fresh
+		}
+	}
 	if strings.TrimSpace(owner) == "" {
 		owner = strings.TrimSpace(info.Owner)
 	}

@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -577,10 +578,32 @@ func TestShareCacheOpenSeedsMissingSession(t *testing.T) {
 	if _, _, ok := deps.ShareSessions.get(1000, testAccountID(1000), fav.ShareID, time.Now()); !ok {
 		t.Fatal("the session was not seeded")
 	}
+	// The fake's open carries no files array; that must not shrink the response
+	// or destroy the good root the crawler already wrote.
+	items, _ := body["items"].([]any)
+	if len(items) != 3 {
+		t.Fatalf("seeded response lost the cached rows: %v", body["items"])
+	}
+	dir, rows, err := st.GetShareCacheDir(ctx, 1000, fav.ShareID, "")
+	if err != nil || !dir.Complete || len(rows) != 3 {
+		t.Fatalf("seed wiped the root cache: dir=%+v rows=%d err=%v", dir, len(rows), err)
+	}
 
+	// Drop the cache so the browse must use the seeded session, not a cache hit.
+	if err := st.PurgeShareCache(ctx, 1000, fav.ShareID); err != nil {
+		t.Fatalf("purge: %v", err)
+	}
+	_, beforeList := up.counts()
 	rec, body = getJSON(t, h, "/api/share/files?share_id="+fav.ShareID, "1000")
 	if rec.Code != http.StatusOK || errCode(body) == "share_session_missing" {
 		t.Fatalf("browse after seeding: %d %v", rec.Code, body)
+	}
+	if _, afterList := up.counts(); afterList <= beforeList {
+		t.Fatalf("the seeded session was not used for the fetch: %d -> %d", beforeList, afterList)
+	}
+	items, _ = body["items"].([]any)
+	if len(items) != 3 {
+		t.Fatalf("browse after seeding = %v", body["items"])
 	}
 }
 
@@ -733,5 +756,150 @@ func TestShareCacheFilesRefreshBypassesCache(t *testing.T) {
 	items, _ := body["items"].([]any)
 	if len(items) != 2 {
 		t.Fatalf("items = %v", body["items"])
+	}
+}
+
+// A directory listing must follow every page and report the combined result.
+func TestShareCacheFilesFetchesEveryPage(t *testing.T) {
+	up := newCacheUpstream(t, func(parent, page string) map[string]any {
+		if parent != "" {
+			return map[string]any{"files": []map[string]any{}}
+		}
+		switch page {
+		case "":
+			return map[string]any{
+				"files": []map[string]any{
+					{"id": "pg1", "name": "a.bin", "kind": "drive#file", "size": "1"},
+					{"id": "pg2", "name": "b.bin", "kind": "drive#file", "size": "2"},
+				},
+				"next_page_token": "p2",
+			}
+		case "p2":
+			return map[string]any{
+				"files": []map[string]any{
+					{"id": "pg3", "name": "c.bin", "kind": "drive#file", "size": "3"},
+				},
+			}
+		}
+		return map[string]any{"files": []map[string]any{}}
+	})
+	deps, st, _ := newShareCacheRouteDeps(t, up)
+	ctx := context.Background()
+	deps.ShareSessions.put(1000, testAccountID(1000), "share-paged", "tok-1", "", time.Now())
+	h := NewMux(deps)
+
+	_, beforeList := up.counts()
+	rec, body := getJSON(t, h, "/api/share/files?share_id=share-paged", "1000")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("browse: %d %v", rec.Code, body)
+	}
+	_, afterList := up.counts()
+	if afterList-beforeList != 2 {
+		t.Fatalf("paged fetch listed %d pages, want 2", afterList-beforeList)
+	}
+	items, _ := body["items"].([]any)
+	if len(items) != 3 || body["total"] != float64(3) || body["truncated"] != false || body["next_page_token"] != "" {
+		t.Fatalf("paged response = %v items=%d", body, len(items))
+	}
+	dir, rows, err := st.GetShareCacheDir(ctx, 1000, "share-paged", "")
+	if err != nil || !dir.Complete || len(rows) != 3 {
+		t.Fatalf("cached dir = %+v rows=%d err=%v", dir, len(rows), err)
+	}
+}
+
+// A listing that never ends stops at the 20-page cap and says it was truncated.
+func TestShareCacheFilesTruncatesAtThePageCap(t *testing.T) {
+	up := newCacheUpstream(t, func(parent, page string) map[string]any {
+		files := make([]map[string]any, 0, 100)
+		for i := 0; i < 100; i++ {
+			files = append(files, map[string]any{
+				"id":   fmt.Sprintf("f-%s-%d", page, i),
+				"name": fmt.Sprintf("f-%s-%d.bin", page, i),
+				"kind": "drive#file",
+				"size": "1",
+			})
+		}
+		return map[string]any{"files": files, "next_page_token": page + "x"}
+	})
+	deps, st, _ := newShareCacheRouteDeps(t, up)
+	ctx := context.Background()
+	deps.ShareSessions.put(1000, testAccountID(1000), "share-cap", "tok-1", "", time.Now())
+	h := NewMux(deps)
+
+	_, beforeList := up.counts()
+	rec, body := getJSON(t, h, "/api/share/files?share_id=share-cap", "1000")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("browse: %d %v", rec.Code, body)
+	}
+	_, afterList := up.counts()
+	if afterList-beforeList != shareDirFetchPages {
+		t.Fatalf("capped fetch listed %d pages, want %d", afterList-beforeList, shareDirFetchPages)
+	}
+	items, _ := body["items"].([]any)
+	if len(items) != 2000 || body["total"] != float64(2000) || body["truncated"] != true {
+		t.Fatalf("capped response = total %v truncated %v items %d", body["total"], body["truncated"], len(items))
+	}
+	dir, rows, err := st.GetShareCacheDir(ctx, 1000, "share-cap", "")
+	if err != nil || dir.Complete || len(rows) != 2000 {
+		t.Fatalf("cached capped dir = %+v rows=%d err=%v", dir, len(rows), err)
+	}
+}
+
+// An open that only saw a partial root must not downgrade a complete cached
+// row: the crawler or a fetch-all may already hold the whole directory.
+func TestShareCacheOpenKeepsCompleteRootOverPartialOpen(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/drive/v1/share":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"share_status":    "OK",
+				"pass_code_token": "tok-2",
+				"title":           "资料合集",
+				"files": []map[string]any{
+					{"id": "live1", "name": "live.bin", "kind": "drive#file", "size": "1"},
+				},
+				"next_page_token": "more",
+			})
+		case "/drive/v1/share/detail":
+			_ = json.NewEncoder(w).Encode(map[string]any{"files": []map[string]any{}})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	deps, st := newAuthTestDeps(t, srv.URL)
+	bindTestUser(t, st, 1000)
+	deps.ShareSessions = newShareSessions()
+	deps.ShareCache = newShareCacheCrawler()
+	ctx := context.Background()
+	fav, err := st.AddShareFavorite(ctx, 1000, "share-partial", "资料合集", "")
+	if err != nil {
+		t.Fatalf("seed favorite: %v", err)
+	}
+	now := time.Now()
+	deps.ShareSessions.put(1000, testAccountID(1000), fav.ShareID, "tok-1", "", now)
+	if err := st.PutShareCacheState(ctx, 1000, store.ShareCacheState{
+		ShareID:     fav.ShareID,
+		AttemptedAt: cacheStamp(now),
+		IndexedAt:   cacheStamp(now),
+	}); err != nil {
+		t.Fatalf("seed state: %v", err)
+	}
+	if _, err := st.ReplaceShareCacheDir(ctx, 1000, fav.ShareID, "", now, true, []store.ShareCacheEntry{
+		{ID: "kept1", ParentID: "", Name: "kept-a.bin", Kind: "drive#file", Size: 1},
+		{ID: "kept2", ParentID: "", Name: "kept-b.bin", Kind: "drive#file", Size: 2},
+	}); err != nil {
+		t.Fatalf("seed root: %v", err)
+	}
+	h := NewMux(deps)
+
+	rec, body := getJSON(t, h, "/api/share?favorite_id="+strconv.FormatInt(fav.ID, 10)+"&refresh=1", "1000")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("partial open: %d %v", rec.Code, body)
+	}
+	dir, rows, err := st.GetShareCacheDir(ctx, 1000, fav.ShareID, "")
+	if err != nil || !dir.Complete || len(rows) != 2 {
+		t.Fatalf("partial open downgraded the root: dir=%+v rows=%d err=%v", dir, len(rows), err)
 	}
 }
