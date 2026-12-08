@@ -165,12 +165,19 @@ export function isVideo(f: FileItem): boolean {
 export type FileKind = 'folder' | 'video' | 'audio' | 'image' | 'archive' | 'doc' | 'other'
 
 const videoExtensions = ['mkv', 'mp4', 'avi', 'mov', 'wmv', 'flv', 'webm', 'ts', 'm4v', 'mpg', 'mpeg']
+const imageExtensions = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'heic', 'heif', 'avif', 'tif', 'tiff', 'svg']
 const archiveExtensions = ['zip', 'rar', '7z', 'tar', 'gz', 'bz2', 'xz', 'iso']
 const docExtensions = ['pdf', 'txt', 'md', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'csv', 'epub']
 
 function extensionOf(name: string): string {
   const dot = name.lastIndexOf('.')
   return dot < 0 ? '' : name.slice(dot + 1).toLowerCase()
+}
+
+export function isImage(f: FileItem): boolean {
+  if (f.category === 'IMAGE') return true
+  if ((f.mime_type ?? '').startsWith('image/')) return true
+  return imageExtensions.includes(extensionOf(f.name))
 }
 
 // fileKind decides which icon a row shows, the way fnOS 文件管理 picks icons:
@@ -183,6 +190,7 @@ export function fileKind(f: FileItem): FileKind {
   if (mime.startsWith('image/') || f.category === 'IMAGE') return 'image'
   const ext = extensionOf(f.name)
   if (videoExtensions.includes(ext)) return 'video'
+  if (imageExtensions.includes(ext)) return 'image'
   if (archiveExtensions.includes(ext)) return 'archive'
   if (docExtensions.includes(ext)) return 'doc'
   return 'other'

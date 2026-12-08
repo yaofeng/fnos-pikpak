@@ -304,6 +304,8 @@ const messages: Record<string, Entry> = {
   'files.th_name': { 'zh-CN': '文件名', en: 'Name' },
   'files.th_size': { 'zh-CN': '大小', en: 'Size' },
   'files.th_modified': { 'zh-CN': '修改时间', en: 'Modified' },
+  'files.th_path': { 'zh-CN': '位置', en: 'Path' },
+  'files.th_share': { 'zh-CN': '分享', en: 'Share' },
   'files.open': { 'zh-CN': '打开', en: 'Open' },
   'files.account_errors': {
     'zh-CN': '部分账号的文件没有加载：',

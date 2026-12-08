@@ -5,6 +5,7 @@ import {
   filterFiles,
   formatSize,
   groupByAccount,
+  isImage,
   isVideo,
   mergeFolderRows,
   sortFiles,
@@ -194,6 +195,14 @@ describe('helpers', () => {
     expect(isVideo(file('1', 'a', { category: 'VIDEO' }))).toBe(true)
     expect(isVideo(file('2', 'a', { mime_type: 'video/mp4' }))).toBe(true)
     expect(isVideo(file('3', 'a', { mime_type: 'text/plain' }))).toBe(false)
+  })
+
+  it('isImage recognizes category, mime and extension', () => {
+    expect(isImage({ id: '1', parent_id: '', name: 'a', kind: 'drive#file', size: 1, category: 'IMAGE' })).toBe(true)
+    expect(isImage({ id: '2', parent_id: '', name: 'b', kind: 'drive#file', size: 1, mime_type: 'image/png' })).toBe(true)
+    expect(isImage({ id: '3', parent_id: '', name: 'c.JPG', kind: 'drive#file', size: 1 })).toBe(true)
+    expect(isImage({ id: '4', parent_id: '', name: 'd.mp4', kind: 'drive#file', size: 1 })).toBe(false)
+    expect(isImage({ id: '5', parent_id: '', name: 'folder', kind: 'drive#folder', size: 0 })).toBe(false)
   })
 
   test('builds a drive thumbnail path', () => {

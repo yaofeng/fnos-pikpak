@@ -377,7 +377,7 @@ export default function VideoFavorites() {
         <table className="file-table vfav-table">
           <thead>
             <tr>
-              <th className="col-open" />
+              <th className="col-status" />
               <th>{t('files.th_name')}</th>
               <th className="col-size">{t('files.th_size')}</th>
               <th className="col-time">{t('vfav.col_favorited')}</th>
@@ -415,14 +415,15 @@ export default function VideoFavorites() {
                     onClick={(e) => select(order.indexOf(String(f.id)), e)}
                     onDoubleClick={() => void fullPlay(f)}
                   >
-                    <td className="col-open" />
+                    <td className="col-status">
+                      {f.restored && (
+                        <span className="list-badge restored" title={t('vfav.restored_badge')}>
+                          <CheckIcon size={14} />
+                        </span>
+                      )}
+                    </td>
                     <td>
                       <span className="shine-name">
-                        {f.restored && (
-                          <span className="list-badge restored" title={t('vfav.restored_badge')}>
-                            <CheckIcon size={14} />
-                          </span>
-                        )}
                         <FileIcon file={toFileItem(f)} size={20} />
                         <span title={f.name}>{f.display_name || f.name}</span>
                       </span>

@@ -500,30 +500,13 @@ a.btn-icon {
   opacity: 0.7;
 }
 
-.col-open {
+.col-status {
   width: 24px;
 }
 
-.file-table td.col-open {
+.file-table td.col-status {
   padding-right: 0;
-}
-
-.row-open {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  padding: 0;
-  border: none;
-  border-radius: 4px;
-  background: none;
-  color: var(--muted);
-}
-
-.row-open:hover {
-  background: var(--card);
-  color: var(--fg);
+  text-align: center;
 }
 
 .col-size {
@@ -667,7 +650,8 @@ a.btn-icon {
 
 .list-badge {
   display: inline-flex;
-  margin-right: 6px;
+  align-items: center;
+  justify-content: center;
 }
 
 .list-badge.restored {

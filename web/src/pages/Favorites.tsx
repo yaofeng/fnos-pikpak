@@ -341,7 +341,6 @@ export default function Favorites() {
           <table className="file-table fav-table">
             <thead>
               <tr>
-                <th className="col-open" />
                 <th>{t('favorites.col_name')}</th>
                 <th>{t('favorites.col_owner')}</th>
                 <th className="col-size">{t('favorites.col_count')}</th>
@@ -358,7 +357,6 @@ export default function Favorites() {
                   onClick={(e: MouseEvent) => select(index, e)}
                   onDoubleClick={() => open(fav)}
                 >
-                  <td className="col-open" />
                   <td>
                     <span className="shine-name">
                       <BookmarkIcon size={16} />
