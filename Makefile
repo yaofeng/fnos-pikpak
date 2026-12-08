@@ -1,5 +1,5 @@
 GO ?= go
-VERSION ?= 2.4.4
+VERSION ?= 2.4.5
 LDFLAGS := -s -w -X fnos-pikpak/internal/version.Version=$(VERSION)
 
 # Signing: fnpack needs a developer key/cert to produce an installable signed

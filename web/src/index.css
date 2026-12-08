@@ -1750,7 +1750,7 @@ a.btn-icon {
 
 /* The back arrow replaces the results tab at the head of the strip. */
 .wtab-back {
-  padding: 7px 8px;
+  padding: 5px 9px;
   border: none;
   background: none;
   cursor: pointer;

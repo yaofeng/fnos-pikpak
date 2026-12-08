@@ -300,7 +300,7 @@ export default function Search() {
             aria-label={t('search.back_to_results')}
             onClick={() => setActiveId(null)}
           >
-            <GlobeIcon size={14} />
+            <GlobeIcon size={18} />
           </button>
           {tabs.map((tab) => (
             <div
@@ -318,7 +318,6 @@ export default function Search() {
                 setTabMenu({ x: e.clientX, y: e.clientY, tab })
               }}
             >
-              <GlobeIcon size={14} />
               <span className="wtab-title">{tab.title}</span>
               <button
                 type="button"
