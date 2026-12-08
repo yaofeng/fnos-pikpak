@@ -265,6 +265,31 @@ button.primary {
   font-weight: 600;
 }
 
+/* Settings → cache manager: its header is a breadcrumb row, so the shared
+   nav margin and heading margin would push it off the card-header line. */
+.cache-manager-head {
+  margin: 0;
+}
+
+.cache-manager-head h2 {
+  margin: 0;
+}
+
+.cache-tag {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 1px 7px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  color: var(--muted);
+  font-size: 11px;
+  vertical-align: middle;
+}
+
+.cache-error {
+  color: var(--error);
+}
+
 /* Files — toolbar layout follows fnOS 文件管理: a navigation row (back,
    refresh, breadcrumb box, search) above an action row (icon+label buttons,
    then filters and the view switch on the right). */

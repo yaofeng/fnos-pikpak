@@ -18,12 +18,18 @@ export const KEEP_ALIVE_PATHS = [
 
 // activePath maps a location pathname to the keep-alive page that owns it:
 // /files and anything under /files/* belongs to /files (the folder tree
-// navigates inside the path), the other seven pages match exactly, and
-// everything else — including "/" before its redirect — owns nothing.
+// navigates inside the path), and /settings/cache belongs to /settings (the
+// cache manager is a subpage of the settings page). The other six pages match
+// exactly, and everything else — including "/" before its redirect — owns
+// nothing.
 export function activePath(pathname: string): string | null {
   for (const page of KEEP_ALIVE_PATHS) {
     if (page === '/files') {
       if (pathname === '/files' || pathname.startsWith('/files/')) return page
+      continue
+    }
+    if (page === '/settings') {
+      if (pathname === '/settings' || pathname.startsWith('/settings/')) return page
       continue
     }
     if (pathname === page) return page

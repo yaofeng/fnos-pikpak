@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useLocation, useNavigate } from 'react-router-dom'
 import {
   ApiError,
-  apiDelete,
   apiDownload,
   apiDownloadPost,
   apiGet,
   apiGetQuiet,
-  apiPost,
   apiPut,
   apiUploadJSON,
 } from '../api'
@@ -24,6 +23,7 @@ import {
   type SettingValues,
 } from '../settings'
 import { AccountSection } from '../components/AccountSection'
+import CacheManager from './CacheManager'
 import { errorText, getLang, makeT } from '../i18n'
 import { notify, notifyError } from '../toast'
 
@@ -123,9 +123,9 @@ export default function Settings() {
   const [cacheStatus, setCacheStatus] = useState<CacheStatus | null>(null)
   const [cacheBusy, setCacheBusy] = useState('')
   const cacheFile = useRef<HTMLInputElement>(null)
-  // A status poll never piles up: a read still in flight skips the next tick.
-  const cachePoll = useRef<number | null>(null)
-  const cachePollBusy = useRef(false)
+  // Three failed status reads end the crawl poll: a broken connection must
+  // not leave a timer running forever.
+  const cachePollFails = useRef(0)
   // Baseline = what the server currently holds, so a save only sends edits.
   const baseline = useRef<{ global: SettingValues; user: SettingValues }>({ global: {}, user: {} })
 
@@ -159,42 +159,21 @@ export default function Settings() {
     void load()
   }, [load])
 
-  const stopCachePoll = useCallback(() => {
-    if (cachePoll.current !== null) {
-      window.clearInterval(cachePoll.current)
-      cachePoll.current = null
-    }
-  }, [])
-
-  // The rebuild runs in the background, so the card follows it with a quiet
-  // status read until every share has stopped crawling.
-  const pollCacheStatus = useCallback(async () => {
-    if (cachePollBusy.current) return
-    cachePollBusy.current = true
-    try {
-      const next = await apiGetQuiet<CacheStatus>('share-cache/status')
-      setCacheStatus(next)
-      if (!next.items.some((item) => item.crawling)) {
-        stopCachePoll()
-        setCacheBusy('')
-      }
-    } catch {
-      // A failed poll ends the wait; the numbers already on screen stay.
-      stopCachePoll()
-      setCacheBusy('')
-    } finally {
-      cachePollBusy.current = false
-    }
-  }, [stopCachePoll])
-
-  const startCachePoll = useCallback(() => {
-    stopCachePoll()
-    void pollCacheStatus()
-    cachePoll.current = window.setInterval(() => void pollCacheStatus(), 2000)
-  }, [pollCacheStatus, stopCachePoll])
-
-  // The timer must not outlive the page.
-  useEffect(() => stopCachePoll, [stopCachePoll])
+  const location = useLocation()
+  const navigate = useNavigate()
+  // The cache manager is this page's subpage: it replaces the settings cards
+  // and returns here with its back button.
+  const lastPath = useRef(location.pathname)
+  useEffect(() => {
+    const cameFromManager = lastPath.current === '/settings/cache'
+    lastPath.current = location.pathname
+    if (!cameFromManager || location.pathname !== '/settings') return
+    // The manager can refresh or clear shares while this summary is hidden
+    // behind it, so the numbers are re-read on the way back.
+    apiGetQuiet<CacheStatus>('share-cache/status')
+      .then(setCacheStatus)
+      .catch(() => {})
+  }, [location.pathname])
 
   // One 保存 button covers the whole page: each scope is sent only when one of
   // its keys changed, so a save never rewrites settings the user did not touch.
@@ -403,33 +382,6 @@ export default function Settings() {
     })()
   }
 
-  async function rebuildCache() {
-    setCacheBusy('rebuild')
-    try {
-      await apiPost('share-cache/rebuild', {})
-      notify(t('cache.rebuild_started'), 'info')
-      startCachePoll()
-    } catch (e) {
-      if (!(e instanceof ApiError)) notifyError((e as Error).message)
-      setCacheBusy('')
-    }
-  }
-
-  async function clearCache() {
-    if (!window.confirm(t('cache.clear_confirm'))) return
-    setCacheBusy('clear')
-    try {
-      await apiDelete('share-cache')
-      stopCachePoll()
-      notify(t('cache.cleared'), 'info')
-      await load()
-    } catch (e) {
-      if (!(e instanceof ApiError)) notifyError((e as Error).message)
-    } finally {
-      setCacheBusy('')
-    }
-  }
-
   function editUser(key: string, value: string) {
     setUserSettings((prev) => ({ ...prev, [key]: value }))
   }
@@ -444,6 +396,27 @@ export default function Settings() {
 
   const cache = cacheSummary(cacheStatus)
   const cacheCrawling = (cacheStatus?.items ?? []).some((item) => item.crawling)
+  // A running crawl keeps the summary live while this page is in view.
+  // The manager runs its own poll while it is showing, so this one stays off.
+  useEffect(() => {
+    if (!cacheCrawling || location.pathname === '/settings/cache') {
+      cachePollFails.current = 0
+      return
+    }
+    const timer = window.setInterval(() => {
+      apiGetQuiet<CacheStatus>('share-cache/status')
+        .then((next) => {
+          cachePollFails.current = 0
+          setCacheStatus(next)
+        })
+        .catch(() => {
+          cachePollFails.current += 1
+          if (cachePollFails.current >= 3) window.clearInterval(timer)
+        })
+    }, 2000)
+    return () => window.clearInterval(timer)
+  }, [cacheCrawling, location.pathname])
+
   let cacheFoldersDone = 0
   let cacheEntriesDone = 0
   for (const item of cacheStatus?.items ?? []) {
@@ -451,6 +424,8 @@ export default function Settings() {
     cacheFoldersDone += item.folders_done
     cacheEntriesDone += item.entries_done
   }
+
+  if (location.pathname === '/settings/cache') return <CacheManager />
 
   return (
     <>
@@ -714,11 +689,8 @@ export default function Settings() {
           <button type="button" disabled={cacheBusy !== ''} onClick={() => cacheFile.current?.click()}>
             {t('cache.import')}
           </button>
-          <button type="button" disabled={cacheBusy !== ''} onClick={() => void rebuildCache()}>
-            {t('cache.rebuild')}
-          </button>
-          <button type="button" disabled={cacheBusy !== ''} onClick={() => void clearCache()}>
-            {t('cache.clear')}
+          <button type="button" disabled={cacheBusy !== ''} onClick={() => navigate('/settings/cache')}>
+            {t('cache.manage')}
           </button>
           <input
             ref={cacheFile}

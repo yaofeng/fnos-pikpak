@@ -37,6 +37,8 @@ export function changedSettings(current: SettingValues, next: SettingValues): Se
 // the totals the settings card and the favourites page both read.
 export type CacheStatusItem = {
   share_id: string
+  // False for imported cache whose share was never added to the favorites.
+  favorited: boolean
   share_title: string
   owner: string
   indexed_at: string

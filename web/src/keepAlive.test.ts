@@ -10,6 +10,10 @@ describe('activePath', () => {
     expect(activePath('/search')).toBe('/search')
     expect(activePath('/video-favorites')).toBe('/video-favorites')
   })
+  it('设置子页归设置页', () => {
+    expect(activePath('/settings/cache')).toBe('/settings')
+    expect(activePath('/settings')).toBe('/settings')
+  })
   it('未知路径与 / 返回 null', () => {
     expect(activePath('/')).toBeNull()
     expect(activePath('/unknown')).toBeNull()

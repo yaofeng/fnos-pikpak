@@ -263,6 +263,30 @@ WHERE uid = ?`, uid); err != nil {
 	return tx.Commit()
 }
 
+// ClearShareCacheShare removes one share's cached rows and marks its favourite
+// uncounted. A share that is not (or no longer) a favourite has no favourite
+// row to reset, which is not an error: imported cache can exist without one.
+func (s *Store) ClearShareCacheShare(ctx context.Context, uid int, shareID string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	for _, table := range []string{"share_cache_dirs", "share_cache_entries", "share_cache_state"} {
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM `+table+` WHERE uid = ? AND share_id = ?`, uid, shareID); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `
+UPDATE share_favorites SET file_count = -1, total_size = 0, stats_at = ''
+WHERE uid = ? AND share_id = ?`, uid, shareID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // ResetShareFavoriteStats marks every favourite of the user as uncounted.
 func (s *Store) ResetShareFavoriteStats(ctx context.Context, uid int) error {
 	_, err := s.db.ExecContext(ctx, `

@@ -1,0 +1,183 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
+import { ApiError, apiDelete, apiGetQuiet, apiPost } from '../api'
+import { ChevronLeft, RefreshIcon, TrashIcon } from '../components/icons'
+import { dateText } from '../dates'
+import { getLang, makeT } from '../i18n'
+import type { CacheStatus, CacheStatusItem } from '../settings'
+import { notify, notifyError } from '../toast'
+
+// CacheManager is the settings subpage at /settings/cache. It lists one row
+// per share that is favorited or has cached rows — imported cache can outlive
+// its favorite — and lets the user re-crawl or clear one share at a time. The
+// page follows a running crawl with a quiet status poll until every share has
+// stopped.
+export default function CacheManager() {
+  const t = makeT(getLang())
+  const navigate = useNavigate()
+  const [status, setStatus] = useState<CacheStatus | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [busy, setBusy] = useState('')
+  // A poll never piles up: a read still in flight skips the next tick. An
+  // explicit reload after an action passes fresh, so it is never skipped and
+  // invalidates any older response still in flight.
+  const inFlight = useRef(false)
+  const latest = useRef(0)
+
+  const load = useCallback(async (fresh = false) => {
+    if (inFlight.current && !fresh) return
+    const mine = ++latest.current
+    inFlight.current = true
+    try {
+      const next = await apiGetQuiet<CacheStatus>('share-cache/status?all=1')
+      if (mine === latest.current) setStatus(next)
+    } catch {
+      // Keep the rows already on screen: a failed poll must not blank the
+      // table, and the next tick tries again while a crawl is running.
+    } finally {
+      if (mine === latest.current) {
+        inFlight.current = false
+        setLoading(false)
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    void load(true)
+  }, [load])
+
+  const items = status?.items ?? []
+  const crawling = items.some((item) => item.crawling)
+  useEffect(() => {
+    if (!crawling) return
+    const timer = window.setInterval(() => void load(), 2000)
+    return () => window.clearInterval(timer)
+  }, [crawling, load])
+
+  async function refresh(item: CacheStatusItem) {
+    setBusy(item.share_id)
+    try {
+      await apiPost('share-cache/rebuild', { share_id: item.share_id })
+      notify(t('cache.refresh_started').replace('{name}', item.share_title || item.share_id), 'info')
+      await load(true)
+    } catch (e) {
+      if (!(e instanceof ApiError)) notifyError((e as Error).message)
+    } finally {
+      setBusy('')
+    }
+  }
+
+  async function clear(item: CacheStatusItem) {
+    const name = item.share_title || item.share_id
+    if (!window.confirm(t('cache.clear_one_confirm').replace('{name}', name))) return
+    setBusy(item.share_id)
+    try {
+      await apiDelete(`share-cache?share_id=${encodeURIComponent(item.share_id)}`)
+      notify(t('cache.cleared_one').replace('{name}', name), 'info')
+      await load(true)
+    } catch (e) {
+      if (!(e instanceof ApiError)) notifyError((e as Error).message)
+    } finally {
+      setBusy('')
+    }
+  }
+
+  return (
+    <section className="card">
+      <div className="card-header">
+        <div className="fm-nav cache-manager-head">
+          <button
+            className="icon-btn"
+            type="button"
+            title={t('cache.back')}
+            aria-label={t('cache.back')}
+            onClick={() => navigate('/settings')}
+          >
+            <ChevronLeft />
+          </button>
+          <h2>{t('cache.manage_title')}</h2>
+        </div>
+      </div>
+      <p className="muted">{t('cache.manage_hint')}</p>
+      {loading ? (
+        <p className="muted">{t('common.loading')}</p>
+      ) : items.length === 0 ? (
+        <p className="muted">{t('cache.empty')}</p>
+      ) : (
+        <table className="table">
+          <thead>
+            <tr>
+              <th>{t('cache.th_title')}</th>
+              <th>{t('cache.th_updated')}</th>
+              <th>{t('cache.dirs')}</th>
+              <th>{t('cache.entries')}</th>
+              <th>{t('cache.th_status')}</th>
+              <th>{t('cache.th_actions')}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {items.map((item) => {
+              const name = item.share_title || item.share_id
+              return (
+                <tr key={item.share_id}>
+                  <td>
+                    <span>{name}</span>
+                    {!item.favorited && <span className="cache-tag">{t('cache.not_favorited')}</span>}
+                    {item.owner ? <div className="muted small">{item.owner}</div> : null}
+                  </td>
+                  <td className="muted small">{item.indexed_at ? dateText(item.indexed_at) : t('cache.never')}</td>
+                  <td className="mono">{item.dirs.toLocaleString()}</td>
+                  <td className="mono">{item.entries.toLocaleString()}</td>
+                  <td className="small">
+                    {item.crawling ? (
+                      <span className="muted">
+                        {t('cache.indexing')
+                          .replace('{folders}', String(item.folders_done))
+                          .replace('{entries}', String(item.entries_done))}
+                      </span>
+                    ) : item.error ? (
+                      <span className="cache-error">
+                        {t('cache.status_error').replace('{error}', item.error)}
+                      </span>
+                    ) : item.indexed_at ? (
+                      <span className="muted">
+                        {t('cache.status_indexed')}
+                        {item.truncated ? ` · ${t('cache.status_truncated')}` : ''}
+                      </span>
+                    ) : (
+                      <span className="muted">{t('cache.never')}</span>
+                    )}
+                  </td>
+                  <td>
+                    <div className="actions">
+                      <button
+                        className="icon-btn"
+                        type="button"
+                        disabled={item.crawling || !item.favorited || busy !== ''}
+                        title={item.favorited ? t('cache.refresh_title') : t('cache.not_favorited')}
+                        aria-label={t('cache.refresh_title')}
+                        onClick={() => void refresh(item)}
+                      >
+                        <RefreshIcon />
+                      </button>
+                      <button
+                        className="icon-btn"
+                        type="button"
+                        disabled={busy !== ''}
+                        title={t('cache.clear_one_title')}
+                        aria-label={t('cache.clear_one_title')}
+                        onClick={() => void clear(item)}
+                      >
+                        <TrashIcon />
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+      )}
+    </section>
+  )
+}

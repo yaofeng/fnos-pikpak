@@ -145,12 +145,45 @@ func registerShareCacheRoutes(mux *http.ServeMux, deps Deps) {
 		}
 
 		items := make([]map[string]any, 0, len(favs))
+		seen := make(map[string]bool, len(favs))
 		for _, fav := range favs {
+			seen[fav.ShareID] = true
 			var progress shareCacheProgress
 			if deps.ShareCache != nil {
 				progress, _ = deps.ShareCache.Progress(id.UID, fav.ShareID)
 			}
-			items = append(items, shareCacheStatusItem(fav, byShare[fav.ShareID], progress))
+			items = append(items, shareCacheStatusItem(fav, byShare[fav.ShareID], progress, true))
+		}
+		// The cache management page also lists shares that were imported but
+		// never favourited: their rows are real, even though a favourite-wide
+		// search ignores them until the share is added.
+		if r.URL.Query().Get("all") == "1" {
+			cached, err := deps.Store.ListShareCacheShareIDs(r.Context(), id.UID)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "internal", "无法读取分享缓存列表")
+				return
+			}
+			extra := make([]string, 0, len(states)+len(cached))
+			for _, st := range states {
+				if !seen[st.ShareID] {
+					seen[st.ShareID] = true
+					extra = append(extra, st.ShareID)
+				}
+			}
+			for _, shareID := range cached {
+				if !seen[shareID] {
+					seen[shareID] = true
+					extra = append(extra, shareID)
+				}
+			}
+			for _, shareID := range extra {
+				var progress shareCacheProgress
+				if deps.ShareCache != nil {
+					progress, _ = deps.ShareCache.Progress(id.UID, shareID)
+				}
+				items = append(items, shareCacheStatusItem(
+					store.ShareFavorite{ShareID: shareID}, byShare[shareID], progress, false))
+			}
 		}
 
 		shares, dirs, entries, err := deps.Store.CountShareCache(r.Context(), id.UID)
@@ -217,9 +250,21 @@ func registerShareCacheRoutes(mux *http.ServeMux, deps Deps) {
 
 	mux.HandleFunc("DELETE /api/share-cache", func(w http.ResponseWriter, r *http.Request) {
 		id, _ := fnos.IdentityFrom(r.Context())
+		shareID := strings.TrimSpace(r.URL.Query().Get("share_id"))
 		// Cancel first: advancing the generation makes an in-flight crawl
 		// abandon its next write, so it cannot repopulate the rows cleared
-		// below.
+		// below. A single-share clear stops only that share's crawl.
+		if shareID != "" {
+			if deps.ShareCache != nil {
+				deps.ShareCache.CancelShare(id.UID, shareID)
+			}
+			if err := deps.Store.ClearShareCacheShare(r.Context(), id.UID, shareID); err != nil {
+				writeError(w, http.StatusInternalServerError, "internal", "清空分享缓存失败")
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+			return
+		}
 		if deps.ShareCache != nil {
 			deps.ShareCache.CancelUser(id.UID)
 		}
@@ -599,9 +644,10 @@ func shareCacheSearchItem(hit store.ShareCacheHit) map[string]any {
 // shareCacheStatusItem maps one favourite and its indexing state. A share
 // never attempted has zero-value state fields, and a share not crawling has
 // zero progress.
-func shareCacheStatusItem(fav store.ShareFavorite, st store.ShareCacheState, progress shareCacheProgress) map[string]any {
+func shareCacheStatusItem(fav store.ShareFavorite, st store.ShareCacheState, progress shareCacheProgress, favorited bool) map[string]any {
 	return map[string]any{
 		"share_id":     fav.ShareID,
+		"favorited":    favorited,
 		"share_title":  shareCacheTitle(fav, st, fav.ShareID),
 		"owner":        st.Owner,
 		"indexed_at":   st.IndexedAt,

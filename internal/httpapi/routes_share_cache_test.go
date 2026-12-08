@@ -319,6 +319,146 @@ func TestShareCacheStatusReportsProgressAndTotals(t *testing.T) {
 	}
 }
 
+// TestShareCacheStatusAllIncludesCachedNonFavorite pins the cache manager's
+// listing: the default status keeps its favourite-only contract, while all=1
+// adds imported shares whose rows exist without a favourite.
+func TestShareCacheStatusAllIncludesCachedNonFavorite(t *testing.T) {
+	deps, st, _ := newShareCacheRouteDeps(t, newCacheUpstream(t, cacheTreeAnswer))
+	h := NewMux(deps)
+	ctx := context.Background()
+	at := time.Now()
+
+	if _, err := st.AddShareFavorite(ctx, 1000, "VO1", "收藏分享", ""); err != nil {
+		t.Fatalf("add favorite: %v", err)
+	}
+	if err := st.PutShareCacheState(ctx, 1000, store.ShareCacheState{
+		ShareID: "VO2", Title: "导入分享", IndexedAt: at.Format(time.RFC3339Nano),
+		Dirs: 1, Entries: 1,
+	}); err != nil {
+		t.Fatalf("put imported state: %v", err)
+	}
+	if _, err := st.ReplaceShareCacheDir(ctx, 1000, "VO2", "", at, true, []store.ShareCacheEntry{
+		{ID: "f2", Name: "imported.txt", Kind: "drive#file"},
+	}); err != nil {
+		t.Fatalf("replace imported root: %v", err)
+	}
+
+	rec, body := getJSON(t, h, "/api/share-cache/status", "1000")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%v", rec.Code, body)
+	}
+	if items, _ := body["items"].([]any); len(items) != 1 {
+		t.Fatalf("default status items = %v, want favourites only", body["items"])
+	}
+
+	rec, body = getJSON(t, h, "/api/share-cache/status?all=1", "1000")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("all status = %d body=%v", rec.Code, body)
+	}
+	items, _ := body["items"].([]any)
+	if len(items) != 2 {
+		t.Fatalf("all status items = %v, want favourite plus imported", body["items"])
+	}
+	byShare := map[string]map[string]any{}
+	for _, raw := range items {
+		item, _ := raw.(map[string]any)
+		byShare[item["share_id"].(string)] = item
+	}
+	if byShare["VO1"]["favorited"] != true {
+		t.Fatalf("VO1 favorited = %v, want true", byShare["VO1"]["favorited"])
+	}
+	imported := byShare["VO2"]
+	for key, want := range map[string]any{
+		"favorited": false, "share_title": "导入分享",
+		"dirs": float64(1), "entries": float64(1),
+	} {
+		if imported[key] != want {
+			t.Fatalf("VO2 %s = %v, want %v (item %v)", key, imported[key], want, imported)
+		}
+	}
+}
+
+// TestShareCacheClearOneShareKeepsOthers pins a per-share clear: only that
+// share's rows and favourite stats go, its crawl is cancelled, and the rest
+// of the cache is untouched.
+func TestShareCacheClearOneShareKeepsOthers(t *testing.T) {
+	deps, st, crawler := newShareCacheRouteDeps(t, newCacheUpstream(t, cacheTreeAnswer))
+	h := NewMux(deps)
+	ctx := context.Background()
+	at := time.Now()
+
+	for _, shareID := range []string{"VO1", "VO2"} {
+		fav, err := st.AddShareFavorite(ctx, 1000, shareID, shareID, "")
+		if err != nil {
+			t.Fatalf("add favorite %s: %v", shareID, err)
+		}
+		if err := st.UpdateShareFavoriteMeta(ctx, 1000, fav.ID, store.ShareFavoriteMeta{
+			FileCount: 5, TotalSize: 99, StatsAt: "2026-12-08T12:00:00Z",
+		}); err != nil {
+			t.Fatalf("count favorite %s: %v", shareID, err)
+		}
+		if err := st.PutShareCacheState(ctx, 1000, store.ShareCacheState{
+			ShareID: shareID, IndexedAt: at.Format(time.RFC3339Nano),
+		}); err != nil {
+			t.Fatalf("put state %s: %v", shareID, err)
+		}
+		if _, err := st.ReplaceShareCacheDir(ctx, 1000, shareID, "", at, true, []store.ShareCacheEntry{
+			{ID: shareID + "-f", Name: "a.txt", Kind: "drive#file"},
+		}); err != nil {
+			t.Fatalf("replace %s: %v", shareID, err)
+		}
+	}
+	// Imported rows with no favourite must survive a clear of another share.
+	if err := st.PutShareCacheState(ctx, 1000, store.ShareCacheState{
+		ShareID: "VO3", Title: "导入分享", IndexedAt: at.Format(time.RFC3339Nano),
+	}); err != nil {
+		t.Fatalf("put imported state: %v", err)
+	}
+	if _, err := st.ReplaceShareCacheDir(ctx, 1000, "VO3", "", at, true, []store.ShareCacheEntry{
+		{ID: "f3", Name: "imported.txt", Kind: "drive#file"},
+	}); err != nil {
+		t.Fatalf("replace imported root: %v", err)
+	}
+
+	cancelled := false
+	crawler.mu.Lock()
+	crawler.cancels[shareCacheKey(1000, "VO1")] = func() { cancelled = true }
+	crawler.mu.Unlock()
+
+	rec, body := deleteJSON(t, h, "/api/share-cache?share_id=VO1", "1000")
+	if rec.Code != http.StatusOK || body["ok"] != true {
+		t.Fatalf("clear one = %d %v", rec.Code, body)
+	}
+	if !cancelled {
+		t.Fatal("per-share clear did not cancel that share's crawl")
+	}
+
+	if _, _, err := st.GetShareCacheDir(ctx, 1000, "VO1", ""); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("VO1 directory survived clear: %v", err)
+	}
+	for _, shareID := range []string{"VO2", "VO3"} {
+		if _, _, err := st.GetShareCacheDir(ctx, 1000, shareID, ""); err != nil {
+			t.Fatalf("%s directory after clearing VO1: %v", shareID, err)
+		}
+	}
+	states, err := st.ListShareCacheStates(ctx, 1000)
+	if err != nil {
+		t.Fatalf("list states: %v", err)
+	}
+	if len(states) != 2 {
+		t.Fatalf("states after clear = %v, want VO2 and VO3", states)
+	}
+
+	cleared, err := st.ShareFavoriteByShareID(ctx, 1000, "VO1")
+	if err != nil || cleared.FileCount != -1 || cleared.TotalSize != 0 || cleared.StatsAt != "" {
+		t.Fatalf("VO1 stats after clear = %+v err=%v", cleared, err)
+	}
+	kept, err := st.ShareFavoriteByShareID(ctx, 1000, "VO2")
+	if err != nil || kept.FileCount != 5 || kept.TotalSize != 99 || kept.StatsAt == "" {
+		t.Fatalf("VO2 stats after clear = %+v err=%v", kept, err)
+	}
+}
+
 // waitForShareCacheIdle waits until the crawler has no queued or running job
 // for the named shares. Ensure installs the progress entry synchronously, so
 // a job can never be missed between the POST response and this poll.

@@ -440,6 +440,7 @@ function Shell() {
             <Route path="/video-favorites" element={null} />
             <Route path="/search" element={null} />
             <Route path="/settings" element={null} />
+            <Route path="/settings/cache" element={null} />
             <Route path="/bind" element={<Bind />} />
             {me?.debug && (
               <Route

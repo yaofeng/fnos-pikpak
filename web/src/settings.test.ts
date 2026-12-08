@@ -55,6 +55,7 @@ describe('changedSettings', () => {
 function statusItem(overrides: Partial<CacheStatusItem>): CacheStatusItem {
   return {
     share_id: 'S1',
+    favorited: true,
     share_title: '',
     owner: '',
     indexed_at: '',
