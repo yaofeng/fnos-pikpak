@@ -100,10 +100,10 @@ func registerShareCacheRoutes(mux *http.ServeMux, deps Deps) {
 			limit = 500
 		}
 
-		hits, total, truncated, err := deps.Store.SearchShareCache(r.Context(), id.UID,
-			strings.TrimSpace(r.URL.Query().Get("share_id")),
-			strings.TrimSpace(r.URL.Query().Get("folder_id")),
-			query, limit)
+		shareID := strings.TrimSpace(r.URL.Query().Get("share_id"))
+		folderID := strings.TrimSpace(r.URL.Query().Get("folder_id"))
+		hits, total, localTotal, truncated, err := deps.Store.SearchShareCache(r.Context(), id.UID,
+			shareID, folderID, query, limit)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "internal", "搜索分享缓存失败")
 			return
@@ -112,11 +112,18 @@ func registerShareCacheRoutes(mux *http.ServeMux, deps Deps) {
 		for _, hit := range hits {
 			items = append(items, shareCacheSearchItem(hit))
 		}
-		writeJSON(w, http.StatusOK, map[string]any{
+		out := map[string]any{
 			"items":     items,
 			"total":     total,
 			"truncated": truncated,
-		})
+		}
+		// Only a single-share search has a "current folder" to be local to.
+		// local_total counts the matches directly in it, so the browser can
+		// tell "nothing here" from "nothing here or below".
+		if shareID != "" {
+			out["local_total"] = localTotal
+		}
+		writeJSON(w, http.StatusOK, out)
 	})
 
 	mux.HandleFunc("GET /api/share-cache/status", func(w http.ResponseWriter, r *http.Request) {
@@ -483,8 +490,12 @@ func importShareCacheBlock(ctx context.Context, deps Deps, uid int, share shareC
 		cacheEntries := make([]store.ShareCacheEntry, 0, len(dir.Items))
 		for _, item := range dir.Items {
 			cacheEntries = append(cacheEntries, store.ShareCacheEntry{
-				ID:           item.ID,
-				ParentID:     item.ParentID,
+				ID: item.ID,
+				// The row belongs to the directory being imported, exactly as
+				// the crawler forces it. Trusting the file's parent_id would let
+				// a hand-edited export create cross-parent rows and corrupt
+				// subtree search and path building.
+				ParentID:     dir.FolderID,
 				Name:         item.Name,
 				Kind:         item.Kind,
 				Size:         item.Size,

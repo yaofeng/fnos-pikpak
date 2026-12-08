@@ -551,6 +551,10 @@ const messages: Record<string, Entry> = {
     'zh-CN': '部分分享尚未建立索引，搜索结果可能不完整。',
     en: 'Some shares are not indexed yet, so results may be incomplete.',
   },
+  'favorites.search_truncated': {
+    'zh-CN': '显示前 {shown} 条，共 {total} 条。',
+    en: 'Showing first {shown} of {total}.',
+  },
   'favorites.add': { 'zh-CN': '新增收藏', en: 'Add share' },
   'favorites.go_search': { 'zh-CN': '去全网搜索', en: 'Find shares' },
   'favorites.sort_label': { 'zh-CN': '排序', en: 'Sort' },
@@ -690,6 +694,26 @@ const messages: Record<string, Entry> = {
   'share.search_failed': {
     'zh-CN': '搜索失败，请稍后重试。',
     en: 'Search failed. Try again in a moment.',
+  },
+  'share.search_empty_local': {
+    'zh-CN': '本层无匹配；以下为子目录中的结果。',
+    en: 'No matches in this folder; showing results from subfolders.',
+  },
+  'share.search_empty_subtree': {
+    'zh-CN': '本层及子目录都没有匹配的条目。',
+    en: 'No matches in this folder or its subfolders.',
+  },
+  'share.search_truncated': {
+    'zh-CN': '显示前 {shown} 条，共 {total} 条。',
+    en: 'Showing first {shown} of {total}.',
+  },
+  'share.search_indexing': {
+    'zh-CN': '索引更新中，结果可能不完整。',
+    en: 'Indexing is still running, so results may be incomplete.',
+  },
+  'share.dir_truncated': {
+    'zh-CN': '目录较大，最多只显示前 2000 条；可用搜索查找其余条目。',
+    en: 'This folder is large; at most the first 2000 entries are shown. Use search to find the rest.',
   },
   'share.sort_name': { 'zh-CN': '名称', en: 'Name' },
   'share.sort_time': { 'zh-CN': '时间', en: 'Time' },

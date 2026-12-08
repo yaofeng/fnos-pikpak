@@ -74,6 +74,15 @@ function laterIndexedAt(current: string, candidate: string): string {
   return candidate > current ? candidate : current
 }
 
+// cacheShareIndexing reports whether one share is still crawling or has never
+// finished an index. A search against such a share may be missing rows, so the
+// share browser warns instead of presenting a partial answer as complete.
+export function cacheShareIndexing(status: CacheStatus | null | undefined, shareID: string): boolean {
+  if (!shareID) return false
+  const item = status?.items?.find((row) => row.share_id === shareID)
+  return Boolean(item && (item.crawling || !item.indexed_at))
+}
+
 // cacheSummary condenses the status route into the numbers the settings card
 // shows. A missing or failed status reads as an empty cache, never a crash.
 export function cacheSummary(status: CacheStatus | null | undefined): CacheSummary {

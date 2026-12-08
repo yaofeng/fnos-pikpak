@@ -42,6 +42,38 @@ export function openInitialPath(hit: ShareSearchHit, isFolder: boolean): PathNod
   return isFolder ? [...hit.path, { id: hit.file_id, name: hit.name }] : hit.path
 }
 
+// ShareSearchPayload is one /api/share-cache/search page. total counts every
+// match; truncated says the limit cut the rows short. local_total (single-share
+// searches only) counts the matches directly in the searched folder.
+export type ShareSearchPayload = {
+  items: ShareSearchHit[]
+  total: number
+  truncated: boolean
+  local_total?: number
+}
+
+// searchResultNote returns the counts for the "showing first X of N" line when
+// a search page was capped. A complete page that returned every match needs no
+// note, so null means there is nothing to add.
+export function searchResultNote(
+  page: { total?: number; truncated?: boolean } | null,
+  shown: number,
+): { shown: number; total: number } | null {
+  if (!page) return null
+  const total = page.total ?? shown
+  if (!page.truncated && shown >= total) return null
+  return { shown, total }
+}
+
+// searchShowsOnlyDescendants reports that the current folder itself has no
+// match and every shown row came from a subfolder. Only then does "本层无匹配"
+// add something the table does not already say.
+export function searchShowsOnlyDescendants(
+  page: { total?: number; local_total?: number } | null,
+): boolean {
+  return Boolean(page && page.total !== undefined && page.total > 0 && page.local_total === 0)
+}
+
 // imageWindow narrows the rows an overlay may cycle through to their images,
 // keeping the order they were shown in, and locates the row it should open on.
 // index -1 means the start row is not among the images (or no longer there):

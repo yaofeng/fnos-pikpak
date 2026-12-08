@@ -1,5 +1,5 @@
 import { describe, expect, it, test } from 'vitest'
-import { favoriteCountText, favoriteSizeText, favoriteStatsHint, onlyFolderEntry, shareBadgeKind, shareDirKey, sortShareFavorites } from './shares'
+import { favoriteCountText, favoriteSizeText, favoriteStatsHint, onlyFolderEntry, shareBadgeKind, sortShareFavorites } from './shares'
 import type { FileItem } from './files'
 
 function item(id: string, kind: string): FileItem {
@@ -27,20 +27,6 @@ describe('onlyFolderEntry', () => {
 
   test('does not skip an empty root', () => {
     expect(onlyFolderEntry([], '')).toBeNull()
-  })
-})
-
-describe('shareDirKey builds per-share per-folder keys', () => {
-  test('the root folder is "root"', () => {
-    expect(shareDirKey('u1', '')).toBe('share:u1:root')
-  })
-
-  test('a subfolder carries its id', () => {
-    expect(shareDirKey('u1', 'f9')).toBe('share:u1:f9')
-  })
-
-  test('keys from different shares never collide', () => {
-    expect(shareDirKey('u2', 'f9')).not.toBe(shareDirKey('u1', 'f9'))
   })
 })
 

@@ -127,8 +127,8 @@ func TestShareCacheSearchSubtree(t *testing.T) {
 	}
 
 	rec, body := getJSON(t, h, "/api/share-cache/search?share_id=VO1&folder_id=d2&q=needle", "1000")
-	if rec.Code != http.StatusOK || body["total"] != float64(2) {
-		t.Fatalf("status = %d total = %v body=%v", rec.Code, body["total"], body)
+	if rec.Code != http.StatusOK || body["total"] != float64(2) || body["local_total"] != float64(2) {
+		t.Fatalf("status = %d total = %v local = %v body=%v", rec.Code, body["total"], body["local_total"], body)
 	}
 	items, _ := body["items"].([]any)
 	if len(items) != 2 {
@@ -142,6 +142,17 @@ func TestShareCacheSearchSubtree(t *testing.T) {
 	tail, _ := path[1].(map[string]any)
 	if tail["id"] != "d2" || tail["name"] != "Grand" {
 		t.Fatalf("path tail = %v", tail)
+	}
+
+	// A subtree hit below the current folder keeps local_total at zero, which
+	// is how the browser tells "本层无匹配" from "子树无匹配".
+	rec, body = getJSON(t, h, "/api/share-cache/search?share_id=VO1&folder_id=d1&q=needle", "1000")
+	if rec.Code != http.StatusOK || body["total"] != float64(3) || body["local_total"] != float64(1) {
+		t.Fatalf("d1 total/local = %v/%v body=%v", body["total"], body["local_total"], body)
+	}
+	rec, body = getJSON(t, h, "/api/share-cache/search?share_id=VO1&folder_id=d1&q=zzz", "1000")
+	if rec.Code != http.StatusOK || body["total"] != float64(1) || body["local_total"] != float64(0) {
+		t.Fatalf("descendant-only total/local = %v/%v body=%v", body["total"], body["local_total"], body)
 	}
 
 	// limit is clamped and limit+1 still reports truncation.
@@ -878,5 +889,42 @@ func TestShareCacheImportRejectsBadFormat(t *testing.T) {
 		if errObj["code"] != "bad_cache_format" {
 			t.Fatalf("%s: error = %v", name, out["error"])
 		}
+	}
+}
+
+// A hand-edited export must not be able to hang an entry under a foreign
+// parent: import forces ParentID to the folder block it arrived in, exactly as
+// the crawler does.
+func TestShareCacheImportForcesEntryParentID(t *testing.T) {
+	deps, st, _ := newShareCacheRouteDeps(t, newCacheUpstream(t, cacheTreeAnswer))
+	h := NewMux(deps)
+	ctx := context.Background()
+	stamp := time.Now().UTC().Format(time.RFC3339Nano)
+	doc := shareCacheExportDoc{
+		Format: shareCacheExportFormat, Version: 1, ExportedAt: stamp,
+		Shares: []shareCacheExportShare{{
+			ShareID: "VOimp", Title: "Imported", IndexedAt: stamp,
+			Dirs: []shareCacheExportDir{{
+				FolderID: "d1", FetchedAt: stamp, Complete: true, ItemCount: 1,
+				Items: []shareCacheExportItem{{
+					ID: "f1", ParentID: "somewhere-else", Name: "foreign.txt", Kind: "drive#file",
+				}},
+			}},
+		}},
+	}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	rec, out := importShareCacheBody(t, h, "1000", raw)
+	if rec.Code != http.StatusOK || out["entries"] != float64(1) {
+		t.Fatalf("import = %d %v", rec.Code, out)
+	}
+	_, entries, err := st.GetShareCacheDir(ctx, 1000, "VOimp", "d1")
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("imported dir = %+v err=%v", entries, err)
+	}
+	if entries[0].ID != "f1" || entries[0].ParentID != "d1" {
+		t.Fatalf("imported entry parent = %q, want d1", entries[0].ParentID)
 	}
 }

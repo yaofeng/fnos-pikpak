@@ -128,12 +128,23 @@ func registerShareRoutes(mux *http.ServeMux, deps Deps) {
 			dir, entries, err := deps.Store.GetShareCacheDir(r.Context(), id.UID, shareID, folderID)
 			switch {
 			case err == nil && dir.Complete && shareCacheDirFresh(dir.FetchedAt, time.Now()):
-				writeShareDir(w, shareCacheItems(entries), true)
+				items, total := capShareCacheItems(entries)
+				writeShareDir(w, items, total, true)
 				return
 			case err == nil && !shareCacheDirFresh(dir.FetchedAt, time.Now()):
-				writeShareDir(w, shareCacheItems(entries), dir.Complete)
-				ensureShareCacheForFavorite(r.Context(), deps, id.UID, shareID)
-				return
+				// A favourite serves its old rows and queues a crawler refresh
+				// even when the share-level index still looks fresh: the
+				// crawler is the only producer of fresh rows for a favourite,
+				// and the directory's own fetched_at is what the user is
+				// looking at. A link-opened share is never crawled, so stale
+				// rows are a miss and are fetched synchronously instead of
+				// being served forever.
+				if _, favErr := deps.Store.ShareFavoriteByShareID(r.Context(), id.UID, shareID); favErr == nil {
+					items, total := capShareCacheItems(entries)
+					writeShareDir(w, items, total, dir.Complete)
+					deps.ShareCache.EnsureStale(deps, id.UID, shareID)
+					return
+				}
 			case err != nil && !errors.Is(err, store.ErrNotFound):
 				logShareCacheIssue(deps, "share cache: read directory", err)
 			}
@@ -156,7 +167,8 @@ func registerShareRoutes(mux *http.ServeMux, deps Deps) {
 		if !refresh {
 			ensureShareCacheForFavorite(r.Context(), deps, id.UID, shareID)
 		}
-		writeShareDir(w, shareCacheItems(entries), complete)
+		responseItems, total := capShareCacheItems(entries)
+		writeShareDir(w, responseItems, total, complete)
 	})
 
 	mux.HandleFunc("GET /api/share/file", func(w http.ResponseWriter, r *http.Request) {
@@ -486,8 +498,8 @@ func serveCachedShareRoot(ctx context.Context, w http.ResponseWriter, deps Deps,
 	return true
 }
 
-// shareCacheItems renders cached rows in the same JSON shape annotateShareFiles
-// produces, so the browser cannot tell a cached listing from a live one.
+// shareCacheItems renders cached rows in the same JSON shape a live listing
+// uses, so the browser cannot tell a cached listing from a live one.
 func shareCacheItems(entries []store.ShareCacheEntry) []map[string]any {
 	out := make([]map[string]any, 0, len(entries))
 	for _, e := range entries {
@@ -533,14 +545,28 @@ func fetchShareDirAll(ctx context.Context, client *pikpak.Client, shareID, folde
 	return items, false, nil
 }
 
-// writeShareDir answers a cache-served directory. Every row was returned, so
-// next_page_token is always empty; total and truncated describe the walk.
-func writeShareDir(w http.ResponseWriter, items []map[string]any, complete bool) {
+// capShareCacheItems applies the directory response's 2000-row cap. total is
+// the full cached count, reported even when rows are dropped; the store's
+// deterministic order (name_lower, file_id) means the rows kept are stable.
+func capShareCacheItems(entries []store.ShareCacheEntry) ([]map[string]any, int) {
+	total := len(entries)
+	if total > shareDirItemsLimit {
+		entries = entries[:shareDirItemsLimit]
+	}
+	return shareCacheItems(entries), total
+}
+
+// writeShareDir answers a directory. total is the row count before the
+// 2000-row cap; truncated reports a partial walk or rows dropped by the cap.
+func writeShareDir(w http.ResponseWriter, items []map[string]any, total int, complete bool) {
+	if total < len(items) {
+		total = len(items)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"items":           items,
 		"next_page_token": "",
-		"total":           len(items),
-		"truncated":       !complete || len(items) >= shareDirItemsLimit,
+		"total":           total,
+		"truncated":       !complete || total > len(items),
 	})
 }
 
@@ -792,6 +818,17 @@ func registerShareFavoriteRoutes(mux *http.ServeMux, deps Deps) {
 		if !ok {
 			return
 		}
+		// Resolving the row first is what names the cache to drop: the delete
+		// itself only returns an error, not the share id.
+		fav, err := deps.Store.GetShareFavorite(r.Context(), id.UID, favID)
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "favorite_not_found", "收藏不存在")
+			return
+		}
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal", "读取收藏失败")
+			return
+		}
 		if err := deps.Store.DeleteShareFavorite(r.Context(), id.UID, favID); err != nil {
 			if errors.Is(err, store.ErrNotFound) {
 				writeError(w, http.StatusNotFound, "favorite_not_found", "收藏不存在")
@@ -799,6 +836,16 @@ func registerShareFavoriteRoutes(mux *http.ServeMux, deps Deps) {
 			}
 			writeError(w, http.StatusInternalServerError, "internal", "删除收藏失败")
 			return
+		}
+		// Cancel before purging: an in-flight crawl must not write rows back
+		// after the purge. Removing the favourite makes the crawler abandon its
+		// next write too, but the cancel stops it immediately. Re-adding the
+		// share starts from an empty cache and crawls afresh.
+		if deps.ShareCache != nil {
+			deps.ShareCache.CancelShare(id.UID, fav.ShareID)
+		}
+		if err := deps.Store.PurgeShareCache(r.Context(), id.UID, fav.ShareID); err != nil {
+			logShareCacheIssue(deps, "share cache: purge deleted favorite", err)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	})
@@ -865,20 +912,4 @@ func (a shareAnnotations) favoritedFor(f pikpak.File) bool {
 		return false
 	}
 	return a.favoritedByName[shareVideoKey{f.Name, f.Size}]
-}
-
-// annotateShareFiles adds the two local badges to a share listing. Drives that
-// cannot be read simply carry no badges — the listing itself still shows.
-func annotateShareFiles(ctx context.Context, deps Deps, uid int, shareID string, files []pikpak.File) []map[string]any {
-	annotations := loadShareAnnotations(ctx, deps, uid, shareID)
-	out := make([]map[string]any, 0, len(files))
-	for _, f := range files {
-		raw, _ := json.Marshal(f)
-		var item map[string]any
-		_ = json.Unmarshal(raw, &item)
-		item["restored"] = annotations.restoredFor(f)
-		item["favorited"] = annotations.favoritedFor(f)
-		out = append(out, item)
-	}
-	return out
 }

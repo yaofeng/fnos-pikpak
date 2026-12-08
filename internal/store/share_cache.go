@@ -358,22 +358,19 @@ const shareCacheHitColumns = `e.file_id, e.parent_id, e.name, e.kind, e.size, e.
 // favourited shares. With shareID set, folderID scopes the search to that
 // folder and every descendant ("" is the share root). With shareID empty,
 // folderID is ignored and only favourited shares are searched. total counts
-// every match; truncated reports that limit cut the hits short.
-func (s *Store) SearchShareCache(ctx context.Context, uid int, shareID, folderID, query string, limit int) ([]ShareCacheHit, int, bool, error) {
+// every match; localTotal counts the matches directly inside folderID (the
+// whole result set when searching across shares); truncated reports that limit
+// cut the hits short.
+func (s *Store) SearchShareCache(ctx context.Context, uid int, shareID, folderID, query string, limit int) (hits []ShareCacheHit, total, localTotal int, truncated bool, err error) {
 	if limit <= 0 {
 		limit = 200
 	}
 	nameSQL, nameArgs, ok := shareCacheSearchClause(query)
 	if !ok {
-		return []ShareCacheHit{}, 0, false, nil
+		return []ShareCacheHit{}, 0, 0, false, nil
 	}
 
-	var (
-		hits  []ShareCacheHit
-		total int
-		rows  *sql.Rows
-		err   error
-	)
+	var rows *sql.Rows
 	if shareID == "" {
 		const scope = `
 FROM share_cache_entries e
@@ -383,8 +380,11 @@ WHERE e.uid = ? AND `
 		countArgs = append(countArgs, uid)
 		countArgs = append(countArgs, nameArgs...)
 		if err = s.db.QueryRowContext(ctx, `SELECT COUNT(*)`+scope+nameSQL, countArgs...).Scan(&total); err != nil {
-			return nil, 0, false, err
+			return nil, 0, 0, false, err
 		}
+		// A favourite-wide search has no "current folder", so every match is
+		// local to the only scope it has.
+		localTotal = total
 		rowArgs := make([]any, 0, 2+len(nameArgs))
 		rowArgs = append(rowArgs, uid)
 		rowArgs = append(rowArgs, nameArgs...)
@@ -407,7 +407,20 @@ WHERE e.uid = ? AND e.share_id = ? AND `
 		if err = s.db.QueryRowContext(ctx, cte+`
 SELECT COUNT(*) FROM share_cache_entries e JOIN sub s ON e.parent_id = s.id`+where+nameSQL,
 			countArgs...).Scan(&total); err != nil {
-			return nil, 0, false, err
+			return nil, 0, 0, false, err
+		}
+		// localTotal separates "nothing in this folder" from "nothing in this
+		// folder or below": the UI needs to know whether every hit came from a
+		// descendant.
+		const localWhere = `
+WHERE e.uid = ? AND e.share_id = ? AND e.parent_id = ? AND `
+		localArgs := make([]any, 0, 6+len(nameArgs))
+		localArgs = append(localArgs, folderID, uid, shareID, uid, shareID, folderID)
+		localArgs = append(localArgs, nameArgs...)
+		if err = s.db.QueryRowContext(ctx, cte+`
+SELECT COUNT(*) FROM share_cache_entries e JOIN sub s ON e.parent_id = s.id`+localWhere+nameSQL,
+			localArgs...).Scan(&localTotal); err != nil {
+			return nil, 0, 0, false, err
 		}
 		rowArgs := make([]any, 0, 6+len(nameArgs))
 		rowArgs = append(rowArgs, folderID, uid, shareID, uid, shareID)
@@ -423,21 +436,21 @@ LIMIT ?`,
 			rowArgs...)
 	}
 	if err != nil {
-		return nil, 0, false, err
+		return nil, 0, 0, false, err
 	}
 
 	hits, err = collectShareCacheHits(rows)
 	if err != nil {
-		return nil, 0, false, err
+		return nil, 0, 0, false, err
 	}
-	truncated := len(hits) > limit
+	truncated = len(hits) > limit
 	if truncated {
 		hits = hits[:limit]
 	}
 	if err := s.attachShareCachePaths(ctx, uid, hits); err != nil {
-		return nil, 0, false, err
+		return nil, 0, 0, false, err
 	}
-	return hits, total, truncated, nil
+	return hits, total, localTotal, truncated, nil
 }
 
 func collectShareCacheHits(rows *sql.Rows) ([]ShareCacheHit, error) {

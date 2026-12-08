@@ -87,6 +87,26 @@ func markShareCacheBadges(ctx context.Context, deps Deps, uid int, shareID, file
 	}
 }
 
+// shareCacheStaleDue reports whether a share may be refreshed because a cached
+// directory has gone stale, even when the share-level index still looks fresh.
+// The directory's own fetched_at is the sharper clock: a share can be
+// re-indexed while one of its directories was skipped as fresh. Only the
+// failure backoff still gates this path, so a broken share is not retried by
+// every visit.
+func shareCacheStaleDue(st store.ShareCacheState, now time.Time) bool {
+	if st.AttemptedAt == "" {
+		return true
+	}
+	attempted, err := time.Parse(time.RFC3339Nano, st.AttemptedAt)
+	if err != nil {
+		return true
+	}
+	if st.Error != "" {
+		return now.Sub(attempted) > shareCacheFailureBackoff
+	}
+	return true
+}
+
 // shareCacheDue reports whether a share's last attempt is old enough to be
 // retried. A never-attempted share is due; a success and a truncated walk are
 // trusted for a day; a failure backs off for an hour.
@@ -124,6 +144,17 @@ func shareCacheDirFresh(fetchedAt, now time.Time) bool {
 // request arriving mid-run upgrades that job to one forced re-run instead of
 // being silently dropped.
 func (c *shareCacheCrawler) Ensure(deps Deps, uid int, shareID string, force bool) {
+	c.ensure(deps, uid, shareID, force, false)
+}
+
+// EnsureStale queues one share's crawl when a cached directory has gone stale,
+// even if the share-level index is not due yet. The failure backoff still
+// applies: a share whose last attempt errored is not retried within the hour.
+func (c *shareCacheCrawler) EnsureStale(deps Deps, uid int, shareID string) {
+	c.ensure(deps, uid, shareID, false, true)
+}
+
+func (c *shareCacheCrawler) ensure(deps Deps, uid int, shareID string, force, stale bool) {
 	if deps.Store == nil || deps.Sessions == nil {
 		return
 	}
@@ -145,7 +176,11 @@ func (c *shareCacheCrawler) Ensure(deps Deps, uid int, shareID string, force boo
 		st, err := deps.Store.GetShareCacheState(context.Background(), uid, shareID)
 		switch {
 		case err == nil:
-			if !shareCacheDue(st, time.Now()) {
+			due := shareCacheDue(st, time.Now())
+			if stale {
+				due = shareCacheStaleDue(st, time.Now())
+			}
+			if !due {
 				c.mu.Unlock()
 				return
 			}

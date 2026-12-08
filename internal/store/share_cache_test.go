@@ -154,7 +154,7 @@ func TestShareCacheSearchAcrossFavorites(t *testing.T) {
 		}
 	}
 
-	hits, total, truncated, err := s.SearchShareCache(ctx, 1000, "", "", "needle", 50)
+	hits, total, _, truncated, err := s.SearchShareCache(ctx, 1000, "", "", "needle", 50)
 	if err != nil || truncated || total != 2 || len(hits) != 2 {
 		t.Fatalf("hits=%d total=%d truncated=%v err=%v", len(hits), total, truncated, err)
 	}
@@ -168,7 +168,7 @@ func TestShareCacheSearchAcrossFavorites(t *testing.T) {
 		t.Fatalf("root hits should have empty paths: %+v %+v", hits[0].Path, hits[1].Path)
 	}
 
-	if hits, total, _, err := s.SearchShareCache(ctx, 1001, "", "", "needle", 50); err != nil || total != 0 || len(hits) != 0 {
+	if hits, total, _, _, err := s.SearchShareCache(ctx, 1001, "", "", "needle", 50); err != nil || total != 0 || len(hits) != 0 {
 		t.Fatalf("uid 1001 sees hits=%d total=%d err=%v", len(hits), total, err)
 	}
 }
@@ -205,9 +205,9 @@ func TestShareCacheSearchSubtree(t *testing.T) {
 		}
 	}
 
-	hits, total, truncated, err := s.SearchShareCache(ctx, 1000, "VO1", "d2", "needle", 50)
-	if err != nil || truncated || total != 2 || len(hits) != 2 {
-		t.Fatalf("d2 hits=%d total=%d truncated=%v err=%v", len(hits), total, truncated, err)
+	hits, total, local, truncated, err := s.SearchShareCache(ctx, 1000, "VO1", "d2", "needle", 50)
+	if err != nil || truncated || total != 2 || local != 2 || len(hits) != 2 {
+		t.Fatalf("d2 hits=%d total=%d local=%d truncated=%v err=%v", len(hits), total, local, truncated, err)
 	}
 	if hits[0].Name != "needle a.txt" || hits[1].Name != "needle b.txt" {
 		t.Fatalf("order = %q, %q", hits[0].Name, hits[1].Name)
@@ -219,17 +219,22 @@ func TestShareCacheSearchSubtree(t *testing.T) {
 		}
 	}
 
-	// folder_id="" searches the whole share.
-	if _, total, _, err := s.SearchShareCache(ctx, 1000, "VO1", "", "needle", 50); err != nil || total != 4 {
-		t.Fatalf("whole share total=%d err=%v", total, err)
+	// folder_id="" searches the whole share; only r1 is in the root itself.
+	if _, total, local, _, err := s.SearchShareCache(ctx, 1000, "VO1", "", "needle", 50); err != nil || total != 4 || local != 1 {
+		t.Fatalf("whole share total=%d local=%d err=%v", total, local, err)
 	}
-	// d1 still includes its own hits and every descendant.
-	if _, total, _, err := s.SearchShareCache(ctx, 1000, "VO1", "d1", "needle", 50); err != nil || total != 3 {
-		t.Fatalf("d1 subtree total=%d err=%v", total, err)
+	// d1 still includes its own hits and every descendant; one hit is local.
+	if _, total, local, _, err := s.SearchShareCache(ctx, 1000, "VO1", "d1", "needle", 50); err != nil || total != 3 || local != 1 {
+		t.Fatalf("d1 subtree total=%d local=%d err=%v", total, local, err)
+	}
+	// The local count stays distinct from the subtree total when only
+	// descendants match.
+	if _, total, local, _, err := s.SearchShareCache(ctx, 1000, "VO1", "d1", "zzz", 50); err != nil || total != 1 || local != 0 {
+		t.Fatalf("d1 descendant-only total=%d local=%d err=%v", total, local, err)
 	}
 
 	// limit+1 probes truncation; total still counts every match.
-	hits, total, truncated, err = s.SearchShareCache(ctx, 1000, "VO1", "d2", "needle", 1)
+	hits, total, _, truncated, err = s.SearchShareCache(ctx, 1000, "VO1", "d2", "needle", 1)
 	if err != nil || !truncated || total != 2 || len(hits) != 1 {
 		t.Fatalf("limited hits=%d total=%d truncated=%v err=%v", len(hits), total, truncated, err)
 	}
@@ -243,7 +248,7 @@ func TestShareCacheSearchSubtree(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("replace VO2: %v", err)
 	}
-	if _, total, _, err := s.SearchShareCache(ctx, 1000, "VO1", "", "needle", 50); err != nil || total != 4 {
+	if _, total, _, _, err := s.SearchShareCache(ctx, 1000, "VO1", "", "needle", 50); err != nil || total != 4 {
 		t.Fatalf("VO1 total after VO2 = %d err=%v", total, err)
 	}
 }
@@ -274,7 +279,7 @@ func TestShareCacheSearchEscapesWildcards(t *testing.T) {
 		{"0%", []string{"100% real.mp4"}},
 		{"plain", []string{"plain.txt"}},
 	} {
-		hits, total, _, err := s.SearchShareCache(ctx, 1000, "VO1", "", tc.query, 50)
+		hits, total, _, _, err := s.SearchShareCache(ctx, 1000, "VO1", "", tc.query, 50)
 		if err != nil {
 			t.Fatalf("query %q: %v", tc.query, err)
 		}
@@ -324,7 +329,7 @@ func TestSearchShareCacheAndOrGroups(t *testing.T) {
 		{"100%", []string{"100% real.mp4"}},
 	}
 	for _, tc := range cases {
-		hits, total, truncated, err := s.SearchShareCache(ctx, 1000, "VO1", "", tc.query, 50)
+		hits, total, _, truncated, err := s.SearchShareCache(ctx, 1000, "VO1", "", tc.query, 50)
 		if err != nil {
 			t.Fatalf("query %q: %v", tc.query, err)
 		}

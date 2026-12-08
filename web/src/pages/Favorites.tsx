@@ -16,7 +16,7 @@ import {
   TrashIcon,
 } from '../components/icons'
 import { isFolder, type FileItem } from '../files'
-import { openInitialPath, relativePathLabel, type PathNode, type ShareSearchHit } from '../shareSearch'
+import { openInitialPath, relativePathLabel, searchResultNote, type PathNode, type ShareSearchHit, type ShareSearchPayload } from '../shareSearch'
 import {
   favoriteCountText,
   favoriteSizeText,
@@ -79,8 +79,7 @@ type ShareCacheStatus = {
 }
 
 // The search route returns every favourite's hits when no share_id pins it to
-// one share.
-type ShareSearchPage = { items: ShareSearchHit[]; total: number; truncated: boolean }
+// one share. total and truncated describe a page cut short by the limit.
 
 // hitBadge marks the local state the index already knows about. 视频收藏 wins
 // over 已转存, matching the share browser's own badge.
@@ -116,6 +115,9 @@ export default function Favorites() {
   // hits holds the index search's rows; null means no search is showing (or
   // the debounced request has not answered yet).
   const [hits, setHits] = useState<ShareSearchHit[] | null>(null)
+  // searchMeta carries the server's total/truncated for the page on screen, so
+  // a capped search can say how many matches it left out.
+  const [searchMeta, setSearchMeta] = useState<{ total: number; truncated: boolean } | null>(null)
   // searchFailed separates a failed request from a real "no matches".
   const [searchFailed, setSearchFailed] = useState(false)
   // status is the per-favourite indexing state the progress line and the
@@ -162,10 +164,18 @@ export default function Favorites() {
     }
   }, [])
 
-  useEffect(() => {
-    void load()
+  // The status read has to follow the list response: GET /api/share-favorites
+  // is what enqueues due crawls, so a status read that wins that race reports
+  // nothing crawling and no polling ever starts. Awaiting the list keeps the
+  // first-open progress line alive.
+  const reload = useCallback(async () => {
+    await load()
     void fetchStatus()
   }, [load, fetchStatus])
+
+  useEffect(() => {
+    void reload()
+  }, [reload])
 
   const crawling = (status?.items ?? []).some((item) => item.crawling)
 
@@ -194,14 +204,16 @@ export default function Favorites() {
     const timer = setTimeout(() => {
       void (async () => {
         try {
-          const page = await apiGet<ShareSearchPage>(
+          const page = await apiGet<ShareSearchPayload>(
             `share-cache/search?q=${encodeURIComponent(needle)}&limit=500`,
           )
           if (seq !== searchSeq.current) return
           setHits((page.items ?? []).map((hit) => ({ ...hit, id: hit.file_id })))
+          setSearchMeta({ total: page.total ?? page.items?.length ?? 0, truncated: page.truncated === true })
         } catch (err) {
           if (seq !== searchSeq.current) return
           setHits([])
+          setSearchMeta(null)
           // "No matches" would be a lie: the request itself did not run. The
           // api layer already raised the toast with the reason.
           setSearchFailed(true)
@@ -251,6 +263,9 @@ export default function Favorites() {
   const foldersDone = (status?.items ?? []).reduce((n, item) => n + (item.crawling ? item.folders_done : 0), 0)
   const entriesDone = (status?.items ?? []).reduce((n, item) => n + (item.crawling ? item.entries_done : 0), 0)
   const anyUnindexed = (status?.items ?? []).some((item) => !item.indexed_at)
+  // A capped search page leaves matches out; say how many so the count in the
+  // status bar is not mistaken for every match.
+  const resultNote = hits ? searchResultNote(searchMeta, hits.length) : null
 
   async function addShare() {
     const url = newURL.trim()
@@ -262,6 +277,7 @@ export default function Favorites() {
       setAdding(false)
       notify(t('favorites.added'), 'info')
       await load()
+      void fetchStatus()
     } catch (err) {
       if (!(err instanceof ApiError)) notifyError((err as Error).message)
     } finally {
@@ -327,8 +343,7 @@ export default function Favorites() {
   function closeShare() {
     setOpenFav(null)
     setOpenPath(null)
-    void load()
-    void fetchStatus()
+    void reload()
     setVisitReload((n) => n + 1)
   }
 
@@ -337,12 +352,12 @@ export default function Favorites() {
   function changeQuery(value: string) {
     setQ(value)
     setHits(null)
+    setSearchMeta(null)
     setSearchFailed(false)
   }
 
   function refresh() {
-    void load()
-    void fetchStatus()
+    void reload()
   }
 
   if (openFav !== null) {
@@ -485,6 +500,13 @@ export default function Favorites() {
             {!crawling && anyUnindexed && (
               <p className="muted small fav-search-note">{t('favorites.search_incomplete')}</p>
             )}
+            {resultNote && (
+              <p className="muted small fav-search-note">
+                {t('favorites.search_truncated')
+                  .replace('{shown}', String(resultNote.shown))
+                  .replace('{total}', String(resultNote.total))}
+              </p>
+            )}
             {searchFailed ? (
               <p className="muted">{t('favorites.search_failed')}</p>
             ) : hits === null ? (
@@ -511,8 +533,6 @@ export default function Favorites() {
               {t('favorites.empty_hint')}
             </p>
           </div>
-        ) : shown.length === 0 ? (
-          <p className="muted">{t('favorites.no_match')}</p>
         ) : (
           <table className="file-table fav-table">
             <thead>

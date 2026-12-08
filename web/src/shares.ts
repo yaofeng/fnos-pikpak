@@ -12,14 +12,6 @@ export function onlyFolderEntry(items: FileItem[], nextPageToken: string): FileI
   return isFolder(items[0]) ? items[0] : null
 }
 
-// shareDirKey names one folder's cache slot inside one share: the source is
-// the share's identity the caller already resolved (favourite id or url), and
-// an empty parent is the share root. Keys stay stable across visits so the
-// dirCache can replay a folder's rows before the server answers.
-export function shareDirKey(source: string, parentId: string): string {
-  return `share:${source}:${parentId || 'root'}`
-}
-
 type ShareBadgeKind = 'star' | 'restored'
 
 // shareBadgeKind picks the one badge a share listing shows on a video. 已收藏

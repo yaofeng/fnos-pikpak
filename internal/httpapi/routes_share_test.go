@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -691,6 +692,207 @@ func TestShareCacheFilesStaleServesAndRequeues(t *testing.T) {
 		t.Fatalf("stale items = %v", body["items"])
 	}
 	waitForShareCrawl(t, crawler, st, 1000, fav.ShareID)
+}
+
+// A stale directory refreshes even when the share-level index still looks
+// fresh: indexed_at can be newer than a directory's fetched_at (the crawler
+// skips fresh directories), so the share TTL alone must not suppress the
+// refresh the user's stale rows need.
+func TestShareCacheFilesStaleDirRefreshesDespiteFreshState(t *testing.T) {
+	up := newCacheUpstream(t, cacheTreeAnswer)
+	deps, st, _ := newShareCacheRouteDeps(t, up)
+	ctx := context.Background()
+	fav, err := st.AddShareFavorite(ctx, 1000, "share-stale-fresh-state", "资料合集", "")
+	if err != nil {
+		t.Fatalf("seed favorite: %v", err)
+	}
+	staleAt := time.Now().Add(-25 * time.Hour)
+	if _, err := st.ReplaceShareCacheDir(ctx, 1000, fav.ShareID, "", staleAt, true, []store.ShareCacheEntry{
+		{ID: "old1", ParentID: "", Name: "old.bin", Kind: "drive#file", Size: 1},
+	}); err != nil {
+		t.Fatalf("seed stale dir: %v", err)
+	}
+	freshStamp := time.Now().UTC().Format(time.RFC3339Nano)
+	if err := st.PutShareCacheState(ctx, 1000, store.ShareCacheState{
+		ShareID: fav.ShareID, IndexedAt: freshStamp, AttemptedAt: freshStamp,
+	}); err != nil {
+		t.Fatalf("seed fresh state: %v", err)
+	}
+	h := NewMux(deps)
+
+	_, beforeList := up.counts()
+	rec, body := getJSON(t, h, "/api/share/files?share_id="+fav.ShareID, "1000")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("stale browse: %d %v", rec.Code, body)
+	}
+	items, _ := body["items"].([]any)
+	if len(items) != 1 || shareItemByName(t, items, "old.bin") == nil {
+		t.Fatalf("stale items = %v", body["items"])
+	}
+
+	// The refresh is crawler-backed: it must list upstream and stamp a new
+	// attempt despite the fresh indexed_at that used to make Ensure a no-op.
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		_, list := up.counts()
+		state, stateErr := st.GetShareCacheState(ctx, 1000, fav.ShareID)
+		if list > beforeList && stateErr == nil && state.AttemptedAt != freshStamp {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("stale directory did not queue a crawl: lists %d->%d state=%+v err=%v",
+				beforeList, list, state, stateErr)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// A link-opened (non-favourite) share is never crawled, so its stale rows are
+// treated as a miss and fetched synchronously rather than served forever.
+func TestShareCacheFilesStaleDirNonFavoriteFetchesSynchronously(t *testing.T) {
+	up := newCacheUpstream(t, cacheTreeAnswer)
+	deps, st, _ := newShareCacheRouteDeps(t, up)
+	ctx := context.Background()
+	shareID := "share-stale-link"
+	deps.ShareSessions.put(1000, testAccountID(1000), shareID, "tok-1", "", time.Now())
+	staleAt := time.Now().Add(-25 * time.Hour)
+	if _, err := st.ReplaceShareCacheDir(ctx, 1000, shareID, "", staleAt, true, []store.ShareCacheEntry{
+		{ID: "old1", ParentID: "", Name: "old.bin", Kind: "drive#file", Size: 1},
+	}); err != nil {
+		t.Fatalf("seed stale dir: %v", err)
+	}
+	h := NewMux(deps)
+
+	_, beforeList := up.counts()
+	rec, body := getJSON(t, h, "/api/share/files?share_id="+shareID, "1000")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("stale browse: %d %v", rec.Code, body)
+	}
+	_, afterList := up.counts()
+	if afterList <= beforeList {
+		t.Fatalf("stale non-favourite was served without a fetch: %d -> %d", beforeList, afterList)
+	}
+	items, _ := body["items"].([]any)
+	if len(items) != 3 || shareItemByName(t, items, "old.bin") != nil {
+		t.Fatalf("stale non-favourite items = %v", body["items"])
+	}
+}
+
+// A cache hit is capped at 2000 rows, reports the full count, and says it was
+// truncated. Both the fresh and stale cache paths must do this.
+func TestShareCacheFilesCapsCacheHitAt2000(t *testing.T) {
+	manyEntries := func(n int) []store.ShareCacheEntry {
+		out := make([]store.ShareCacheEntry, 0, n)
+		for i := 0; i < n; i++ {
+			out = append(out, store.ShareCacheEntry{
+				ID: fmt.Sprintf("f%04d", i), Name: fmt.Sprintf("e%04d.bin", i), Kind: "drive#file", Size: 1,
+			})
+		}
+		return out
+	}
+	check := func(t *testing.T, body map[string]any) {
+		t.Helper()
+		items, _ := body["items"].([]any)
+		if len(items) != shareDirItemsLimit {
+			t.Fatalf("items = %d, want %d", len(items), shareDirItemsLimit)
+		}
+		if body["total"] != float64(shareDirItemsLimit+1) {
+			t.Fatalf("total = %v, want %d", body["total"], shareDirItemsLimit+1)
+		}
+		if body["truncated"] != true {
+			t.Fatalf("truncated = %v, want true", body["truncated"])
+		}
+	}
+
+	t.Run("fresh", func(t *testing.T) {
+		up := newCacheUpstream(t, cacheTreeAnswer)
+		deps, st, _ := newShareCacheRouteDeps(t, up)
+		ctx := context.Background()
+		shareID := "share-cap-cache"
+		if _, err := st.ReplaceShareCacheDir(ctx, 1000, shareID, "", time.Now(), true, manyEntries(shareDirItemsLimit+1)); err != nil {
+			t.Fatalf("seed dir: %v", err)
+		}
+		h := NewMux(deps)
+		rec, body := getJSON(t, h, "/api/share/files?share_id="+shareID, "1000")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("browse: %d %v", rec.Code, body)
+		}
+		check(t, body)
+	})
+
+	t.Run("stale", func(t *testing.T) {
+		up := newCacheUpstream(t, cacheTreeAnswer)
+		deps, st, _ := newShareCacheRouteDeps(t, up)
+		ctx := context.Background()
+		fav, err := st.AddShareFavorite(ctx, 1000, "share-cap-cache-stale", "资料合集", "")
+		if err != nil {
+			t.Fatalf("seed favorite: %v", err)
+		}
+		if _, err := st.ReplaceShareCacheDir(ctx, 1000, fav.ShareID, "", time.Now().Add(-25*time.Hour), true, manyEntries(shareDirItemsLimit+1)); err != nil {
+			t.Fatalf("seed stale dir: %v", err)
+		}
+		// A failure attempt within the hour keeps the stale path from queuing a
+		// crawl, so the response assertions are not racing a rewrite.
+		if err := st.PutShareCacheState(ctx, 1000, store.ShareCacheState{
+			ShareID: fav.ShareID, AttemptedAt: time.Now().UTC().Format(time.RFC3339Nano), Error: "boom",
+		}); err != nil {
+			t.Fatalf("seed state: %v", err)
+		}
+		h := NewMux(deps)
+		rec, body := getJSON(t, h, "/api/share/files?share_id="+fav.ShareID, "1000")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("browse: %d %v", rec.Code, body)
+		}
+		check(t, body)
+	})
+}
+
+// Deleting a favourite drops its cached tree and cancels an in-flight crawl,
+// so re-adding the share starts from an empty index instead of serving the old
+// tree and leaving phantom totals behind.
+func TestShareCacheFavoriteDeletePurgesCacheAndCancelsCrawl(t *testing.T) {
+	up := newCacheUpstream(t, cacheTreeAnswer)
+	deps, st, crawler := newShareCacheRouteDeps(t, up)
+	ctx := context.Background()
+	fav, err := st.AddShareFavorite(ctx, 1000, "share-delete-purge", "资料合集", "")
+	if err != nil {
+		t.Fatalf("seed favorite: %v", err)
+	}
+	if _, err := st.ReplaceShareCacheDir(ctx, 1000, fav.ShareID, "", time.Now(), true, []store.ShareCacheEntry{
+		{ID: "f1", ParentID: "", Name: "a.bin", Kind: "drive#file", Size: 1},
+	}); err != nil {
+		t.Fatalf("seed dir: %v", err)
+	}
+	if err := st.PutShareCacheState(ctx, 1000, store.ShareCacheState{
+		ShareID: fav.ShareID, IndexedAt: time.Now().UTC().Format(time.RFC3339Nano),
+	}); err != nil {
+		t.Fatalf("seed state: %v", err)
+	}
+	cancelled := false
+	crawler.mu.Lock()
+	crawler.cancels[shareCacheKey(1000, fav.ShareID)] = func() { cancelled = true }
+	crawler.mu.Unlock()
+	h := NewMux(deps)
+
+	rec, body := deleteJSON(t, h, "/api/share-favorites/"+strconv.FormatInt(fav.ID, 10), "1000")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("delete: %d %v", rec.Code, body)
+	}
+	if _, err := st.GetShareFavorite(ctx, 1000, fav.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("favorite after delete: err=%v", err)
+	}
+	if _, _, err := st.GetShareCacheDir(ctx, 1000, fav.ShareID, ""); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("cached dir after delete: err=%v", err)
+	}
+	if _, err := st.GetShareCacheState(ctx, 1000, fav.ShareID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("cache state after delete: err=%v", err)
+	}
+	if shares, dirs, entries, err := st.CountShareCache(ctx, 1000); err != nil || shares != 0 || dirs != 0 || entries != 0 {
+		t.Fatalf("cache after delete = %d/%d/%d err=%v", shares, dirs, entries, err)
+	}
+	if !cancelled {
+		t.Fatal("the deleted share's crawl was not cancelled")
+	}
 }
 
 // With nothing cached the directory is fetched across every page, written once,

@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import {
+  cacheShareIndexing,
   cacheSummary,
   changedSettings,
   globalSettingKeys,
@@ -68,6 +69,22 @@ function statusItem(overrides: Partial<CacheStatusItem>): CacheStatusItem {
     ...overrides,
   }
 }
+
+describe('cacheShareIndexing', () => {
+  const status = (item: CacheStatusItem) => ({ items: [item], totals: { shares: 1, dirs: 0, entries: 0 } })
+
+  test('flags a share that is crawling or has never completed an index', () => {
+    expect(cacheShareIndexing(status(statusItem({ share_id: 'S1', crawling: true })), 'S1')).toBe(true)
+    expect(cacheShareIndexing(status(statusItem({ share_id: 'S1', indexed_at: '' })), 'S1')).toBe(true)
+  })
+
+  test('is quiet for an indexed share and for an unknown share', () => {
+    expect(cacheShareIndexing(status(statusItem({ share_id: 'S1', indexed_at: '2026-12-08T00:00:00Z' })), 'S1')).toBe(false)
+    expect(cacheShareIndexing(status(statusItem({ share_id: 'S1' })), 'S2')).toBe(false)
+    expect(cacheShareIndexing(null, 'S1')).toBe(false)
+    expect(cacheShareIndexing(status(statusItem({ share_id: 'S1', crawling: true })), '')).toBe(false)
+  })
+})
 
 describe('cacheSummary', () => {
   test('reads the totals and the latest indexed timestamp', () => {

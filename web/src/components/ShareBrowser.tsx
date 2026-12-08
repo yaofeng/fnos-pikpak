@@ -7,8 +7,9 @@ import { reopenKey, shouldSkipReopen } from '../reopen'
 import { iinaURL } from '../iina'
 import { waitForVideoJob } from '../videoPrepare'
 import { filterFiles, isFolder, isVideo, previewMode, sortFiles, thumbPath, type FileItem, type SortDir, type SortKey } from '../files'
-import { openInitialPath, relativePathLabel, stackFromInitialPath, type PathNode, type ShareSearchHit } from '../shareSearch'
+import { openInitialPath, relativePathLabel, searchResultNote, searchShowsOnlyDescendants, stackFromInitialPath, type PathNode, type ShareSearchHit, type ShareSearchPayload } from '../shareSearch'
 import { onlyFolderEntry, shareBadgeKind } from '../shares'
+import { cacheShareIndexing, type CacheStatus } from '../settings'
 import { getLang, makeT } from '../i18n'
 import { notify, notifyError } from '../toast'
 import { useFileSelection } from '../useFileSelection'
@@ -45,7 +46,7 @@ type ShareInfo = {
   next_page_token: string
 }
 
-type SharePage = { items: FileItem[]; next_page_token: string }
+type SharePage = { items: FileItem[]; next_page_token: string; total?: number; truncated?: boolean }
 
 type ShareFileUrls = {
   file_id: string
@@ -62,10 +63,6 @@ type ShareFileUrls = {
 type Crumb = { id: string; name: string }
 
 export type ShareState = { title: string; passCode: string; protected: boolean; owner: string }
-
-// ShareSearchPage is the server subtree search: hits for the name, plus how
-// many matched before the limit cut the page short.
-type ShareSearchPage = { items: ShareSearchHit[]; total: number; truncated: boolean }
 
 // shareBadge marks the videos the app already knows. 已收藏 wins over
 // 已转存: see shareBadgeKind.
@@ -137,6 +134,19 @@ export default function ShareBrowser({
   // no search is showing (or the debounced request has not answered yet).
   const [q, setQ] = useState('')
   const [hits, setHits] = useState<ShareSearchHit[] | null>(null)
+  // searchMeta carries the server's total/local_total/truncated for the page
+  // on screen: the table says when rows were left out, and whether the matches
+  // are only in subfolders.
+  const [searchMeta, setSearchMeta] = useState<{
+    total: number
+    truncated: boolean
+    local_total?: number
+  } | null>(null)
+  // dirTruncated says the last folder listing hit the server's row cap.
+  const [dirTruncated, setDirTruncated] = useState(false)
+  // indexIncomplete says this share is still crawling or was never fully
+  // indexed, so a search may be missing rows.
+  const [indexIncomplete, setIndexIncomplete] = useState(false)
   // searchFailed separates a failed request from a real "no matches": the
   // toast carries the error, the table says the search could not run.
   const [searchFailed, setSearchFailed] = useState(false)
@@ -163,6 +173,18 @@ export default function ShareBrowser({
   // reqId orphans listing requests a newer view superseded: their late
   // responses must never paint over the rows a newer view already chose.
   const reqId = useRef(0)
+
+  // The index status is a quiet read, not a poll: the browser only needs to
+  // know whether a share's index is still filling when it opens or searches.
+  const fetchIndexStatus = useCallback(async (sid: string) => {
+    if (!sid) return
+    try {
+      const status = await apiGetQuiet<CacheStatus>('share-cache/status')
+      setIndexIncomplete(cacheShareIndexing(status, sid))
+    } catch {
+      // Search still works without the hint.
+    }
+  }, [])
 
   const open = useCallback(
     async (code: string, opts?: { force?: boolean }) => {
@@ -193,13 +215,16 @@ export default function ShareBrowser({
         const initial = firstOpen ? stackFromInitialPath(initialPath ?? [], skipNode) : []
         const entry = initial.length ? initial : skipNode ? [skipNode] : []
         setShareId(info.share_id)
+        void fetchIndexStatus(info.share_id)
         setTitle(name)
         setOwner(info.owner ?? '')
         setItems(entry.length ? null : rootItems)
+        setDirTruncated(false)
         setStack(entry)
         setRootSkipped(Boolean(skipNode && entry.length > 0 && entry[0].id === skipNode.id))
         setQ('')
         setHits(null)
+        setSearchMeta(null)
         if (entry.length) void loadFolder(entry[entry.length - 1].id, info.share_id, { force: opts?.force })
         setNeedPass(false)
         setPassCode(code)
@@ -222,7 +247,7 @@ export default function ShareBrowser({
         setOpening(false)
       }
     },
-    [url, favoriteId, initialPath],
+    [url, favoriteId, initialPath, fetchIndexStatus],
   )
 
   // An Activity re-show reruns this effect with the share unchanged: the key
@@ -249,8 +274,10 @@ export default function ShareBrowser({
       )
       if (id !== reqId.current) return
       setItems(page.items ?? [])
+      setDirTruncated(page.truncated === true)
       setQ('')
       setHits(null)
+      setSearchMeta(null)
     } catch (err) {
       if (id !== reqId.current) return
       if (err instanceof ApiError && err.code === 'share_session_missing') {
@@ -274,24 +301,35 @@ export default function ShareBrowser({
     if (!needle || !shareId) {
       searchSeq.current++
       setHits(null)
+      setSearchMeta(null)
       setSearchFailed(false)
       return
     }
     const seq = ++searchSeq.current
     const folderId = stack.length ? stack[stack.length - 1].id : ''
     setHits(null)
+    setSearchMeta(null)
     setSearchFailed(false)
+    // A quiet status read when the search runs is enough to know whether this
+    // share's index is still filling; no polling belongs here.
+    void fetchIndexStatus(shareId)
     const timer = setTimeout(() => {
       void (async () => {
         try {
-          const page = await apiGet<ShareSearchPage>(
+          const page = await apiGet<ShareSearchPayload>(
             `share-cache/search?share_id=${encodeURIComponent(shareId)}&folder_id=${encodeURIComponent(folderId)}&q=${encodeURIComponent(needle)}&limit=500`,
           )
           if (seq !== searchSeq.current) return
           setHits((page.items ?? []).map((h) => ({ ...h, id: h.file_id })))
+          setSearchMeta({
+            total: page.total ?? page.items?.length ?? 0,
+            truncated: page.truncated === true,
+            local_total: page.local_total,
+          })
         } catch (err) {
           if (seq !== searchSeq.current) return
           setHits([])
+          setSearchMeta(null)
           // "No matches" would be a lie: the request itself did not run. The
           // api layer already raised the toast with the reason.
           setSearchFailed(true)
@@ -300,7 +338,7 @@ export default function ShareBrowser({
       })()
     }, 300)
     return () => clearTimeout(timer)
-  }, [q, shareId, stack])
+  }, [q, shareId, stack, fetchIndexStatus])
 
   function enter(f: FileItem) {
     setStack((prev) => [...prev, { id: f.id, name: f.name }])
@@ -390,6 +428,10 @@ export default function ShareBrowser({
   }
 
   const searched = q.trim() !== ''
+  // A capped search page leaves matches out; the note says how many. And when
+  // every hit came from a subfolder, "本层无匹配" is the missing context.
+  const resultNote = searched && hits ? searchResultNote(searchMeta, hits.length) : null
+  const onlyDescendants = searched ? searchShowsOnlyDescendants(searchMeta) : false
   // While a search is showing, its server hits are the rows (an empty list
   // until the debounced answer arrives); otherwise the loaded folder, filtered
   // locally as before.
@@ -769,9 +811,34 @@ export default function ShareBrowser({
             !loading &&
             (!searched || hits !== null) && (
               <p className="muted">
-                {!searched && (items?.length ?? 0) === 0 ? t('share.empty') : t('files.no_match')}
+                {!searched
+                  ? (items?.length ?? 0) === 0
+                    ? t('share.empty')
+                    : t('files.no_match')
+                  : t('share.search_empty_subtree')}
               </p>
             )
+          )}
+
+          {searched && !searchFailed && (
+            <>
+              {indexIncomplete && (
+                <p className="muted small fav-search-note">{t('share.search_indexing')}</p>
+              )}
+              {onlyDescendants && (
+                <p className="muted small fav-search-note">{t('share.search_empty_local')}</p>
+              )}
+              {resultNote && (
+                <p className="muted small fav-search-note">
+                  {t('share.search_truncated')
+                    .replace('{shown}', String(resultNote.shown))
+                    .replace('{total}', String(resultNote.total))}
+                </p>
+              )}
+            </>
+          )}
+          {!searched && dirTruncated && (
+            <p className="muted small fav-search-note">{t('share.dir_truncated')}</p>
           )}
 
           <div className="file-body">

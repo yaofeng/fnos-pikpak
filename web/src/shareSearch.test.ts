@@ -4,6 +4,8 @@ import {
   imageWindow,
   openInitialPath,
   relativePathLabel,
+  searchResultNote,
+  searchShowsOnlyDescendants,
   stackFromInitialPath,
   type PathNode,
   type ShareSearchHit,
@@ -93,6 +95,34 @@ describe('openInitialPath', () => {
 
   test('a file hit at the share root opens the root', () => {
     expect(openInitialPath(hit('F', 'File', []), false)).toEqual([])
+  })
+})
+
+describe('searchResultNote', () => {
+  test('reports the shown count and the full total when the page was capped', () => {
+    expect(searchResultNote({ total: 900, truncated: true }, 500)).toEqual({ shown: 500, total: 900 })
+  })
+
+  test('also reports it when the server flagged truncation without a larger total', () => {
+    expect(searchResultNote({ total: 200, truncated: true }, 200)).toEqual({ shown: 200, total: 200 })
+  })
+
+  test('returns nothing for a complete page or no answer', () => {
+    expect(searchResultNote({ total: 12, truncated: false }, 12)).toBeNull()
+    expect(searchResultNote(null, 12)).toBeNull()
+  })
+})
+
+describe('searchShowsOnlyDescendants', () => {
+  test('flags results that all came from subfolders', () => {
+    expect(searchShowsOnlyDescendants({ total: 3, local_total: 0 })).toBe(true)
+  })
+
+  test('stays quiet when a local match exists, nothing matched, or the field is absent', () => {
+    expect(searchShowsOnlyDescendants({ total: 3, local_total: 1 })).toBe(false)
+    expect(searchShowsOnlyDescendants({ total: 0, local_total: 0 })).toBe(false)
+    expect(searchShowsOnlyDescendants({ total: 3 })).toBe(false)
+    expect(searchShowsOnlyDescendants(null)).toBe(false)
   })
 })
 
