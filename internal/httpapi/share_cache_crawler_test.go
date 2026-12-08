@@ -23,7 +23,11 @@ type cacheUpstream struct {
 	list int
 
 	failDetail bool
+	failOpen   bool
 	detail     func(parent, page string) map[string]any
+	// before runs before a listing is answered; tests use it to block or to
+	// observe which share reached upstream.
+	before func(shareID, parent, page string)
 }
 
 func newCacheUpstream(t *testing.T, detail func(parent, page string) map[string]any) *cacheUpstream {
@@ -34,7 +38,15 @@ func newCacheUpstream(t *testing.T, detail func(parent, page string) map[string]
 		case "/drive/v1/share":
 			up.mu.Lock()
 			up.open++
+			fail := up.failOpen
 			up.mu.Unlock()
+			if fail {
+				// A bare 500 is retried by the client; zero wait keeps the
+				// test from sleeping through the backoff.
+				w.Header().Set("Retry-After", "0")
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"share_status":    "OK",
 				"pass_code_token": "tok-cache",
@@ -45,8 +57,11 @@ func newCacheUpstream(t *testing.T, detail func(parent, page string) map[string]
 		case "/drive/v1/share/detail":
 			up.mu.Lock()
 			up.list++
-			fail, answer := up.failDetail, up.detail
+			fail, answer, before := up.failDetail, up.detail, up.before
 			up.mu.Unlock()
+			if before != nil {
+				before(r.URL.Query().Get("share_id"), r.URL.Query().Get("parent_id"), r.URL.Query().Get("page_token"))
+			}
 			if fail {
 				// A bare 500 is retried by the client; zero wait keeps the
 				// test from sleeping through the backoff.
@@ -79,6 +94,18 @@ func (u *cacheUpstream) setFailDetail(v bool) {
 	u.mu.Unlock()
 }
 
+func (u *cacheUpstream) setFailOpen(v bool) {
+	u.mu.Lock()
+	u.failOpen = v
+	u.mu.Unlock()
+}
+
+func (u *cacheUpstream) setBefore(fn func(shareID, parent, page string)) {
+	u.mu.Lock()
+	u.before = fn
+	u.mu.Unlock()
+}
+
 // newCrawlerTestDeps binds uid 1000 and gives the crawler the same in-memory
 // share sessions NewMux would build.
 func newCrawlerTestDeps(t *testing.T, upstream string) (Deps, *store.Store) {
@@ -108,16 +135,18 @@ func cacheTreeAnswer(parent, page string) map[string]any {
 			},
 		}
 	case parent == "A":
+		// parent_id is deliberately omitted here: the crawler must force it
+		// to the folder the page came from.
 		return map[string]any{
 			"files": []map[string]any{
-				{"id": "f2", "parent_id": "A", "name": "b.bin", "kind": "drive#file", "size": "7"},
-				{"id": "C", "parent_id": "A", "name": "深层", "kind": "drive#folder"},
+				{"id": "f2", "parent_id": "", "name": "b.bin", "kind": "drive#file", "size": "7"},
+				{"id": "C", "parent_id": "", "name": "深层", "kind": "drive#folder"},
 			},
 		}
 	case parent == "C":
 		return map[string]any{
 			"files": []map[string]any{
-				{"id": "f3", "parent_id": "C", "name": "c.bin", "kind": "drive#file", "size": "11"},
+				{"id": "f3", "parent_id": "", "name": "c.bin", "kind": "drive#file", "size": "11"},
 			},
 		}
 	}
@@ -474,6 +503,246 @@ func TestShareCacheCrawlPrunesVanished(t *testing.T) {
 	}
 	if state.Dirs != 1 || state.Entries != 1 {
 		t.Fatalf("state dirs/entries = %d/%d, want 1/1", state.Dirs, state.Entries)
+	}
+}
+
+// An open that fails before the walk must still stamp attempted_at: otherwise
+// the share looks "never attempted" forever and every list request re-opens it.
+func TestShareCacheOpenFailureIsRecordedAndBacksOff(t *testing.T) {
+	up := newCacheUpstream(t, cacheTreeAnswer)
+	up.setFailOpen(true)
+	deps, st := newCrawlerTestDeps(t, up.srv.URL)
+	ctx := context.Background()
+	if _, err := st.AddShareFavorite(ctx, 1000, "VOcache", "资料合集", "7f3a"); err != nil {
+		t.Fatalf("seed favorite: %v", err)
+	}
+
+	if err := crawlShareCache(ctx, deps, 1000, "VOcache", false, nil); err == nil {
+		t.Fatal("crawl succeeded against a failing share open")
+	}
+	state, err := st.GetShareCacheState(ctx, 1000, "VOcache")
+	if err != nil {
+		t.Fatalf("state: %v", err)
+	}
+	if state.AttemptedAt == "" || state.Error == "" {
+		t.Fatalf("open failure did not record an attempt: %+v", state)
+	}
+	if state.IndexedAt != "" {
+		t.Fatalf("open failure marked the share indexed: %+v", state)
+	}
+	if shareCacheDue(state, time.Now()) {
+		t.Fatal("a failed open is due again inside the backoff")
+	}
+
+	openBefore, listBefore := up.counts()
+	if listBefore != 0 {
+		t.Fatalf("the open failed but listings were attempted: %d", listBefore)
+	}
+	c := newShareCacheCrawler()
+	deps.ShareCache = c
+	c.EnsureDue(deps, 1000)
+	time.Sleep(100 * time.Millisecond)
+	openAfter, listAfter := up.counts()
+	if openAfter != openBefore || listAfter != listBefore {
+		t.Fatalf("a failed open was retried inside the hour: %d/%d -> %d/%d", openBefore, listBefore, openAfter, listAfter)
+	}
+}
+
+// A failed re-crawl must not blank the last successful index in the status
+// view or overwrite the remembered totals.
+func TestShareCacheFailureKeepsLastSuccessfulIndex(t *testing.T) {
+	up := newCacheUpstream(t, cacheTreeAnswer)
+	deps, st := newCrawlerTestDeps(t, up.srv.URL)
+	ctx := context.Background()
+	if _, err := st.AddShareFavorite(ctx, 1000, "VOcache", "资料合集", "7f3a"); err != nil {
+		t.Fatalf("seed favorite: %v", err)
+	}
+	if err := crawlShareCache(ctx, deps, 1000, "VOcache", true, nil); err != nil {
+		t.Fatalf("seed crawl: %v", err)
+	}
+	good, err := st.GetShareCacheState(ctx, 1000, "VOcache")
+	if err != nil {
+		t.Fatalf("state: %v", err)
+	}
+	if good.IndexedAt == "" {
+		t.Fatalf("seed state has no indexed_at: %+v", good)
+	}
+
+	up.setFailDetail(true)
+	if err := crawlShareCache(ctx, deps, 1000, "VOcache", true, nil); err == nil {
+		t.Fatal("re-crawl succeeded against a failing upstream")
+	}
+	failed, err := st.GetShareCacheState(ctx, 1000, "VOcache")
+	if err != nil {
+		t.Fatalf("state: %v", err)
+	}
+	if failed.Error == "" || failed.AttemptedAt == good.AttemptedAt {
+		t.Fatalf("failed state = %+v", failed)
+	}
+	if failed.IndexedAt != good.IndexedAt {
+		t.Fatalf("indexed_at = %q, want the last success %q", failed.IndexedAt, good.IndexedAt)
+	}
+	if failed.Dirs != good.Dirs || failed.Entries != good.Entries {
+		t.Fatalf("counts = %d/%d, want the last success %d/%d", failed.Dirs, failed.Entries, good.Dirs, good.Entries)
+	}
+	if failed.Truncated {
+		t.Fatalf("a failure was marked truncated: %+v", failed)
+	}
+	fav, err := st.GetShareFavorite(ctx, 1000, 1)
+	if err != nil {
+		t.Fatalf("favorite: %v", err)
+	}
+	if fav.FileCount != 4 || fav.TotalSize != 36 || !fav.StatsReady {
+		t.Fatalf("failed crawl changed the remembered totals: %+v", fav)
+	}
+}
+
+// A forced rebuild that arrives while the share is already running must run
+// once more with force rather than being silently dropped.
+func TestShareCacheForceWhileRunningReruns(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	up := newCacheUpstream(t, cacheTreeAnswer)
+	up.setBefore(func(shareID, parent, page string) {
+		if parent == "" && page == "" {
+			once.Do(func() {
+				close(entered)
+				<-release
+			})
+		}
+	})
+	deps, st := newCrawlerTestDeps(t, up.srv.URL)
+	ctx := context.Background()
+	if _, err := st.AddShareFavorite(ctx, 1000, "VOcache", "资料合集", "7f3a"); err != nil {
+		t.Fatalf("seed favorite: %v", err)
+	}
+
+	c := newShareCacheCrawler()
+	deps.ShareCache = c
+	c.Ensure(deps, 1000, "VOcache", false)
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first crawl never reached upstream")
+	}
+
+	c.Ensure(deps, 1000, "VOcache", true)
+	close(release)
+	waitForCrawlerIdle(t, c, 1000, "VOcache")
+
+	// One pass over the tree needs four listing calls (two root pages, A, C);
+	// the queued force must add four more.
+	if _, list := up.counts(); list < 8 {
+		t.Fatalf("listing calls = %d, want at least 8 for a forced re-run", list)
+	}
+	state, err := st.GetShareCacheState(ctx, 1000, "VOcache")
+	if err != nil {
+		t.Fatalf("state: %v", err)
+	}
+	if state.Truncated || state.Error != "" || state.IndexedAt == "" {
+		t.Fatalf("final state = %+v", state)
+	}
+}
+
+// The 15-minute clock belongs to the crawl, not to time spent queued behind
+// another share. A job that waits longer than the budget must still run.
+func TestShareCacheQueueWaitIsNotChargedToTheJob(t *testing.T) {
+	oldTimeout := shareCacheJobTimeout
+	shareCacheJobTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { shareCacheJobTimeout = oldTimeout })
+
+	slowEntered := make(chan struct{})
+	slowRelease := make(chan struct{})
+	var slowOnce sync.Once
+	up := newCacheUpstream(t, cacheTreeAnswer)
+	up.setBefore(func(shareID, parent, page string) {
+		if shareID == "VOslow" {
+			slowOnce.Do(func() {
+				close(slowEntered)
+				<-slowRelease
+			})
+		}
+	})
+	deps, st := newCrawlerTestDeps(t, up.srv.URL)
+	ctx := context.Background()
+	for _, id := range []string{"VOslow", "VOfast"} {
+		if _, err := st.AddShareFavorite(ctx, 1000, id, "资料合集", "7f3a"); err != nil {
+			t.Fatalf("seed %s: %v", id, err)
+		}
+	}
+
+	c := newShareCacheCrawler()
+	deps.ShareCache = c
+	c.Ensure(deps, 1000, "VOslow", false)
+	select {
+	case <-slowEntered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the slow crawl never reached upstream")
+	}
+	c.Ensure(deps, 1000, "VOfast", false)
+
+	fast, err := st.GetShareCacheState(ctx, 1000, "VOfast")
+	deadline := time.Now().Add(5 * time.Second)
+	for (err != nil || fast.AttemptedAt == "") && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+		fast, err = st.GetShareCacheState(ctx, 1000, "VOfast")
+	}
+	if err != nil || fast.AttemptedAt == "" {
+		t.Fatalf("the queued share never ran: state=%+v err=%v", fast, err)
+	}
+	if fast.Truncated || fast.Error != "" || fast.IndexedAt == "" {
+		t.Fatalf("queue wait was charged to the crawl: %+v", fast)
+	}
+	close(slowRelease)
+	waitForCrawlerIdle(t, c, 1000, "VOslow")
+	waitForCrawlerIdle(t, c, 1000, "VOfast")
+}
+
+// The failure writer and error classifier must not persist a state row after
+// a clear/delete cancellation, including a cancellation that lands mid-store.
+func TestShareCacheFailureWriteRefusesAfterCancel(t *testing.T) {
+	deps, st := newCrawlerTestDeps(t, "http://127.0.0.1:1")
+	ctx := context.Background()
+	fav, err := st.AddShareFavorite(ctx, 1000, "VOcache", "资料合集", "7f3a")
+	if err != nil {
+		t.Fatalf("seed favorite: %v", err)
+	}
+
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := writeShareCacheFailure(canceled, deps, 1000, "VOcache", fav, 0, 0, errors.New("boom")); !errors.Is(err, errShareCacheCanceled) {
+		t.Fatalf("canceled writer err = %v, want the cancel sentinel", err)
+	}
+	if _, err := st.GetShareCacheState(ctx, 1000, "VOcache"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("a canceled failure wrote state: %v", err)
+	}
+
+	stale := context.WithValue(ctx, shareCacheGenerationKey{}, func() bool { return true })
+	if err := writeShareCacheFailure(stale, deps, 1000, "VOcache", fav, 0, 0, errors.New("boom")); !errors.Is(err, errShareCacheCanceled) {
+		t.Fatalf("stale-generation writer err = %v", err)
+	}
+	if _, err := st.GetShareCacheState(ctx, 1000, "VOcache"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("a generation-changed failure wrote state: %v", err)
+	}
+
+	if err := writeShareCacheFailure(ctx, deps, 1000, "VOcache", fav, 0, 0, errors.New("boom")); err != nil {
+		t.Fatalf("live writer: %v", err)
+	}
+	state, err := st.GetShareCacheState(ctx, 1000, "VOcache")
+	if err != nil || state.Error == "" || state.AttemptedAt == "" {
+		t.Fatalf("live failure state = %+v err=%v", state, err)
+	}
+
+	truncated := false
+	if err := classifyCrawlErr(ctx, context.Canceled, &truncated); !errors.Is(err, errShareCacheCanceled) {
+		t.Fatalf("canceled store error classified as %v", err)
+	}
+	if truncated {
+		t.Fatal("a cancellation was classified as truncation")
+	}
+	if err := classifyCrawlErr(ctx, context.DeadlineExceeded, &truncated); err != nil || !truncated {
+		t.Fatalf("deadline classified as err=%v truncated=%v", err, truncated)
 	}
 }
 

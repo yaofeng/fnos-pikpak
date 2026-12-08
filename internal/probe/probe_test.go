@@ -33,10 +33,13 @@ func TestRedactKeyValueForms(t *testing.T) {
 		`{"refresh_token": "rr.ss.tt"}`,
 		`device_code: dd-ee-ff`,
 		`pass_code_token=ppqq`,
+		`pass_code=zz12`,
+		`pwd=qq78`,
+		`{"pass_code": "ww56"}`,
 	}
 	for _, in := range cases {
 		out := Redact(in)
-		for _, leaked := range []string{"aa.bb.cc", "rr.ss.tt", "dd-ee-ff", "ppqq"} {
+		for _, leaked := range []string{"aa.bb.cc", "rr.ss.tt", "dd-ee-ff", "ppqq", "zz12", "qq78", "ww56"} {
 			if strings.Contains(in, leaked) && strings.Contains(out, leaked) {
 				t.Fatalf("leaked %q in %q", leaked, out)
 			}

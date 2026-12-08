@@ -20,10 +20,12 @@ const (
 	// shareCacheFailureBackoff keeps a broken share from being retried by
 	// every visit to 分享收藏夹.
 	shareCacheFailureBackoff = time.Hour
-	// shareCacheJobTimeout bounds one share's crawl. Hitting it marks the
-	// share truncated, like the page limit.
-	shareCacheJobTimeout = 15 * time.Minute
 )
+
+// shareCacheJobTimeout bounds one share's crawl. Hitting it marks the share
+// truncated, like the page limit. A variable so the queue-wait test can use a
+// short clock.
+var shareCacheJobTimeout = 15 * time.Minute
 
 // shareCacheMaxPages bounds one share's walk across all its directories. A
 // variable so the truncation test can run a tiny share.
@@ -47,6 +49,9 @@ type shareCacheCrawler struct {
 	progress    map[string]shareCacheProgress
 	generations map[int]int64
 	cancels     map[string]context.CancelFunc
+	// forces remembers a rebuild requested while that share was already
+	// running; the job re-runs once when the current pass ends.
+	forces map[string]bool
 }
 
 func newShareCacheCrawler() *shareCacheCrawler {
@@ -56,6 +61,7 @@ func newShareCacheCrawler() *shareCacheCrawler {
 		progress:    map[string]shareCacheProgress{},
 		generations: map[int]int64{},
 		cancels:     map[string]context.CancelFunc{},
+		forces:      map[string]bool{},
 	}
 }
 
@@ -96,8 +102,9 @@ func shareCacheDirFresh(fetchedAt, now time.Time) bool {
 }
 
 // Ensure queues one share's crawl when it is due (or when force is set). It
-// never blocks: the crawl runs on its own goroutine, and a share already
-// running or queued is skipped.
+// never blocks. A share already running is not enqueued twice, but a forced
+// request arriving mid-run upgrades that job to one forced re-run instead of
+// being silently dropped.
 func (c *shareCacheCrawler) Ensure(deps Deps, uid int, shareID string, force bool) {
 	if deps.Store == nil || deps.Sessions == nil {
 		return
@@ -110,6 +117,9 @@ func (c *shareCacheCrawler) Ensure(deps Deps, uid int, shareID string, force boo
 
 	c.mu.Lock()
 	if c.running[key] {
+		if force {
+			c.forces[key] = true
+		}
 		c.mu.Unlock()
 		return
 	}
@@ -132,38 +142,77 @@ func (c *shareCacheCrawler) Ensure(deps Deps, uid int, shareID string, force boo
 	c.progress[key] = shareCacheProgress{Crawling: true}
 	generation := c.generations[uid]
 
-	ctx, cancel := context.WithTimeout(context.Background(), shareCacheJobTimeout)
-	ctx = context.WithValue(ctx, shareCacheGenerationKey{}, func() bool {
+	// This context carries cancellation and the generation guard only. The
+	// 15-minute crawl budget is created per pass, after the global slot is
+	// held, so queue wait is not charged to the crawl.
+	baseCtx, cancel := context.WithCancel(context.Background())
+	baseCtx = context.WithValue(baseCtx, shareCacheGenerationKey{}, func() bool {
 		return c.generationChanged(uid, generation)
 	})
 	c.cancels[key] = cancel
 	c.mu.Unlock()
 
 	go func() {
+		runForce := force
+		semHeld := false
+		cleaned := false
 		defer func() {
+			if semHeld {
+				<-c.sem
+			}
 			cancel()
 			c.mu.Lock()
-			delete(c.running, key)
-			delete(c.progress, key)
-			delete(c.cancels, key)
+			if !cleaned {
+				delete(c.running, key)
+				delete(c.progress, key)
+				delete(c.cancels, key)
+				delete(c.forces, key)
+			}
 			c.mu.Unlock()
 		}()
 
 		select {
 		case c.sem <- struct{}{}:
-			defer func() { <-c.sem }()
-		case <-ctx.Done():
+			semHeld = true
+		case <-baseCtx.Done():
 			return
 		}
 
-		_ = crawlShareCache(ctx, deps, uid, shareID, force, func(folders, entries int64) {
+		for {
 			c.mu.Lock()
-			if p, ok := c.progress[key]; ok {
-				p.FoldersDone, p.EntriesDone = folders, entries
-				c.progress[key] = p
+			c.progress[key] = shareCacheProgress{Crawling: true}
+			c.mu.Unlock()
+
+			jobCtx, jobCancel := context.WithTimeout(baseCtx, shareCacheJobTimeout)
+			_ = crawlShareCache(jobCtx, deps, uid, shareID, runForce, func(folders, entries int64) {
+				c.mu.Lock()
+				if p, ok := c.progress[key]; ok {
+					p.FoldersDone, p.EntriesDone = folders, entries
+					c.progress[key] = p
+				}
+				c.mu.Unlock()
+			})
+			jobCancel()
+
+			// Taking the pending force and retiring the job happen under one
+			// lock: an Ensure that lands after this sees no running job and
+			// starts a fresh one, rather than setting a flag nothing reads.
+			c.mu.Lock()
+			rerun := c.forces[key]
+			delete(c.forces, key)
+			done := !rerun || baseCtx.Err() != nil
+			if done {
+				delete(c.running, key)
+				delete(c.progress, key)
+				delete(c.cancels, key)
+				cleaned = true
 			}
 			c.mu.Unlock()
-		})
+			if done {
+				return
+			}
+			runForce = true
+		}
 	}()
 }
 
@@ -268,16 +317,47 @@ func crawlShareCache(ctx context.Context, deps Deps, uid int, shareID string, fo
 		report = func(int64, int64) {}
 	}
 
-	fav, err := deps.Store.ShareFavoriteByShareID(ctx, uid, shareID)
+	var (
+		fav                      store.ShareFavorite
+		foldersDone, entriesDone int64
+		fileCount, totalSize     int64
+		truncated                bool
+	)
+	// A deadline can strike before the lookup fills fav; state still has to
+	// be keyed by the share being crawled.
+	fav.ShareID = shareID
+	visited := map[string]bool{"": true}
+
+	// The writer is installed before the lookup and open so an error there
+	// still stamps attempted_at and earns the one-hour backoff. Without it a
+	// share whose open fails would look "never attempted" forever and be
+	// re-enqueued on every visit to 分享收藏夹.
+	defer func() {
+		switch {
+		case retErr == nil:
+			retErr = finishShareCacheCrawl(ctx, deps, uid, fav, foldersDone, entriesDone, fileCount, totalSize, visited, truncated)
+		case errors.Is(retErr, errShareCacheCanceled):
+			// Clear/delete in flight: never write a row back.
+		default:
+			// Keep the crawl's own error; a cancellation that raced the
+			// failure writer wins so callers still see no durable write.
+			if err := writeShareCacheFailure(ctx, deps, uid, shareID, fav, foldersDone, entriesDone, retErr); errors.Is(err, errShareCacheCanceled) {
+				retErr = errShareCacheCanceled
+			}
+		}
+	}()
+
+	var err error
+	fav, err = deps.Store.ShareFavoriteByShareID(ctx, uid, shareID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return errShareCacheCanceled
 		}
-		return err
+		return classifyCrawlErr(ctx, err, &truncated)
 	}
 	client, err := deps.Sessions.ClientForAccount(ctx, uid, "")
 	if err != nil {
-		return err
+		return classifyCrawlErr(ctx, err, &truncated)
 	}
 
 	acctID := defaultAccountID(ctx, deps, uid)
@@ -298,7 +378,7 @@ func crawlShareCache(ctx context.Context, deps Deps, uid int, shareID string, fo
 		switch {
 		case openErr != nil:
 			if !cached {
-				return openErr
+				return classifyCrawlErr(ctx, openErr, &truncated)
 			}
 			// The cached token still lets the walk run.
 		default:
@@ -329,47 +409,16 @@ func crawlShareCache(ctx context.Context, deps Deps, uid int, shareID string, fo
 	// whole share shares a single snapshot.
 	annotations := loadShareAnnotations(ctx, deps, uid, shareID)
 
-	var (
-		foldersDone, entriesDone, fileCount, totalSize int64
-		pages                                          int
-		truncated                                      bool
-	)
-	visited := map[string]bool{"": true}
+	var pages int
 	queue := []string{""}
-
-	defer func() {
-		switch {
-		case errors.Is(retErr, errShareCacheDeadline):
-			retErr = finishShareCacheCrawl(ctx, deps, uid, fav, foldersDone, entriesDone, fileCount, totalSize, visited, true)
-		case retErr == nil:
-			retErr = finishShareCacheCrawl(ctx, deps, uid, fav, foldersDone, entriesDone, fileCount, totalSize, visited, truncated)
-		case errors.Is(retErr, errShareCacheCanceled):
-			// Clear/delete in flight: never write a row back.
-		default:
-			// The attempted_at stamp is what drives the one-hour backoff.
-			writeCtx := ctx
-			if ctx.Err() != nil {
-				writeCtx = context.Background()
-			}
-			_ = deps.Store.PutShareCacheState(writeCtx, uid, store.ShareCacheState{
-				ShareID:     shareID,
-				Title:       fav.Title,
-				Owner:       fav.OwnerName,
-				AttemptedAt: time.Now().UTC().Format(time.RFC3339Nano),
-				Dirs:        foldersDone,
-				Entries:     entriesDone,
-				Error:       shareCacheErrText(retErr),
-			})
-		}
-	}()
 
 	for len(queue) > 0 {
 		if err := shareCacheCheck(ctx); err != nil {
 			if errors.Is(err, errShareCacheDeadline) {
 				truncated = true
-				break
+				return nil
 			}
-			return errShareCacheCanceled
+			return err
 		}
 		folderID := queue[0]
 		queue = queue[1:]
@@ -380,13 +429,15 @@ func crawlShareCache(ctx context.Context, deps Deps, uid int, shareID string, fo
 			if errors.Is(err, store.ErrNotFound) {
 				return errShareCacheCanceled
 			}
-			return err
+			return classifyCrawlErr(ctx, err, &truncated)
 		}
 
 		if !force {
 			dir, entries, err := deps.Store.GetShareCacheDir(ctx, uid, shareID, folderID)
-			switch {
-			case err == nil && dir.Complete && shareCacheDirFresh(dir.FetchedAt, time.Now()):
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				return classifyCrawlErr(ctx, err, &truncated)
+			}
+			if err == nil && dir.Complete && shareCacheDirFresh(dir.FetchedAt, time.Now()) {
 				foldersDone++
 				for _, e := range entries {
 					entriesDone++
@@ -402,50 +453,33 @@ func crawlShareCache(ctx context.Context, deps Deps, uid int, shareID string, fo
 				}
 				report(foldersDone, entriesDone)
 				continue
-			case err != nil && !errors.Is(err, store.ErrNotFound):
-				return err
 			}
 		}
 
 		var files []pikpak.File
 		pageToken := ""
-		complete := true
 		for {
 			if err := shareCacheCheck(ctx); err != nil {
 				if errors.Is(err, errShareCacheDeadline) {
 					truncated = true
-					complete = false
-					break
+					return nil
 				}
-				return errShareCacheCanceled
+				return err
 			}
 			if pages >= shareCacheMaxPages {
 				truncated = true
-				complete = false
-				break
+				return nil
 			}
 			pages++
 			page, err := client.ListShareFiles(ctx, shareID, folderID, token, pageToken)
 			if err != nil {
-				if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
-					truncated = true
-					complete = false
-					break
-				}
-				if errors.Is(err, context.Canceled) {
-					return errShareCacheCanceled
-				}
-				return err
+				return classifyCrawlErr(ctx, err, &truncated)
 			}
 			files = append(files, page.Items...)
 			if page.NextPageToken == "" {
 				break
 			}
 			pageToken = page.NextPageToken
-		}
-		if !complete {
-			truncated = true
-			break
 		}
 
 		entries := shareAnnotationEntries(folderID, files, annotations)
@@ -466,20 +500,73 @@ func crawlShareCache(ctx context.Context, deps Deps, uid int, shareID string, fo
 		if err := shareCacheCheck(ctx); err != nil {
 			if errors.Is(err, errShareCacheDeadline) {
 				truncated = true
-				break
+				return nil
 			}
-			return errShareCacheCanceled
+			return err
 		}
 		if _, err := deps.Store.ReplaceShareCacheDir(ctx, uid, shareID, folderID, time.Now(), true, entries); err != nil {
-			return err
+			return classifyCrawlErr(ctx, err, &truncated)
 		}
 		report(foldersDone, entriesDone)
 	}
 
-	if err := shareCacheCheck(ctx); err != nil && !errors.Is(err, errShareCacheDeadline) {
-		return errShareCacheCanceled
+	if err := shareCacheCheck(ctx); err != nil {
+		if errors.Is(err, errShareCacheDeadline) {
+			truncated = true
+		} else {
+			return err
+		}
 	}
 	return nil
+}
+
+// classifyCrawlErr maps a store or upstream error against the job context. A
+// deadline is the 15-minute / cancel limit, which is a truncated crawl rather
+// than a failure; a user cancellation has its own sentinel so no state is
+// written.
+func classifyCrawlErr(ctx context.Context, err error, truncated *bool) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, context.Canceled) {
+		return errShareCacheCanceled
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		*truncated = true
+		return nil
+	}
+	if check := shareCacheCheck(ctx); check != nil {
+		if errors.Is(check, errShareCacheDeadline) {
+			*truncated = true
+			return nil
+		}
+		return check
+	}
+	return err
+}
+
+// writeShareCacheFailure records a failed attempt. It refuses to write once
+// the user has cancelled or cleared the cache, and keeps the last successful
+// index visible instead of blanking indexed_at and its counts.
+func writeShareCacheFailure(ctx context.Context, deps Deps, uid int, shareID string, fav store.ShareFavorite, folders, entries int64, crawlErr error) error {
+	if err := shareCacheCheck(ctx); err != nil {
+		return err
+	}
+	state := store.ShareCacheState{
+		ShareID:     shareID,
+		Title:       fav.Title,
+		Owner:       fav.OwnerName,
+		AttemptedAt: time.Now().UTC().Format(time.RFC3339Nano),
+		Dirs:        folders,
+		Entries:     entries,
+		Error:       shareCacheErrText(crawlErr),
+	}
+	if prev, err := deps.Store.GetShareCacheState(ctx, uid, shareID); err == nil && prev.IndexedAt != "" {
+		state.IndexedAt = prev.IndexedAt
+		state.Dirs = prev.Dirs
+		state.Entries = prev.Entries
+	}
+	return deps.Store.PutShareCacheState(ctx, uid, state)
 }
 
 // finishShareCacheCrawl records a complete or truncated walk: the favourite's
@@ -494,12 +581,31 @@ func finishShareCacheCrawl(ctx context.Context, deps Deps, uid int, fav store.Sh
 		writeCtx, cancel = context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if truncated && folders == 0 {
+		// Nothing was crawled (the job hit its time limit before the first
+		// directory): keep the last good index visible and do not overwrite
+		// its totals with zeros.
+		state := store.ShareCacheState{
+			ShareID:     fav.ShareID,
+			Title:       fav.Title,
+			Owner:       fav.OwnerName,
+			AttemptedAt: now,
+			Truncated:   true,
+		}
+		if prev, err := deps.Store.GetShareCacheState(writeCtx, uid, fav.ShareID); err == nil && prev.IndexedAt != "" {
+			state.IndexedAt = prev.IndexedAt
+			state.Dirs = prev.Dirs
+			state.Entries = prev.Entries
+		}
+		return deps.Store.PutShareCacheState(writeCtx, uid, state)
+	}
 	if !truncated {
 		if err := deps.Store.PruneShareCache(writeCtx, uid, fav.ShareID, visited); err != nil {
 			return err
 		}
 	}
-	statsAt := time.Now().UTC().Format(time.RFC3339Nano)
+	statsAt := now
 	if err := deps.Store.UpdateShareFavoriteMeta(writeCtx, uid, fav.ID, store.ShareFavoriteMeta{
 		FileCount: files,
 		TotalSize: size,
@@ -510,7 +616,6 @@ func finishShareCacheCrawl(ctx context.Context, deps Deps, uid int, fav store.Sh
 		}
 		return err
 	}
-	now := time.Now().UTC().Format(time.RFC3339Nano)
 	state := store.ShareCacheState{
 		ShareID:     fav.ShareID,
 		Title:       fav.Title,
@@ -534,20 +639,16 @@ func shareCacheErrText(err error) string {
 	return text
 }
 
-// shareCacheEntriesFromFiles converts an upstream directory page into cache
-// rows, with the restored/favorited badges already resolved.
-func shareCacheEntriesFromFiles(ctx context.Context, deps Deps, uid int, shareID string, files []pikpak.File) []store.ShareCacheEntry {
-	return shareCacheEntries(files, func(f pikpak.File) string { return f.ParentID },
-		loadShareAnnotations(ctx, deps, uid, shareID))
+// shareCacheEntriesFromFiles converts one upstream directory page into cache
+// rows. folderID is the directory the page came from and is forced onto every
+// row: PikPak sometimes omits parent_id, and the cache's read paths key on it.
+func shareCacheEntriesFromFiles(ctx context.Context, deps Deps, uid int, shareID, folderID string, files []pikpak.File) []store.ShareCacheEntry {
+	return shareAnnotationEntries(folderID, files, loadShareAnnotations(ctx, deps, uid, shareID))
 }
 
-// shareAnnotationEntries builds one directory's rows, forcing every entry
-// under folderID even when upstream omits parent_id.
+// shareAnnotationEntries builds one directory's rows from an already computed
+// badge snapshot.
 func shareAnnotationEntries(folderID string, files []pikpak.File, annotations shareAnnotations) []store.ShareCacheEntry {
-	return shareCacheEntries(files, func(pikpak.File) string { return folderID }, annotations)
-}
-
-func shareCacheEntries(files []pikpak.File, parentOf func(pikpak.File) string, annotations shareAnnotations) []store.ShareCacheEntry {
 	out := make([]store.ShareCacheEntry, 0, len(files))
 	for _, f := range files {
 		if f.ID == "" {
@@ -555,7 +656,7 @@ func shareCacheEntries(files []pikpak.File, parentOf func(pikpak.File) string, a
 		}
 		out = append(out, store.ShareCacheEntry{
 			ID:           f.ID,
-			ParentID:     parentOf(f),
+			ParentID:     folderID,
 			Name:         f.Name,
 			Kind:         f.Kind,
 			Size:         f.Size,
