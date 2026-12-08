@@ -74,6 +74,19 @@ export function searchShowsOnlyDescendants(
   return Boolean(page && page.total !== undefined && page.total > 0 && page.local_total === 0)
 }
 
+// groupHitsByShare splits search hits by the share that holds them, keeping
+// the order shares first appeared in. A home search spans every favourite, so
+// a share-scoped action (转存, 收藏视频) runs once per group.
+export function groupHitsByShare(hits: ShareSearchHit[]): Map<string, ShareSearchHit[]> {
+  const groups = new Map<string, ShareSearchHit[]>()
+  for (const hit of hits) {
+    const bucket = groups.get(hit.share_id)
+    if (bucket) bucket.push(hit)
+    else groups.set(hit.share_id, [hit])
+  }
+  return groups
+}
+
 // imageWindow narrows the rows an overlay may cycle through to their images,
 // keeping the order they were shown in, and locates the row it should open on.
 // index -1 means the start row is not among the images (or no longer there):

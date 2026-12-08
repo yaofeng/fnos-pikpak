@@ -2,21 +2,46 @@ import { useCallback, useEffect, useRef, useState, type MouseEvent } from 'react
 import StatusBar from '../components/StatusBar'
 import { Link } from 'react-router-dom'
 import { dateText } from '../dates'
-import { ApiError, apiDelete, apiGet, apiGetQuiet, apiPatch, apiPost, basePath } from '../api'
+import {
+  ApiError,
+  apiDelete,
+  apiGet,
+  apiGetQuiet,
+  apiPatch,
+  apiPost,
+  apiPostQuiet,
+  basePath,
+} from '../api'
 import FileTable from '../components/FileTable'
+import ImageViewer from '../components/ImageViewer'
+import Player from '../components/Player'
 import ShareBrowser from '../components/ShareBrowser'
 import {
   BookmarkIcon,
   CheckIcon,
+  DownloadIcon,
+  FolderIcon,
   GlobeIcon,
+  PlayIcon,
   RefreshIcon,
+  RestoreIcon,
   SearchIcon,
   SortIcon,
   StarIcon,
   TrashIcon,
 } from '../components/icons'
-import { isFolder, type FileItem } from '../files'
-import { openInitialPath, relativePathLabel, searchResultNote, type PathNode, type ShareSearchHit, type ShareSearchPayload } from '../shareSearch'
+import { isFolder, previewMode, type FileItem } from '../files'
+import { openInIINA } from '../iina'
+import { seedShareSession, shareRequest } from '../shareSession'
+import {
+  groupHitsByShare,
+  openInitialPath,
+  relativePathLabel,
+  searchResultNote,
+  type PathNode,
+  type ShareSearchHit,
+  type ShareSearchPayload,
+} from '../shareSearch'
 import {
   favoriteCountText,
   favoriteSizeText,
@@ -28,6 +53,7 @@ import {
 import { getLang, makeT } from '../i18n'
 import { notify, notifyError } from '../toast'
 import { useFileSelection } from '../useFileSelection'
+import { waitForVideoJob } from '../videoPrepare'
 
 // A saved share, as the list route returns it. The pass code never comes back
 // from the server; opening a favourite makes the server read the sealed one.
@@ -76,6 +102,17 @@ type ShareCacheStatusItem = {
 type ShareCacheStatus = {
   items: ShareCacheStatusItem[]
   totals: { shares: number; dirs: number; entries: number }
+}
+
+// The signed stream answer share/file returns for one file. Videos preview on
+// stream_url; direct_url appears only when 播放器 = IINA, which takes the
+// original CDN link instead.
+type ShareFileURLs = {
+  file_id: string
+  name: string
+  stream_url: string
+  download_url: string
+  direct_url?: string
 }
 
 // The search route returns every favourite's hits when no share_id pins it to
@@ -133,6 +170,16 @@ export default function Favorites() {
   const searchSeq = useRef(0)
   // A status poll never piles up: a read still in flight skips the next tick.
   const statusBusy = useRef(false)
+  // hitAction names the search-row action in flight, so its button shows the
+  // progress word and the rest stay disabled until it settles.
+  const [hitAction, setHitAction] = useState<'' | 'preview' | 'prepare' | 'restore' | 'favorite'>('')
+  // playing carries a signed stream for the built-in player; video preview
+  // and 完整播放 both land here.
+  const [playing, setPlaying] = useState<{ file_id: string; name: string; stream_url: string } | null>(null)
+  // viewer holds the image overlay's share and the rows it may cycle through.
+  // Only that share's hits can be addressed: every signed URL is fetched
+  // under one share_id.
+  const [viewer, setViewer] = useState<{ shareId: string; startId: string; items: FileItem[] } | null>(null)
 
   // The list only reads the totals the server has cached. A share counted
   // for the first time — or recounted a day later — is visited from here, so
@@ -258,6 +305,18 @@ export default function Favorites() {
   const picked = shown.filter((fav) => selected.has(String(fav.id)))
   const one = picked.length === 1 ? picked[0] : null
 
+  // The search rows keep their own selection: a hit's id is its file_id.
+  const hitOrder = (hits ?? []).map((hit) => hit.id)
+  const { selected: hitSelected, select: selectHit, clear: clearHits } = useFileSelection(hitOrder)
+  const pickedHits = (hits ?? []).filter((hit) => hitSelected.has(hit.id))
+  const pickedHitVideos = pickedHits.filter((hit) => previewMode(hit) === 'video')
+  const oneHit = pickedHits.length === 1 ? pickedHits[0] : null
+  const oneHitMode = oneHit ? previewMode(oneHit) : null
+  // 预览 acts on one image or video; 完整播放 only on one video. A folder, a
+  // non-media row or a multi-select leaves them disabled rather than guessing.
+  const previewHitTarget = oneHitMode ? oneHit : null
+  const playingHit = oneHitMode === 'video' ? oneHit : null
+
   // Progress sums the shares still crawling; the rest report zero. A share
   // that has never completed a crawl has an empty indexed_at.
   const foldersDone = (status?.items ?? []).reduce((n, item) => n + (item.crawling ? item.folders_done : 0), 0)
@@ -347,6 +406,150 @@ export default function Favorites() {
     setVisitReload((n) => n + 1)
   }
 
+  function handToIINA(directURL: string) {
+    openInIINA(directURL)
+    notify(t('vfav.iina_hint'), 'info')
+  }
+
+  // 预览 plays a video through the share's own signed stream (nothing is
+  // restored) and opens an image in the overlay.
+  async function previewHit(hit: ShareSearchHit) {
+    const mode = previewMode(hit)
+    if (!mode) return
+    if (mode === 'image') {
+      // Arrow keys and the counter follow this share's hits only: every
+      // signed URL is requested under one share_id.
+      setViewer({
+        shareId: hit.share_id,
+        startId: hit.id,
+        items: (hits ?? []).filter((row) => row.share_id === hit.share_id),
+      })
+      return
+    }
+    setHitAction('preview')
+    try {
+      const got = await shareRequest(hit.share_id, (quiet) => {
+        const path = `share/file?share_id=${encodeURIComponent(hit.share_id)}&file_id=${encodeURIComponent(hit.id)}`
+        return quiet ? apiGetQuiet<ShareFileURLs>(path) : apiGet<ShareFileURLs>(path)
+      })
+      if (got.direct_url) {
+        handToIINA(got.direct_url)
+        return
+      }
+      setPlaying({ file_id: hit.id, name: hit.name, stream_url: got.stream_url })
+    } catch {
+      // shareRequest already reported the failure.
+    } finally {
+      setHitAction('')
+    }
+  }
+
+  // 完整播放 restores the video into Pack From Shared and plays that copy.
+  // The prepare job needs the share's pass-code session, which a search result
+  // has no browser holding open, so the session is seeded first.
+  async function fullPlayHit(hit: ShareSearchHit) {
+    if (previewMode(hit) !== 'video') return
+    setHitAction('prepare')
+    notify(t('vfav.restoring'), 'info')
+    try {
+      await seedShareSession(hit.share_id)
+      const started = await apiPost<{ job_id: string }>('videos/prepare', {
+        share_id: hit.share_id,
+        file_id: hit.id,
+      })
+      const job = await waitForVideoJob(started.job_id, {
+        get: (id) => apiGet(`videos/jobs/${encodeURIComponent(id)}`),
+      })
+      if (!job.stream_url) throw new Error(t('vfav.prepare_no_stream'))
+      // The copy now sits in Pack From Shared, so the badge is earned without
+      // another listing.
+      setHits((prev) =>
+        prev ? prev.map((row) => (row.id === hit.id ? { ...row, restored: true } : row)) : prev,
+      )
+      if (job.direct_url) {
+        handToIINA(job.direct_url)
+        return
+      }
+      setPlaying({
+        file_id: job.file_id || hit.id,
+        name: job.name || hit.name,
+        stream_url: job.stream_url,
+      })
+    } catch (err) {
+      if (!(err instanceof ApiError)) notifyError((err as Error).message)
+    } finally {
+      setHitAction('')
+    }
+  }
+
+  // 转存 acts per share: the route restores one share's files at a time, so a
+  // selection spanning favourites is grouped and sent once per share.
+  async function restoreHits(list: ShareSearchHit[]) {
+    if (list.length === 0) return
+    setHitAction('restore')
+    try {
+      const accounts = new Set<string>()
+      let restored = 0
+      for (const [shareId, group] of groupHitsByShare(list)) {
+        const body = { share_id: shareId, file_ids: group.map((hit) => hit.id) }
+        const res = await shareRequest(shareId, (quiet) =>
+          quiet
+            ? apiPostQuiet<{ account_name?: string }>('share/restore', body)
+            : apiPost<{ account_name?: string }>('share/restore', body),
+        )
+        restored += group.length
+        if (res.account_name) accounts.add(res.account_name)
+      }
+      const account = [...accounts].join(', ')
+      notify(
+        list.length === 1
+          ? t('share.restored_one').replace('{name}', list[0].name).replace('{account}', account)
+          : t('share.restored_many').replace('{n}', String(restored)).replace('{account}', account),
+        'info',
+      )
+      const done = new Set(list.map((hit) => hit.id))
+      setHits((prev) => (prev ? prev.map((row) => (done.has(row.id) ? { ...row, restored: true } : row)) : prev))
+      clearHits()
+    } catch {
+      // shareRequest already reported the failure.
+    } finally {
+      setHitAction('')
+    }
+  }
+
+  // 收藏视频 saves the selected videos. A favourite share already holds its
+  // sealed pass code, so the request leaves it out and the server reads it.
+  async function favoriteHits(list: ShareSearchHit[]) {
+    if (list.length === 0) return
+    setHitAction('favorite')
+    try {
+      for (const hit of list) {
+        const fav = (items ?? []).find((row) => row.share_id === hit.share_id)
+        await apiPost('video-favorites', {
+          share_id: hit.share_id,
+          file_id: hit.id,
+          name: hit.name,
+          size: hit.size,
+          owner: fav?.owner_name ?? '',
+          share_title: hit.share_title,
+        })
+      }
+      const added = new Set(list.map((hit) => hit.id))
+      setHits((prev) => (prev ? prev.map((row) => (added.has(row.id) ? { ...row, favorited: true } : row)) : prev))
+      notify(
+        list.length === 1
+          ? t('share.vfav_one').replace('{name}', list[0].name)
+          : t('share.vfav_many').replace('{n}', String(list.length)),
+        'info',
+      )
+      clearHits()
+    } catch (err) {
+      if (!(err instanceof ApiError)) notifyError((err as Error).message)
+    } finally {
+      setHitAction('')
+    }
+  }
+
   // The search box drives the index, not a local filter: typing drops the old
   // hits so the pending state shows instead of the previous query's rows.
   function changeQuery(value: string) {
@@ -354,6 +557,7 @@ export default function Favorites() {
     setHits(null)
     setSearchMeta(null)
     setSearchFailed(false)
+    clearHits()
   }
 
   function refresh() {
@@ -410,9 +614,61 @@ export default function Favorites() {
           <GlobeIcon />
           {t('favorites.go_search')}
         </Link>
-        {/* Selection, rename and sort belong to the favourite table; a search
-            result is read-only, so they stay out of the way while it shows. */}
-        {!searched && (
+        {/* A search result spans every favourite, so its toolbar acts on the
+            selected hits: media preview/playback, restore and video favorite
+            each route to the hit's own share. Selection, rename and sort
+            belong to the favourite table and stay out of the way. */}
+        {searched ? (
+          <>
+            <button
+              className="btn-icon"
+              type="button"
+              disabled={!previewHitTarget || hitAction !== ''}
+              onClick={() => previewHitTarget && void previewHit(previewHitTarget)}
+              title={previewHitTarget ? undefined : t('share.preview_image_only')}
+            >
+              <PlayIcon />
+              {t('vfav.preview')}
+            </button>
+            <button
+              className="btn-icon"
+              type="button"
+              disabled={!playingHit || hitAction !== ''}
+              onClick={() => playingHit && void fullPlayHit(playingHit)}
+              title={playingHit ? t('vfav.fullplay_title') : t('share.fullplay_video_only')}
+            >
+              <DownloadIcon />
+              {hitAction === 'prepare' ? t('vfav.preparing') : t('vfav.fullplay')}
+            </button>
+            <button
+              className="btn-icon"
+              type="button"
+              disabled={pickedHits.length === 0 || hitAction !== ''}
+              onClick={() => void restoreHits(pickedHits)}
+            >
+              <RestoreIcon />
+              {t('share.restore')}
+            </button>
+            <button
+              className="btn-icon"
+              type="button"
+              disabled={pickedHitVideos.length === 0 || hitAction !== ''}
+              onClick={() => void favoriteHits(pickedHitVideos)}
+            >
+              <StarIcon />
+              {t('share.favorite_videos')}
+            </button>
+            <button
+              className="btn-icon"
+              type="button"
+              disabled={!oneHit || hitAction !== ''}
+              onClick={() => oneHit && openHit(oneHit)}
+            >
+              <FolderIcon />
+              {t('favorites.open_location')}
+            </button>
+          </>
+        ) : (
           <>
             <button
               className="btn-icon"
@@ -516,6 +772,8 @@ export default function Favorites() {
             ) : (
               <FileTable
                 items={hits}
+                selected={hitSelected}
+                onSelect={selectHit}
                 onOpen={openHit}
                 badge={(f) => hitBadge(f, t)}
                 pathOf={(f) => relativePathLabel((f as ShareSearchHit).path, [])}
@@ -593,7 +851,27 @@ export default function Favorites() {
         )}
       </div>
 
-      <StatusBar selected={searched ? 0 : picked.length} total={searched ? (hits?.length ?? 0) : (items ?? []).length} />
+      {playing && (
+        <Player
+          fileId={playing.file_id}
+          name={playing.name}
+          streamURL={playing.stream_url}
+          onClose={() => setPlaying(null)}
+        />
+      )}
+
+      {viewer && (
+        <ImageViewer
+          key={`${viewer.shareId}:${viewer.startId}`}
+          shareId={viewer.shareId}
+          items={viewer.items}
+          startId={viewer.startId}
+          onClose={() => setViewer(null)}
+          onSessionMissing={() => seedShareSession(viewer.shareId)}
+        />
+      )}
+
+      <StatusBar selected={searched ? pickedHits.length : picked.length} total={searched ? (hits?.length ?? 0) : (items ?? []).length} />
     </section>
   )
 }

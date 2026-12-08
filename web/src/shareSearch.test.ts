@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vitest'
 import type { FileItem } from './files'
 import {
+  groupHitsByShare,
   imageWindow,
   openInitialPath,
   relativePathLabel,
@@ -28,6 +29,22 @@ function hit(fileID: string, name: string, path: PathNode[]): ShareSearchHit {
     path,
   }
 }
+
+describe('groupHitsByShare', () => {
+  test('groups hits by share and keeps first-seen share order', () => {
+    const a1 = { ...hit('f1', 'one', []), share_id: 'A' }
+    const b1 = { ...hit('f2', 'two', []), share_id: 'B' }
+    const a2 = { ...hit('f3', 'three', []), share_id: 'A' }
+    const groups = groupHitsByShare([a1, b1, a2])
+    expect([...groups.keys()]).toEqual(['A', 'B'])
+    expect(groups.get('A')?.map((h) => h.id)).toEqual(['f1', 'f3'])
+    expect(groups.get('B')?.map((h) => h.id)).toEqual(['f2'])
+  })
+
+  test('an empty selection has no groups', () => {
+    expect(groupHitsByShare([]).size).toBe(0)
+  })
+})
 
 describe('stackFromInitialPath', () => {
   test('keeps a path that already starts with the skipped root', () => {

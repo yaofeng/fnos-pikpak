@@ -557,6 +557,7 @@ const messages: Record<string, Entry> = {
   },
   'favorites.add': { 'zh-CN': '新增收藏', en: 'Add share' },
   'favorites.go_search': { 'zh-CN': '去全网搜索', en: 'Find shares' },
+  'favorites.open_location': { 'zh-CN': '打开所在位置', en: 'Open location' },
   'favorites.sort_label': { 'zh-CN': '排序', en: 'Sort' },
   'favorites.sort_default': { 'zh-CN': '默认（收藏时间）', en: 'Default (time saved)' },
   'favorites.col_name': { 'zh-CN': '分享名称', en: 'Name' },

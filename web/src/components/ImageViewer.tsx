@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { apiGet, basePath } from '../api'
+import { ApiError, apiGet, apiGetQuiet, basePath } from '../api'
 import type { FileItem } from '../files'
 import { getLang, makeT } from '../i18n'
 import { imageWindow } from '../shareSearch'
+import { notifyError } from '../toast'
 import { CloseIcon, DownloadIcon } from './icons'
 
 // ShareImageUrls is the share/file answer the overlay needs: the signed
@@ -28,11 +29,16 @@ export default function ImageViewer({
   items,
   startId,
   onClose,
+  onSessionMissing,
 }: {
   shareId: string
   items: FileItem[]
   startId: string
   onClose: () => void
+  // Search results have no open share behind them, so a lost pass-code
+  // session can be reseeded and the fetch retried once. The share browser
+  // leaves this out: its session is what opened the browser.
+  onSessionMissing?: () => Promise<void>
 }) {
   const t = makeT(getLang())
   // The current row is held by id, not position: rows may refresh underneath
@@ -59,22 +65,40 @@ export default function ImageViewer({
     (fileID: string): Promise<void> => {
       if (urls[fileID] || failures[fileID] || inflight.current.has(fileID)) return Promise.resolve()
       inflight.current.add(fileID)
-      return apiGet<ShareImageUrls>(
-        `share/file?share_id=${encodeURIComponent(shareId)}&file_id=${encodeURIComponent(fileID)}`,
-      )
+      const path = `share/file?share_id=${encodeURIComponent(shareId)}&file_id=${encodeURIComponent(fileID)}`
+      // A caller that can reseed the session gets a quiet first attempt, so
+      // the expected miss raises no toast; every other caller keeps the api
+      // layer's own reporting.
+      const first = onSessionMissing ? apiGetQuiet<ShareImageUrls>(path) : apiGet<ShareImageUrls>(path)
+      return first
         .then((got) => {
           setUrls((prev) => ({ ...prev, [fileID]: got }))
         })
-        .catch(() => {
-          // The api layer already raised the toast; the overlay shows its own
-          // line and stays open so the arrows keep working.
+        .catch(async (err) => {
+          if (onSessionMissing && err instanceof ApiError && err.code === 'share_session_missing') {
+            try {
+              await onSessionMissing()
+              const got = await apiGet<ShareImageUrls>(path)
+              setUrls((prev) => ({ ...prev, [fileID]: got }))
+              return
+            } catch {
+              // The reseed or the retry already raised its own toast.
+            }
+          } else if (onSessionMissing && err instanceof ApiError) {
+            // The quiet first attempt suppressed its toast; report it here.
+            notifyError(err.message, err.detail)
+          } else if (onSessionMissing && !(err instanceof ApiError)) {
+            notifyError((err as Error).message)
+          }
+          // The overlay shows its own line and stays open so the arrows keep
+          // working.
           setFailures((prev) => ({ ...prev, [fileID]: true }))
         })
         .finally(() => {
           inflight.current.delete(fileID)
         })
     },
-    [shareId, urls, failures],
+    [shareId, urls, failures, onSessionMissing],
   )
 
   // The neighbours in arrow order, wrapping at both ends.

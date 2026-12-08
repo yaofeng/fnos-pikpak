@@ -63,6 +63,10 @@ export const apiGet = <T,>(path: string) => request<T>(path)
 export const apiGetQuiet = <T,>(path: string) => request<T>(path, undefined, true)
 export const apiPost = <T,>(path: string, data: unknown) =>
   request<T>(path, { method: 'POST', body: JSON.stringify(data ?? {}) })
+// apiPostQuiet is apiPost without the global error toast (a caller that retries
+// a session-missing write reports the failure itself).
+export const apiPostQuiet = <T,>(path: string, data: unknown) =>
+  request<T>(path, { method: 'POST', body: JSON.stringify(data ?? {}) }, true)
 export const apiPatch = <T,>(path: string, data: unknown) =>
   request<T>(path, { method: 'PATCH', body: JSON.stringify(data ?? {}) })
 export const apiPut = <T,>(path: string, data: unknown) =>

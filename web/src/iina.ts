@@ -10,3 +10,9 @@ export function isMacOS(ua: string): boolean {
 export function iinaURL(streamURL: string): string {
   return 'iina://weblink?url=' + encodeURIComponent(streamURL)
 }
+
+// openInIINA hands the browser over to IINA. Kept outside components so the
+// navigation is a plain call rather than a mutation inside render code.
+export function openInIINA(directURL: string) {
+  window.location.href = iinaURL(directURL)
+}
