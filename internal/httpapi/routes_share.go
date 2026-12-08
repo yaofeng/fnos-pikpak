@@ -39,6 +39,16 @@ func registerShareRoutes(mux *http.ServeMux, deps Deps) {
 		if !ok {
 			return
 		}
+		// refresh=1 skips the cache. Otherwise an unprotected favourite whose
+		// root is indexed is answered from SQLite; a session lost to a restart
+		// is seeded with one GetShare so the rest of the browser keeps working.
+		if strings.TrimSpace(r.URL.Query().Get("refresh")) != "1" {
+			if fav, found := shareFavoriteTarget(r, deps, id.UID); found && !fav.Protected {
+				if serveCachedShareRoot(r.Context(), w, deps, id.UID, client, acct, fav) {
+					return
+				}
+			}
+		}
 		info, err := client.GetShare(r.Context(), shareID, passCode)
 		switch {
 		case errors.Is(err, pikpak.ErrPassCodeRequired):
@@ -59,6 +69,14 @@ func registerShareRoutes(mux *http.ServeMux, deps Deps) {
 		// reopen the share as another account.
 		deps.ShareSessions.put(id.UID, acct.ID, shareID, info.PassCodeToken, passCode, time.Now())
 
+		// GetShare answers the root's first page only. Record it so a later browse
+		// can start from the cache; a next page means the row is partial, and an
+		// empty listing cannot prove the folder was read (PikPak omits files in
+		// some responses), so both stay partial and the crawler finishes them.
+		// The response reuses these same rows, badges included.
+		entries := shareCacheEntriesFromFiles(r.Context(), deps, id.UID, shareID, "", info.Files)
+		_, _ = deps.Store.ReplaceShareCacheDir(r.Context(), id.UID, shareID, "", time.Now(), shareOpenComplete(info), entries)
+
 		// 分享收藏夹 never walks a share on open; the background indexer does
 		// it when the cached tree is missing or stale.
 		if _, err := deps.Store.ShareFavoriteByShareID(r.Context(), id.UID, shareID); err == nil {
@@ -77,7 +95,7 @@ func registerShareRoutes(mux *http.ServeMux, deps Deps) {
 			"title":           title,
 			"owner":           info.Owner,
 			"protected":       passCode != "",
-			"items":           annotateShareFiles(r.Context(), deps, id.UID, shareID, info.Files),
+			"items":           shareCacheItems(entries),
 			"next_page_token": info.NextPageToken,
 		})
 	})
@@ -89,21 +107,52 @@ func registerShareRoutes(mux *http.ServeMux, deps Deps) {
 		if !ok {
 			return
 		}
+		if shareID == "" {
+			writeError(w, http.StatusBadRequest, "bad_share_link", "缺少分享编号")
+			return
+		}
+		refresh := strings.TrimSpace(r.URL.Query().Get("refresh")) == "1"
+		folderID := strings.TrimSpace(r.URL.Query().Get("parent_id"))
+
+		// Cache first: a complete fresh directory needs no pass-code token and
+		// no upstream call. A stale one still shows its rows and queues the
+		// background reindex; a fresh but partial one is completed below.
+		if !refresh {
+			dir, entries, err := deps.Store.GetShareCacheDir(r.Context(), id.UID, shareID, folderID)
+			switch {
+			case err == nil && dir.Complete && shareCacheDirFresh(dir.FetchedAt, time.Now()):
+				writeShareDir(w, shareCacheItems(entries), true)
+				return
+			case err == nil && !shareCacheDirFresh(dir.FetchedAt, time.Now()):
+				writeShareDir(w, shareCacheItems(entries), dir.Complete)
+				ensureShareCacheForFavorite(r.Context(), deps, id.UID, shareID)
+				return
+			case err == nil, errors.Is(err, store.ErrNotFound):
+				// Missing or a fresh-but-partial row: fetch every page below.
+			default:
+				writeError(w, http.StatusInternalServerError, "internal", "读取分享缓存失败")
+				return
+			}
+		}
+
 		token, ok := shareToken(w, deps, id.UID, acct.ID, shareID)
 		if !ok {
 			return
 		}
-		page, err := client.ListShareFiles(r.Context(), shareID,
-			strings.TrimSpace(r.URL.Query().Get("parent_id")), token,
-			strings.TrimSpace(r.URL.Query().Get("page_token")))
+		items, complete, err := fetchShareDirAll(r.Context(), client, shareID, folderID, token, shareDirFetchPages)
 		if err != nil {
 			writeUpstreamError(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"items":           annotateShareFiles(r.Context(), deps, id.UID, shareID, page.Items),
-			"next_page_token": page.NextPageToken,
-		})
+		entries := shareCacheEntriesFromFiles(r.Context(), deps, id.UID, shareID, folderID, items)
+		if _, err := deps.Store.ReplaceShareCacheDir(r.Context(), id.UID, shareID, folderID, time.Now(), complete, entries); err != nil {
+			writeError(w, http.StatusInternalServerError, "internal", "写入分享缓存失败")
+			return
+		}
+		if !refresh {
+			ensureShareCacheForFavorite(r.Context(), deps, id.UID, shareID)
+		}
+		writeShareDir(w, shareCacheItems(entries), complete)
 	})
 
 	mux.HandleFunc("GET /api/share/file", func(w http.ResponseWriter, r *http.Request) {
@@ -279,6 +328,193 @@ func resolveShareTarget(w http.ResponseWriter, r *http.Request, deps Deps, uid i
 		passCode = fromLink
 	}
 	return shareID, "", passCode, true
+}
+
+// shareDirFetchPages bounds one cache-first browse's synchronous walk. The
+// upstream caps a page at 100 entries, so 20 pages is the 2000-entry limit the
+// response reports truncated against.
+const shareDirFetchPages = 20
+
+// shareDirItemsLimit is the entry count at which a directory response is
+// marked truncated even when every page was fetched.
+const shareDirItemsLimit = 2000
+
+// shareFavoriteTarget resolves the favourite named by ?favorite_id, when there
+// is one. resolveShareTarget already validated and resolved it; this second
+// read exists because the cache path needs the metadata the share id alone
+// cannot carry (display title, protected flag).
+func shareFavoriteTarget(r *http.Request, deps Deps, uid int) (store.ShareFavorite, bool) {
+	raw := strings.TrimSpace(r.URL.Query().Get("favorite_id"))
+	if raw == "" {
+		return store.ShareFavorite{}, false
+	}
+	favID, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || favID <= 0 {
+		return store.ShareFavorite{}, false
+	}
+	fav, err := deps.Store.GetShareFavorite(r.Context(), uid, favID)
+	if err != nil {
+		return store.ShareFavorite{}, false
+	}
+	return fav, true
+}
+
+// shareOpenComplete reports whether an open's root listing can be trusted as
+// the whole directory. A next page means it cannot; a listing with no files
+// cannot prove the folder was read at all, because some PikPak responses omit
+// the files array while still reporting no next page.
+func shareOpenComplete(info pikpak.ShareInfo) bool {
+	return info.NextPageToken == "" && len(info.Files) > 0
+}
+
+// shareCacheTitle prefers the name the user gave the favourite, then the name
+// the index recorded, then the raw share id.
+func shareCacheTitle(fav store.ShareFavorite, state store.ShareCacheState, shareID string) string {
+	if title := strings.TrimSpace(fav.DisplayTitle); title != "" {
+		return title
+	}
+	if title := strings.TrimSpace(fav.Title); title != "" {
+		return title
+	}
+	if title := strings.TrimSpace(state.Title); title != "" {
+		return title
+	}
+	return shareID
+}
+
+// serveCachedShareRoot answers /api/share from the indexed root of an
+// unprotected favourite. It reports whether it handled the request: a missing,
+// stale or partial root falls back to the upstream open.
+//
+// A cache hit still has to leave a pass-code session behind. After a restart
+// the token is gone even though the tree is fresh, so the share is opened once
+// (exactly the call the old handler made) and its root cache refreshed.
+func serveCachedShareRoot(ctx context.Context, w http.ResponseWriter, deps Deps, uid int, client *pikpak.Client, acct store.PikPakAccount, fav store.ShareFavorite) bool {
+	now := time.Now()
+	dir, entries, err := deps.Store.GetShareCacheDir(ctx, uid, fav.ShareID, "")
+	if err != nil || !dir.Complete || !shareCacheDirFresh(dir.FetchedAt, now) {
+		return false
+	}
+	state, _ := deps.Store.GetShareCacheState(ctx, uid, fav.ShareID)
+	title := shareCacheTitle(fav, state, fav.ShareID)
+	owner := strings.TrimSpace(state.Owner)
+	if owner == "" {
+		owner = strings.TrimSpace(fav.OwnerName)
+	}
+
+	if _, _, ok := deps.ShareSessions.get(uid, acct.ID, fav.ShareID, now); ok {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"share_id":        fav.ShareID,
+			"title":           title,
+			"owner":           owner,
+			"protected":       fav.Protected,
+			"items":           shareCacheItems(entries),
+			"next_page_token": "",
+		})
+		deps.ShareCache.Ensure(deps, uid, fav.ShareID, false)
+		return true
+	}
+
+	// Seed the missing session with the one call the old handler always made.
+	info, err := client.GetShare(ctx, fav.ShareID, fav.PassCode)
+	switch {
+	case errors.Is(err, pikpak.ErrPassCodeRequired):
+		writeError(w, http.StatusBadRequest, "pass_code_required", "该分享需要访问密码")
+		return true
+	case errors.Is(err, pikpak.ErrPassCodeWrong):
+		writeError(w, http.StatusBadRequest, "pass_code_wrong", "访问密码不正确")
+		return true
+	case errors.Is(err, pikpak.ErrShareUnavailable):
+		writeError(w, http.StatusNotFound, "share_unavailable", "分享已失效或已被取消")
+		return true
+	case err != nil:
+		writeUpstreamError(w, err)
+		return true
+	}
+	deps.ShareSessions.put(uid, acct.ID, fav.ShareID, info.PassCodeToken, fav.PassCode, now)
+
+	entries = shareCacheEntriesFromFiles(ctx, deps, uid, fav.ShareID, "", info.Files)
+	_, _ = deps.Store.ReplaceShareCacheDir(ctx, uid, fav.ShareID, "", now, shareOpenComplete(info), entries)
+	if strings.TrimSpace(owner) == "" {
+		owner = strings.TrimSpace(info.Owner)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"share_id":        fav.ShareID,
+		"title":           title,
+		"owner":           owner,
+		"protected":       fav.Protected,
+		"items":           shareCacheItems(entries),
+		"next_page_token": "",
+	})
+	deps.ShareCache.Ensure(deps, uid, fav.ShareID, false)
+	return true
+}
+
+// shareCacheItems renders cached rows in the same JSON shape annotateShareFiles
+// produces, so the browser cannot tell a cached listing from a live one.
+func shareCacheItems(entries []store.ShareCacheEntry) []map[string]any {
+	out := make([]map[string]any, 0, len(entries))
+	for _, e := range entries {
+		raw, _ := json.Marshal(pikpak.File{
+			ID:           e.ID,
+			ParentID:     e.ParentID,
+			Name:         e.Name,
+			Kind:         e.Kind,
+			Size:         e.Size,
+			Phase:        e.Phase,
+			Category:     e.Category,
+			MimeType:     e.MimeType,
+			ModifiedTime: e.ModifiedTime,
+		})
+		var item map[string]any
+		_ = json.Unmarshal(raw, &item)
+		item["restored"] = e.Restored
+		item["favorited"] = e.Favorited
+		out = append(out, item)
+	}
+	return out
+}
+
+// fetchShareDirAll reads a whole directory, following page tokens until the
+// listing ends or maxPages is spent. complete is true only when the last page
+// carried no next token.
+func fetchShareDirAll(ctx context.Context, client *pikpak.Client, shareID, folderID, token string, maxPages int) (items []pikpak.File, complete bool, err error) {
+	if maxPages <= 0 {
+		return nil, false, nil
+	}
+	pageToken := ""
+	for pages := 0; pages < maxPages; pages++ {
+		page, err := client.ListShareFiles(ctx, shareID, folderID, token, pageToken)
+		if err != nil {
+			return nil, false, err
+		}
+		items = append(items, page.Items...)
+		if page.NextPageToken == "" {
+			return items, true, nil
+		}
+		pageToken = page.NextPageToken
+	}
+	return items, false, nil
+}
+
+// writeShareDir answers a cache-served directory. Every row was returned, so
+// next_page_token is always empty; total and truncated describe the walk.
+func writeShareDir(w http.ResponseWriter, items []map[string]any, complete bool) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items":           items,
+		"next_page_token": "",
+		"total":           len(items),
+		"truncated":       !complete || len(items) >= shareDirItemsLimit,
+	})
+}
+
+// ensureShareCacheForFavorite queues the background indexer only for shares the
+// user saved: the crawler refuses an unfavourited share, and the queued job
+// would hold the single crawl slot for nothing.
+func ensureShareCacheForFavorite(ctx context.Context, deps Deps, uid int, shareID string) {
+	if _, err := deps.Store.ShareFavoriteByShareID(ctx, uid, shareID); err == nil {
+		deps.ShareCache.Ensure(deps, uid, shareID, false)
+	}
 }
 
 // shareToken returns the cached pass-code token of a share opened under one

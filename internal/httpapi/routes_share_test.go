@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"fnos-pikpak/internal/playtoken"
+	"fnos-pikpak/internal/store"
 )
 
 // shareUpstream fakes PikPak's share endpoints. The media server is separate so
@@ -458,5 +459,279 @@ func TestRestoreRotatesAccounts(t *testing.T) {
 	}
 	if !aRefused {
 		t.Fatal("acct-a never went first during the refusal phase")
+	}
+}
+
+// newShareCacheRouteDeps binds uid 1000 and exposes the crawler so a test can
+// observe the background reindex the cache-first routes schedule.
+func newShareCacheRouteDeps(t *testing.T, up *cacheUpstream) (Deps, *store.Store, *shareCacheCrawler) {
+	t.Helper()
+	deps, st := newCrawlerTestDeps(t, up.srv.URL)
+	crawler := newShareCacheCrawler()
+	deps.ShareCache = crawler
+	return deps, st, crawler
+}
+
+func shareItemByName(t *testing.T, items []any, name string) map[string]any {
+	t.Helper()
+	for _, raw := range items {
+		item, _ := raw.(map[string]any)
+		if item["name"] == name {
+			return item
+		}
+	}
+	return nil
+}
+
+// waitForShareCrawl waits until the crawler either reports the share running or
+// has recorded an attempt. The progress flag is set synchronously by Ensure, so
+// a fast crawl can finish before the first read; the attempt stamp covers that.
+func waitForShareCrawl(t *testing.T, crawler *shareCacheCrawler, st *store.Store, uid int, shareID string) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		if _, ok := crawler.Progress(uid, shareID); ok {
+			return
+		}
+		if state, err := st.GetShareCacheState(context.Background(), uid, shareID); err == nil && state.AttemptedAt != "" {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("crawler never ran for share %s", shareID)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// A fresh root cache answers an unprotected favourite with no PikPak traffic at
+// all, badges included, once the pass-code session is in place.
+func TestShareCacheOpenServesFreshRootWithoutUpstream(t *testing.T) {
+	up := newCacheUpstream(t, cacheTreeAnswer)
+	deps, st, _ := newShareCacheRouteDeps(t, up)
+	ctx := context.Background()
+	fav, err := st.AddShareFavorite(ctx, 1000, "share-open-cache", "资料合集", "")
+	if err != nil {
+		t.Fatalf("seed favorite: %v", err)
+	}
+	if err := crawlShareCache(ctx, deps, 1000, fav.ShareID, false, nil); err != nil {
+		t.Fatalf("crawl: %v", err)
+	}
+	yes := true
+	if err := st.UpdateShareCacheBadges(ctx, 1000, fav.ShareID, "f1", &yes, &yes); err != nil {
+		t.Fatalf("badge: %v", err)
+	}
+	h := NewMux(deps)
+
+	beforeOpen, beforeList := up.counts()
+	rec, body := getJSON(t, h, "/api/share?favorite_id="+strconv.FormatInt(fav.ID, 10), "1000")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("open: %d %v", rec.Code, body)
+	}
+	afterOpen, afterList := up.counts()
+	if afterOpen != beforeOpen || afterList != beforeList {
+		t.Fatalf("cache open touched upstream: open %d->%d list %d->%d", beforeOpen, afterOpen, beforeList, afterList)
+	}
+	if body["title"] != "资料合集" || body["owner"] != "张三" {
+		t.Fatalf("title/owner = %v/%v", body["title"], body["owner"])
+	}
+	if body["next_page_token"] != "" {
+		t.Fatalf("next_page_token = %v", body["next_page_token"])
+	}
+	items, _ := body["items"].([]any)
+	if len(items) != 3 {
+		t.Fatalf("items = %v", body["items"])
+	}
+	got := shareItemByName(t, items, "a.bin")
+	if got == nil || got["restored"] != true || got["favorited"] != true {
+		t.Fatalf("cached badges = %v", got)
+	}
+}
+
+// A restart empties the in-memory share sessions but keeps the cache. Opening
+// the favourite must seed the session again with exactly one GetShare, or the
+// next browse dies with share_session_missing.
+func TestShareCacheOpenSeedsMissingSession(t *testing.T) {
+	up := newCacheUpstream(t, cacheTreeAnswer)
+	deps, st, _ := newShareCacheRouteDeps(t, up)
+	ctx := context.Background()
+	fav, err := st.AddShareFavorite(ctx, 1000, "share-seed", "资料合集", "")
+	if err != nil {
+		t.Fatalf("seed favorite: %v", err)
+	}
+	if err := crawlShareCache(ctx, deps, 1000, fav.ShareID, false, nil); err != nil {
+		t.Fatalf("crawl: %v", err)
+	}
+
+	deps.ShareSessions = newShareSessions()
+	h := NewMux(deps)
+
+	beforeOpen, _ := up.counts()
+	rec, body := getJSON(t, h, "/api/share?favorite_id="+strconv.FormatInt(fav.ID, 10), "1000")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("open: %d %v", rec.Code, body)
+	}
+	afterOpen, _ := up.counts()
+	if afterOpen != beforeOpen+1 {
+		t.Fatalf("session seeding opened the share %d times, want 1", afterOpen-beforeOpen)
+	}
+	if _, _, ok := deps.ShareSessions.get(1000, testAccountID(1000), fav.ShareID, time.Now()); !ok {
+		t.Fatal("the session was not seeded")
+	}
+
+	rec, body = getJSON(t, h, "/api/share/files?share_id="+fav.ShareID, "1000")
+	if rec.Code != http.StatusOK || errCode(body) == "share_session_missing" {
+		t.Fatalf("browse after seeding: %d %v", rec.Code, body)
+	}
+}
+
+// refresh=1 is the escape hatch: it skips even a fresh root cache.
+func TestShareCacheOpenRefreshForcesUpstream(t *testing.T) {
+	up := newCacheUpstream(t, cacheTreeAnswer)
+	deps, st, _ := newShareCacheRouteDeps(t, up)
+	ctx := context.Background()
+	fav, err := st.AddShareFavorite(ctx, 1000, "share-refresh-open", "资料合集", "")
+	if err != nil {
+		t.Fatalf("seed favorite: %v", err)
+	}
+	if err := crawlShareCache(ctx, deps, 1000, fav.ShareID, false, nil); err != nil {
+		t.Fatalf("crawl: %v", err)
+	}
+	h := NewMux(deps)
+
+	beforeOpen, _ := up.counts()
+	rec, body := getJSON(t, h, "/api/share?favorite_id="+strconv.FormatInt(fav.ID, 10)+"&refresh=1", "1000")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("refresh open: %d %v", rec.Code, body)
+	}
+	afterOpen, _ := up.counts()
+	if afterOpen != beforeOpen+1 {
+		t.Fatalf("refresh opened the share %d times, want 1", afterOpen-beforeOpen)
+	}
+}
+
+// A fresh cached directory is browsed without an upstream listing.
+func TestShareCacheFilesServesFreshDirWithoutUpstream(t *testing.T) {
+	up := newCacheUpstream(t, cacheTreeAnswer)
+	deps, st, _ := newShareCacheRouteDeps(t, up)
+	ctx := context.Background()
+	fav, err := st.AddShareFavorite(ctx, 1000, "share-files-cache", "资料合集", "")
+	if err != nil {
+		t.Fatalf("seed favorite: %v", err)
+	}
+	if err := crawlShareCache(ctx, deps, 1000, fav.ShareID, false, nil); err != nil {
+		t.Fatalf("crawl: %v", err)
+	}
+	h := NewMux(deps)
+
+	beforeOpen, beforeList := up.counts()
+	rec, body := getJSON(t, h, "/api/share/files?share_id="+fav.ShareID+"&parent_id=A", "1000")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("browse: %d %v", rec.Code, body)
+	}
+	afterOpen, afterList := up.counts()
+	if afterOpen != beforeOpen || afterList != beforeList {
+		t.Fatalf("cache browse touched upstream: open %d->%d list %d->%d", beforeOpen, afterOpen, beforeList, afterList)
+	}
+	items, _ := body["items"].([]any)
+	if len(items) != 2 {
+		t.Fatalf("items = %v", body["items"])
+	}
+	if body["total"] != float64(2) || body["truncated"] != false || body["next_page_token"] != "" {
+		t.Fatalf("total/truncated/token = %v/%v/%v", body["total"], body["truncated"], body["next_page_token"])
+	}
+}
+
+// A stale directory still answers from its old rows immediately, and the visit
+// queues a background reindex.
+func TestShareCacheFilesStaleServesAndRequeues(t *testing.T) {
+	up := newCacheUpstream(t, cacheTreeAnswer)
+	deps, st, crawler := newShareCacheRouteDeps(t, up)
+	ctx := context.Background()
+	fav, err := st.AddShareFavorite(ctx, 1000, "share-stale-dir", "资料合集", "")
+	if err != nil {
+		t.Fatalf("seed favorite: %v", err)
+	}
+	staleAt := time.Now().Add(-25 * time.Hour)
+	if _, err := st.ReplaceShareCacheDir(ctx, 1000, fav.ShareID, "", staleAt, true, []store.ShareCacheEntry{
+		{ID: "old1", ParentID: "", Name: "old.bin", Kind: "drive#file", Size: 1},
+	}); err != nil {
+		t.Fatalf("seed stale dir: %v", err)
+	}
+	h := NewMux(deps)
+
+	rec, body := getJSON(t, h, "/api/share/files?share_id="+fav.ShareID, "1000")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("stale browse: %d %v", rec.Code, body)
+	}
+	items, _ := body["items"].([]any)
+	if len(items) != 1 || shareItemByName(t, items, "old.bin") == nil {
+		t.Fatalf("stale items = %v", body["items"])
+	}
+	waitForShareCrawl(t, crawler, st, 1000, fav.ShareID)
+}
+
+// With nothing cached the directory is fetched across every page, written once,
+// and the next browse is served from the cache.
+func TestShareCacheFilesNoCacheFetchesAndWrites(t *testing.T) {
+	up := newCacheUpstream(t, cacheTreeAnswer)
+	deps, st, _ := newShareCacheRouteDeps(t, up)
+	ctx := context.Background()
+	deps.ShareSessions.put(1000, testAccountID(1000), "share-miss", "tok-1", "", time.Now())
+	h := NewMux(deps)
+
+	_, beforeList := up.counts()
+	rec, body := getJSON(t, h, "/api/share/files?share_id=share-miss&parent_id=A", "1000")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("first browse: %d %v", rec.Code, body)
+	}
+	_, afterList := up.counts()
+	if afterList <= beforeList {
+		t.Fatalf("missing cache did not fetch upstream: %d -> %d", beforeList, afterList)
+	}
+	items, _ := body["items"].([]any)
+	if len(items) != 2 {
+		t.Fatalf("items = %v", body["items"])
+	}
+	dir, rows, err := st.GetShareCacheDir(ctx, 1000, "share-miss", "A")
+	if err != nil || !dir.Complete || len(rows) != 2 {
+		t.Fatalf("cached dir = %+v rows=%d err=%v", dir, len(rows), err)
+	}
+
+	_, beforeSecond := up.counts()
+	rec, body = getJSON(t, h, "/api/share/files?share_id=share-miss&parent_id=A", "1000")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("second browse: %d %v", rec.Code, body)
+	}
+	_, afterSecond := up.counts()
+	if afterSecond != beforeSecond {
+		t.Fatalf("second browse touched upstream: %d -> %d", beforeSecond, afterSecond)
+	}
+}
+
+// refresh=1 on a directory bypasses even a fresh cached copy.
+func TestShareCacheFilesRefreshBypassesCache(t *testing.T) {
+	up := newCacheUpstream(t, cacheTreeAnswer)
+	deps, st, _ := newShareCacheRouteDeps(t, up)
+	ctx := context.Background()
+	deps.ShareSessions.put(1000, testAccountID(1000), "share-refresh-dir", "tok-1", "", time.Now())
+	if _, err := st.ReplaceShareCacheDir(ctx, 1000, "share-refresh-dir", "A", time.Now(), true, []store.ShareCacheEntry{
+		{ID: "old1", ParentID: "A", Name: "old.bin", Kind: "drive#file", Size: 1},
+	}); err != nil {
+		t.Fatalf("seed dir: %v", err)
+	}
+	h := NewMux(deps)
+
+	_, beforeList := up.counts()
+	rec, body := getJSON(t, h, "/api/share/files?share_id=share-refresh-dir&parent_id=A&refresh=1", "1000")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("refresh browse: %d %v", rec.Code, body)
+	}
+	_, afterList := up.counts()
+	if afterList != beforeList+1 {
+		t.Fatalf("refresh listed upstream %d times, want 1", afterList-beforeList)
+	}
+	items, _ := body["items"].([]any)
+	if len(items) != 2 {
+		t.Fatalf("items = %v", body["items"])
 	}
 }
