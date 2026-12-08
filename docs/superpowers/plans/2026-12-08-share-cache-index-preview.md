@@ -242,9 +242,11 @@ git commit -m "feat(store): search, paths, state and pruning for share cache"
   func (c *shareCacheCrawler) CancelUser(uid int)
   func (c *shareCacheCrawler) Progress(uid int, shareID string) (shareCacheProgress, bool)
   func shareCacheDue(st store.ShareCacheState, now time.Time) bool
+  func shareCacheEntriesFromFiles(ctx context.Context, deps Deps, uid int, shareID string, files []pikpak.File) []store.ShareCacheEntry
   func crawlShareCache(ctx context.Context, deps Deps, uid int, shareID string, force bool, report func(folders, entries int64)) error
   ```
 - `Deps` 增加 `ShareCache *shareCacheCrawler`；`NewMux` 里 nil 时 `newShareCacheCrawler()`。
+- `shareCacheEntriesFromFiles` 放在 `share_cache_crawler.go`：把 `pikpak.File` 转成 `store.ShareCacheEntry`，并复用现有 `annotateShareFiles` 的徽标计算（抽成 `shareAnnotations`）。Task 4 只消费它。
 
 - [ ] **Step 1: 写失败测试**
 
@@ -304,7 +306,6 @@ git commit -m "feat(api): serial background crawler for share cache"
   ```go
   func shareDirFresh(d time.Time, now time.Time) bool
   func shareCacheItems(entries []store.ShareCacheEntry) []map[string]any
-  func shareCacheEntriesFromFiles(ctx context.Context, deps Deps, uid int, shareID string, files []pikpak.File) []store.ShareCacheEntry
   func fetchShareDirAll(ctx context.Context, client *pikpak.Client, shareID, folderID, token string, maxPages int) (items []pikpak.File, complete bool, err error)
   ```
 
@@ -399,7 +400,9 @@ git commit -m "feat(api): keep cached share badges in sync with actions"
 **Files:**
 - Create: `internal/httpapi/routes_share_cache.go`
 - Modify: `internal/httpapi/server.go`（注册路由）
+- Modify: `internal/store/share_cache.go`（搜索查询支持 `&`/`|`）
 - Test: `internal/httpapi/routes_share_cache_test.go`
+- Test: `internal/store/share_cache_test.go`
 
 **Interfaces:**
 - Consumes: Task 2 store 搜索/状态；Task 3 crawler；现有 `fnos.IdentityFrom`、`writeJSON`、`writeError`。
@@ -413,6 +416,7 @@ git commit -m "feat(api): keep cached share badges in sync with actions"
 
 - `TestShareCacheSearchAllFavorites`：`?q=needle` 只返回收藏分享；未收藏分享的缓存行不出现；响应含 `share_id/share_title/path`。
 - `TestShareCacheSearchSubtree`：`?share_id=VO1&folder_id=d2&q=needle` 只返回子树；非收藏分享的单分享搜索仍可用。
+- `TestSearchShareCacheAndOrGroups`（store）：`a&b|c` 返回同时含 a、b 的行加上含 c 的行；`a&b` 只返回两者都含的行；`a|b` 返回任一；只含运算符或空白返回空；大小写与 LIKE 转义仍生效。
 - `TestShareCacheStatusReportsProgressAndTotals`：响应含 `items[].indexed_at/attempted_at/dirs/entries/truncated/error/crawling/folders_done/entries_done` 与 `totals`。
 - `TestShareCacheRebuildEnqueuesForce`：`POST /api/share-cache/rebuild` 后上游请求数增加（等待完成）。
 - `TestShareCacheClearCancelsAndResetsStats`：`DELETE` 后三表为空、`share_favorites.file_count=-1`。
@@ -425,6 +429,7 @@ Expected: FAIL，404。
 - [ ] **Step 3: 实现**
 
 - 搜索：trim q，空串返回 `{"items":[],"total":0,"truncated":false}`；`limit` 默认 200、夹到 1..500；`share_id` 可空；调用 `SearchShareCache`。
+- `SearchShareCache` 内解析查询：先按 `|` 分组、组内按 `&` 拆词，词项 trim + 小写 + LIKE 转义；生成 `(t1 AND t2 AND …) OR (…)` 条件，COUNT 与取行共用同一条件与参数；没有任何有效词项时直接返回空结果。
 - 状态：现有 `ListShareFavorites` + `ListShareCacheStates` 映射；进度取 `Progress`；`totals` 用 `CountShareCache`。
 - 重建：`share_id` 可选；有则 `Ensure(force=true)`，无则对全部收藏 `Ensure(force=true)`；返回 `{"ok":true}`。
 - 清空：`ClearShareCache` + `ShareCache.CancelUser(uid)`，返回 `{"ok":true}`。
@@ -438,7 +443,7 @@ Expected: PASS。
 - [ ] **Step 5: 提交**
 
 ```bash
-git add internal/httpapi/routes_share_cache.go internal/httpapi/server.go internal/httpapi/routes_share_cache_test.go
+git add internal/httpapi/routes_share_cache.go internal/httpapi/server.go internal/httpapi/routes_share_cache_test.go internal/store/share_cache.go internal/store/share_cache_test.go
 git commit -m "feat(api): share cache search, status, rebuild and clear routes"
 ```
 
@@ -745,7 +750,7 @@ Expected: FAIL。
   - 空 `q` 恢复收藏列表；搜索提示：`favorites.search_empty`。
   - 加载 `share-cache/status`；有任何 `crawling` 时每 2 秒轮询，显示 `indexing` 行（`folders_done`/`entries_done`）；有未索引分享时搜索顶部提示“结果可能不完整”。
   - 打开 `ShareBrowser` 时传 `initialPath={openTarget.path}`；关闭后 `load()` + 刷新 status。
-- i18n：`favorites.search_placeholder`、`favorites.search_empty`、`favorites.search_indexing`、`favorites.col_share`、`favorites.col_path`。
+- i18n：`favorites.search_placeholder`（文案提示 `&` 表示同时包含、`|` 表示任一）、`favorites.search_empty`、`favorites.search_indexing`、`favorites.col_share`、`favorites.col_path`。
 
 - [ ] **Step 4: 运行测试与构建**
 

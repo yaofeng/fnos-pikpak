@@ -193,7 +193,8 @@ CREATE TABLE share_cache_state (
 
 - 不带 `share_id`：搜该用户所有收藏分享（`JOIN share_favorites`），首页用。
 - 带 `share_id` + `folder_id`：搜该分享内该目录及全部子孙目录；`folder_id=''` 为分享根。
-- 子树用递归 CTE：
+- 查询语法：`|` 表示 OR，`&` 表示 AND。先按 `|` 分组，组内再按 `&` 拆分；组内每个词都要命中（AND），任一组命中即返回（OR）。`a&b|c` 等价于 `(a AND b) OR c`。词项去首尾空格、转小写并做 LIKE 转义；空词项忽略，全部为空（包括只输入 `&`/`|`）时返回空结果。符号按字面解析，不支持转义。
+- 子树用递归 CTE，名称条件按上面的分组动态拼成 `(term AND …) OR (term AND …)`：
 
 ```sql
 WITH RECURSIVE sub(id) AS (
@@ -203,7 +204,8 @@ WITH RECURSIVE sub(id) AS (
   WHERE e.uid = ? AND e.share_id = ? AND e.kind = 'drive#folder'
 )
 SELECT e.* FROM share_cache_entries e JOIN sub s ON e.parent_id = s.id
-WHERE e.uid = ? AND e.share_id = ? AND e.name_lower LIKE ? ESCAPE '\'
+WHERE e.uid = ? AND e.share_id = ?
+  AND ((e.name_lower LIKE ? ESCAPE '\' AND e.name_lower LIKE ? ESCAPE '\') OR e.name_lower LIKE ? ESCAPE '\')
 ORDER BY e.name_lower, e.file_id
 LIMIT ?;
 ```
