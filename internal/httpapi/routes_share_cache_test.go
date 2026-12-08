@@ -649,6 +649,7 @@ func TestShareCacheImportSkipsOlderDirs(t *testing.T) {
 		Format: shareCacheExportFormat, Version: 1, ExportedAt: "2026-12-08T13:00:00Z",
 		Shares: []shareCacheExportShare{{
 			ShareID: "VO1", Title: "old", Owner: "old",
+			IndexedAt: "2026-12-08T13:00:00Z",
 			Dirs: []shareCacheExportDir{
 				{FolderID: "", FetchedAt: older.Format(time.RFC3339Nano), Complete: true, ItemCount: 1,
 					Items: []shareCacheExportItem{{ID: "old", ParentID: "", Name: "old.txt", Kind: "drive#file"}}},
@@ -677,6 +678,97 @@ func TestShareCacheImportSkipsOlderDirs(t *testing.T) {
 	}
 	if !dir.FetchedAt.Equal(newer) || len(entries) != 1 || entries[0].ID != "keep" {
 		t.Fatalf("fresher directory was overwritten: dir=%+v entries=%+v", dir, entries)
+	}
+
+	// State counts describe the cache that survived the merge, not the file:
+	// both imported directories were skipped, so only the seeded root counts.
+	state, err := st.GetShareCacheState(ctx, 1000, "VO1")
+	if err != nil {
+		t.Fatalf("state after import: %v", err)
+	}
+	if state.Dirs != 1 || state.Entries != 1 {
+		t.Fatalf("state counts = %d dirs / %d entries, want 1/1 (file claimed 2/2)", state.Dirs, state.Entries)
+	}
+	if state.IndexedAt != "2026-12-08T13:00:00Z" || state.AttemptedAt != state.IndexedAt {
+		t.Fatalf("state stamps = %+v", state)
+	}
+}
+
+func TestShareCacheImportSkipsEqualFetchedAt(t *testing.T) {
+	deps, st, _ := newShareCacheRouteDeps(t, newCacheUpstream(t, cacheTreeAnswer))
+	h := NewMux(deps)
+	ctx := context.Background()
+	at := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+
+	if _, err := st.ReplaceShareCacheDir(ctx, 1000, "VO1", "", at, true, []store.ShareCacheEntry{
+		{ID: "keep", ParentID: "", Name: "keep.txt", Kind: "drive#file", Size: 1},
+	}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	// Same timestamp, different content: the import contract keeps the cache.
+	doc := shareCacheExportDoc{
+		Format: shareCacheExportFormat, Version: shareCacheExportVersion, ExportedAt: "2026-12-08T13:00:00Z",
+		Shares: []shareCacheExportShare{{
+			ShareID: "VO1",
+			Dirs: []shareCacheExportDir{{
+				FolderID: "", FetchedAt: at.Format(time.RFC3339Nano), Complete: true, ItemCount: 1,
+				Items: []shareCacheExportItem{{ID: "other", ParentID: "", Name: "other.txt", Kind: "drive#file"}},
+			}},
+		}},
+	}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	rec, out := importShareCacheBody(t, h, "1000", raw)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("import status = %d body=%v", rec.Code, out)
+	}
+	for key, want := range map[string]float64{"shares": 1, "dirs": 0, "entries": 0, "skipped": 1} {
+		if out[key] != want {
+			t.Fatalf("import %s = %v, want %v (out %v)", key, out[key], want, out)
+		}
+	}
+	_, entries, err := st.GetShareCacheDir(ctx, 1000, "VO1", "")
+	if err != nil || len(entries) != 1 || entries[0].ID != "keep" {
+		t.Fatalf("equal-timestamp import replaced the cache: entries=%+v err=%v", entries, err)
+	}
+}
+
+func TestShareCacheExportImportScopedByUID(t *testing.T) {
+	deps, st, _ := newShareCacheRouteDeps(t, newCacheUpstream(t, cacheTreeAnswer))
+	h := NewMux(deps)
+	ctx := context.Background()
+
+	if _, err := st.ReplaceShareCacheDir(ctx, 1000, "VO1", "", time.Now(), true, []store.ShareCacheEntry{
+		{ID: "a1", ParentID: "", Name: "mine.txt", Kind: "drive#file"},
+	}); err != nil {
+		t.Fatalf("seed 1000: %v", err)
+	}
+	_, _, mine := exportShareCacheBody(t, h, "1000")
+	if len(mine.Shares) != 1 {
+		t.Fatalf("uid 1000 export = %+v", mine.Shares)
+	}
+	_, _, other := exportShareCacheBody(t, h, "2000")
+	if len(other.Shares) != 0 {
+		t.Fatalf("uid 2000 saw another user's cache: %+v", other.Shares)
+	}
+
+	raw, err := json.Marshal(mine)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	rec, out := importShareCacheBody(t, h, "2000", raw)
+	if rec.Code != http.StatusOK || out["shares"] != float64(1) || out["dirs"] != float64(1) || out["entries"] != float64(1) {
+		t.Fatalf("import into 2000 = %d %v", rec.Code, out)
+	}
+	if _, imported, err := st.GetShareCacheDir(ctx, 2000, "VO1", ""); err != nil || len(imported) != 1 || imported[0].ID != "a1" {
+		t.Fatalf("uid 2000 import = %+v err=%v", imported, err)
+	}
+	// The source user's rows are untouched by another user's import.
+	if _, owned, err := st.GetShareCacheDir(ctx, 1000, "VO1", ""); err != nil || len(owned) != 1 || owned[0].ID != "a1" {
+		t.Fatalf("uid 1000 rows after other user's import = %+v err=%v", owned, err)
 	}
 }
 

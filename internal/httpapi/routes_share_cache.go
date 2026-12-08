@@ -240,8 +240,8 @@ func exportShareCache(w http.ResponseWriter, r *http.Request, deps Deps, uid int
 	w.Header().Set("Content-Disposition",
 		fmt.Sprintf(`attachment; filename="share-cache-%s.json"`, now.Format("20060102")))
 	w.WriteHeader(http.StatusOK)
-	_, _ = io.WriteString(w, `{"format":"`+shareCacheExportFormat+`","version":1,"exported_at":"`+
-		now.Format(time.RFC3339Nano)+`"`)
+	_, _ = io.WriteString(w, fmt.Sprintf(`{"format":"%s","version":%d,"exported_at":"%s"`,
+		shareCacheExportFormat, shareCacheExportVersion, now.Format(time.RFC3339Nano)))
 	_, _ = io.WriteString(w, `,"shares":[`)
 
 	for i, shareID := range shareIDs {
@@ -453,16 +453,30 @@ func importShareCacheShares(ctx context.Context, dec *json.Decoder, deps Deps, u
 }
 
 // importShareCacheBlock imports one share's directories and its state. A
-// directory whose timestamp is empty or unparsable is skipped, as is one the
-// store refuses because fresher data is already recorded. State is rewritten
-// only when the imported indexed_at is strictly newer than the stored one.
+// directory whose timestamp is empty or unparsable is skipped, as is one whose
+// timestamp is not strictly newer than the stored row: import merges, so equal
+// or older snapshots keep the data already cached. State is rewritten only when
+// the imported indexed_at is strictly newer than the stored one, and its
+// dirs/entries counts are recomputed from the surviving rows.
 func importShareCacheBlock(ctx context.Context, deps Deps, uid int, share shareCacheExportShare, dirs, entries, skippedCount *int) error {
-	totalItems := int64(0)
-	for _, dir := range share.Dirs {
-		totalItems += int64(dir.ItemCount)
+	storedDirs, err := deps.Store.ListShareCacheDirs(ctx, uid, share.ShareID)
+	if err != nil {
+		return fmt.Errorf("%w: %v", errShareCacheStore, err)
+	}
+	storedFetched := make(map[string]time.Time, len(storedDirs))
+	for _, dir := range storedDirs {
+		storedFetched[dir.FolderID] = dir.FetchedAt
+	}
 
+	for _, dir := range share.Dirs {
 		fetchedAt, err := time.Parse(time.RFC3339Nano, dir.FetchedAt)
 		if err != nil {
+			*skippedCount++
+			continue
+		}
+		// ReplaceShareCacheDir treats equal timestamps as replaceable for crawl
+		// idempotency; the import contract is strict-newer, so decide here.
+		if prev, ok := storedFetched[dir.FolderID]; ok && !fetchedAt.After(prev) {
 			*skippedCount++
 			continue
 		}
@@ -491,6 +505,7 @@ func importShareCacheBlock(ctx context.Context, deps Deps, uid int, share shareC
 			*skippedCount++
 			continue
 		}
+		storedFetched[dir.FolderID] = fetchedAt
 		*dirs++
 		*entries += len(cacheEntries)
 	}
@@ -507,14 +522,24 @@ func importShareCacheBlock(ctx context.Context, deps Deps, uid int, share shareC
 	if !importedAt.After(existingAt) {
 		return nil
 	}
+	// Count what is actually cached after the merge, not what the file claimed:
+	// skipped directories leave the previous rows in place and must be counted.
+	surviving, err := deps.Store.ListShareCacheDirs(ctx, uid, share.ShareID)
+	if err != nil {
+		return fmt.Errorf("%w: %v", errShareCacheStore, err)
+	}
+	var survivingEntries int64
+	for _, dir := range surviving {
+		survivingEntries += dir.ItemCount
+	}
 	state := store.ShareCacheState{
 		ShareID:     share.ShareID,
 		Title:       share.Title,
 		Owner:       share.Owner,
 		IndexedAt:   share.IndexedAt,
 		AttemptedAt: share.IndexedAt,
-		Dirs:        int64(len(share.Dirs)),
-		Entries:     totalItems,
+		Dirs:        int64(len(surviving)),
+		Entries:     survivingEntries,
 	}
 	if err := deps.Store.PutShareCacheState(ctx, uid, state); err != nil {
 		return fmt.Errorf("%w: %v", errShareCacheStore, err)
