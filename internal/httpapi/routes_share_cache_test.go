@@ -342,6 +342,18 @@ func TestShareCacheStatusAllIncludesCachedNonFavorite(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("replace imported root: %v", err)
 	}
+	// An attempt that never indexed anything is not a cache and must not be
+	// listed as one.
+	if err := st.PutShareCacheState(ctx, 1000, store.ShareCacheState{
+		ShareID: "VO4", AttemptedAt: at.Format(time.RFC3339Nano),
+	}); err != nil {
+		t.Fatalf("put empty state: %v", err)
+	}
+	// A crawl interrupted before it could write a state row leaves only
+	// directory rows; without a title or totals it is not a listed cache.
+	if _, err := st.ReplaceShareCacheDir(ctx, 1000, "VO5", "", at, true, nil); err != nil {
+		t.Fatalf("replace orphan root: %v", err)
+	}
 
 	rec, body := getJSON(t, h, "/api/share-cache/status", "1000")
 	if rec.Code != http.StatusOK {
@@ -363,6 +375,9 @@ func TestShareCacheStatusAllIncludesCachedNonFavorite(t *testing.T) {
 	for _, raw := range items {
 		item, _ := raw.(map[string]any)
 		byShare[item["share_id"].(string)] = item
+	}
+	if len(byShare) != 2 {
+		t.Fatalf("all status shares = %v, want VO1 and VO2 only", byShare)
 	}
 	if byShare["VO1"]["favorited"] != true {
 		t.Fatalf("VO1 favorited = %v, want true", byShare["VO1"]["favorited"])

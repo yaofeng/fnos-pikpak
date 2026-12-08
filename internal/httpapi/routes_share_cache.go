@@ -156,33 +156,26 @@ func registerShareCacheRoutes(mux *http.ServeMux, deps Deps) {
 		}
 		// The cache management page also lists shares that were imported but
 		// never favourited: their rows are real, even though a favourite-wide
-		// search ignores them until the share is added.
+		// search ignores them until the share is added. Only shares with an
+		// index record qualify. Rows left in share_cache_dirs by a crawl that
+		// was cancelled, interrupted by a restart, or lost its favourite have
+		// no state row: they carry no title and no totals, so listing them
+		// would show bare share IDs with zeros and no way to refresh them.
 		if r.URL.Query().Get("all") == "1" {
-			cached, err := deps.Store.ListShareCacheShareIDs(r.Context(), id.UID)
-			if err != nil {
-				writeError(w, http.StatusInternalServerError, "internal", "无法读取分享缓存列表")
-				return
-			}
-			extra := make([]string, 0, len(states)+len(cached))
 			for _, st := range states {
-				if !seen[st.ShareID] {
-					seen[st.ShareID] = true
-					extra = append(extra, st.ShareID)
+				if seen[st.ShareID] {
+					continue
 				}
-			}
-			for _, shareID := range cached {
-				if !seen[shareID] {
-					seen[shareID] = true
-					extra = append(extra, shareID)
+				if st.IndexedAt == "" && st.Dirs == 0 && st.Entries == 0 {
+					continue
 				}
-			}
-			for _, shareID := range extra {
+				seen[st.ShareID] = true
 				var progress shareCacheProgress
 				if deps.ShareCache != nil {
-					progress, _ = deps.ShareCache.Progress(id.UID, shareID)
+					progress, _ = deps.ShareCache.Progress(id.UID, st.ShareID)
 				}
 				items = append(items, shareCacheStatusItem(
-					store.ShareFavorite{ShareID: shareID}, byShare[shareID], progress, false))
+					store.ShareFavorite{ShareID: st.ShareID}, st, progress, false))
 			}
 		}
 
