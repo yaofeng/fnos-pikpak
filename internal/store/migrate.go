@@ -196,4 +196,51 @@ ALTER TABLE upload_jobs   ADD COLUMN account_id TEXT NOT NULL DEFAULT '';
 ALTER TABLE auth_flows    ADD COLUMN account_id TEXT NOT NULL DEFAULT '';
 ALTER TABLE video_favorites ADD COLUMN restored_account_id TEXT NOT NULL DEFAULT '';
 `,
+	`
+CREATE TABLE share_cache_dirs (
+  uid          INTEGER NOT NULL,
+  share_id     TEXT NOT NULL,
+  folder_id    TEXT NOT NULL DEFAULT '',
+  fetched_at   TEXT NOT NULL,
+  complete     INTEGER NOT NULL DEFAULT 0,
+  item_count   INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (uid, share_id, folder_id)
+);
+
+CREATE TABLE share_cache_entries (
+  uid           INTEGER NOT NULL,
+  share_id      TEXT NOT NULL,
+  file_id       TEXT NOT NULL,
+  parent_id     TEXT NOT NULL,
+  name          TEXT NOT NULL,
+  name_lower    TEXT NOT NULL,
+  kind          TEXT NOT NULL,
+  size          INTEGER NOT NULL DEFAULT 0,
+  category      TEXT NOT NULL DEFAULT '',
+  mime_type     TEXT NOT NULL DEFAULT '',
+  modified_time TEXT NOT NULL DEFAULT '',
+  phase         TEXT NOT NULL DEFAULT '',
+  restored      INTEGER NOT NULL DEFAULT 0,
+  favorited     INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (uid, share_id, file_id)
+);
+CREATE INDEX idx_share_cache_entries_parent
+  ON share_cache_entries(uid, share_id, parent_id);
+CREATE INDEX idx_share_cache_entries_name
+  ON share_cache_entries(uid, name_lower);
+
+CREATE TABLE share_cache_state (
+  uid          INTEGER NOT NULL,
+  share_id     TEXT NOT NULL,
+  title        TEXT NOT NULL DEFAULT '',
+  owner        TEXT NOT NULL DEFAULT '',
+  indexed_at   TEXT NOT NULL DEFAULT '',
+  attempted_at TEXT NOT NULL DEFAULT '',
+  dirs         INTEGER NOT NULL DEFAULT 0,
+  entries      INTEGER NOT NULL DEFAULT 0,
+  truncated    INTEGER NOT NULL DEFAULT 0,
+  error        TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (uid, share_id)
+);
+`,
 }
