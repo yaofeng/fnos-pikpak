@@ -3,6 +3,7 @@ import { apiGet, basePath } from '../api'
 import type { FileItem } from '../files'
 import { getLang, makeT } from '../i18n'
 import { imageWindow } from '../shareSearch'
+import { CloseIcon, DownloadIcon } from './icons'
 
 // ShareImageUrls is the share/file answer the overlay needs: the signed
 // stream for the <img> and the signed download for the header link. Images
@@ -130,16 +131,34 @@ export default function ImageViewer({
           </span>
         )}
         {info ? (
-          <a className="button" href={`${basePath}${info.download_url}`} download={info.name}>
-            {t('imageviewer.download')}
+          <a
+            className="icon-btn"
+            href={`${basePath}${info.download_url}`}
+            download={info.name}
+            title={t('imageviewer.download')}
+            aria-label={t('imageviewer.download')}
+          >
+            <DownloadIcon />
           </a>
         ) : (
-          <button type="button" disabled>
-            {t('imageviewer.download')}
+          <button
+            type="button"
+            className="icon-btn"
+            disabled
+            title={t('imageviewer.download')}
+            aria-label={t('imageviewer.download')}
+          >
+            <DownloadIcon />
           </button>
         )}
-        <button type="button" onClick={onClose}>
-          {t('imageviewer.close')}
+        <button
+          type="button"
+          className="icon-btn"
+          onClick={onClose}
+          title={t('imageviewer.close')}
+          aria-label={t('imageviewer.close')}
+        >
+          <CloseIcon />
         </button>
       </header>
 
