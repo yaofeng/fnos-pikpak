@@ -1313,6 +1313,9 @@ a.btn-icon {
   gap: 8px;
   padding: 12px;
   background: rgba(0, 0, 0, 0.86);
+  /* Above the sidebar's message bell (z-index 70): a full-screen preview owns
+     the screen, so the bell must not float over the picture. */
+  z-index: 80;
 }
 
 .image-viewer-head {
