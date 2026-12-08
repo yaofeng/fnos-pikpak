@@ -281,15 +281,17 @@ export default function Search() {
   return (
     <section ref={pageRef} className={active ? 'search-page viewer' : 'search-page'}>
       {!active && enterTab && (
-        <button
-          type="button"
-          className="icon-btn se-enter-preview"
-          title={t('search.enter_preview')}
-          aria-label={t('search.enter_preview')}
-          onClick={() => setActiveId(enterTab.id)}
-        >
-          <EyeIcon size={17} />
-        </button>
+        <div className="se-preview-anchor">
+          <button
+            type="button"
+            className="icon-btn se-enter-preview"
+            title={t('search.enter_preview')}
+            aria-label={t('search.enter_preview')}
+            onClick={() => setActiveId(enterTab.id)}
+          >
+            <EyeIcon size={17} />
+          </button>
+        </div>
       )}
       {tabs.length > 0 && active && (
         <div className="wtabs" role="tablist" aria-label={t('search.tabs_label')}>

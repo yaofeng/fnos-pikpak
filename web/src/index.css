@@ -1693,12 +1693,20 @@ a.btn-icon {
 }
 
 /* With a preview tab open and the results showing, the tab bar is hidden; this
-   button at the page's top-left corner is the way back into the last preview. */
+   button at the page's top-left corner is the way back into the last preview.
+   The zero-height sticky anchor keeps it there while the results scroll, and
+   above the pinned search band rather than behind it. */
+.se-preview-anchor {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  height: 0;
+}
+
 .se-enter-preview {
   position: absolute;
   top: 0;
   left: 0;
-  z-index: 2;
 }
 
 /* The result list is the page's own content, so it scrolls the page column
