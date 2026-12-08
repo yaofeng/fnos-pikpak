@@ -321,11 +321,13 @@ export default function Search() {
           a tab removes its Activity outright: unmount is the destroy. */}
       <Activity mode={active ? 'hidden' : 'visible'}>
         <div className={searched ? 'search-engine has-results' : 'search-engine'}>
+          <h1 className="se-logo">
+            PikPak <span>{t('search.logo')}</span>
+          </h1>
+          {/* Only the search row pins: the title scrolls away above it, so the
+              top of the results keeps just the field and its button. */}
           <div ref={pinMark} className="se-pin-mark" aria-hidden="true" />
           <form className={pinned ? 'se-logo-form pinned' : 'se-logo-form'} onSubmit={(e) => void run(e)}>
-            <h1 className="se-logo">
-              PikPak <span>{t('search.logo')}</span>
-            </h1>
             <div className="se-field">
               <SearchIcon size={18} />
               <input

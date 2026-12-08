@@ -535,16 +535,16 @@ a.btn-icon {
   white-space: nowrap;
 }
 
-/* Search results cap the name and 位置 columns at 30 characters of text
+/* Search results cap the name column at 60 and 位置 at 30 characters of text
    instead of letting one long name or deep path widen the table; the full
    text stays in the native title tooltip. A table cell only honours the cap
-   when width is set alongside max-width. 30em is 30 CJK characters at the
+   when width is set alongside max-width. 1em is one CJK character at the
    cell's font size; the extra pixels leave room for the cell padding and,
    on the name column, the icon and its gap so those do not eat characters. */
 .file-table.search-results th.col-name,
 .file-table.search-results td.col-name {
-  width: calc(30em + 50px);
-  max-width: calc(30em + 50px);
+  width: calc(60em + 50px);
+  max-width: calc(60em + 50px);
 }
 
 .file-table.search-results th.col-path,
@@ -860,7 +860,9 @@ a.btn-icon {
   gap: 16px;
   padding: 20px 12px;
   border-right: 1px solid var(--border);
-  background: var(--card);
+  /* The chrome column is gray; the page it frames is the white card surface
+     (see .content), so navigation and content read as two layers. */
+  background: var(--bg);
   /* In flow, not sticky: the shell is fixed-height and pages scroll inside it
      (see .app), so sticky bought nothing — and it made this column a stacking
      context, which trapped the message-centre panel's z-index. The panel opens
@@ -904,7 +906,7 @@ a.btn-icon {
 }
 
 .nav-item:hover {
-  background: var(--bg);
+  background: var(--card);
 }
 
 .nav-item.active {
@@ -953,7 +955,7 @@ a.btn-icon {
 .sidebar-transfer-bar {
   height: 4px;
   border-radius: 999px;
-  background: var(--bg);
+  background: var(--card);
   overflow: hidden;
 }
 
@@ -982,6 +984,8 @@ a.btn-icon {
   min-width: 0;
   height: 100vh;
   overflow: hidden;
+  /* The page is the white surface; the sidebar and hover washes stay gray. */
+  background: var(--card);
 }
 
 .small {
@@ -1020,7 +1024,7 @@ a.btn-icon {
   padding: 4px 12px;
   border: 1px solid var(--border);
   border-radius: 999px;
-  background: var(--bg);
+  background: var(--card);
   color: var(--muted);
   font-size: 12px;
   white-space: nowrap;
@@ -1336,6 +1340,18 @@ a.btn-icon {
 .image-viewer-count {
   color: rgba(255, 255, 255, 0.72);
   font-size: 13px;
+}
+
+/* The header's download and close buttons share the arrows' translucent
+   style: a dark pill that sits on the photo without a card behind it. */
+.image-viewer-head .icon-btn {
+  border: none;
+  background: rgba(0, 0, 0, 0.35);
+  color: #fff;
+}
+
+.image-viewer-head .icon-btn:hover:not(:disabled) {
+  background: rgba(0, 0, 0, 0.6);
 }
 
 .image-viewer-stage {
@@ -1763,7 +1779,7 @@ a.btn-icon {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  background: var(--bg);
+  background: var(--card);
 }
 
 .share-crumbs {
@@ -1964,19 +1980,23 @@ a.btn-icon {
   position: sticky;
   top: 0;
   z-index: 3;
-  padding-top: 8px;
-  background: var(--bg);
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
+  padding: 8px 0 4px;
+  background: var(--card);
+  /* A pinned bar appears from under the scrolling title; the shadow eases in
+     instead of popping. */
+  transition: box-shadow 0.15s ease;
 }
 
+/* Google-style lift: a tight contact shadow plus a soft, wide one. The old
+   single blurred shadow read as a smudge against the page. */
 .se-logo-form.pinned {
-  box-shadow: 0 6px 14px -10px rgba(15, 23, 42, 0.35);
+  box-shadow:
+    0 1px 2px rgba(16, 24, 40, 0.06),
+    0 4px 12px rgba(16, 24, 40, 0.08);
 }
 
 .se-logo {
-  margin: 0;
+  margin: 0 0 16px;
   text-align: center;
   font-size: 40px;
   font-weight: 600;
