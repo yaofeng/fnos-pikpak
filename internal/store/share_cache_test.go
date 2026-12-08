@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -122,5 +123,356 @@ func TestShareCacheBadgesClearAndStatsReset(t *testing.T) {
 	got, err = s.ShareFavoriteByShareID(ctx, 1000, "VO1")
 	if err != nil || got.FileCount != -1 || got.TotalSize != 0 || got.StatsAt != "" {
 		t.Fatalf("stats after reset = %+v err=%v", got, err)
+	}
+}
+
+func TestShareCacheSearchAcrossFavorites(t *testing.T) {
+	s, _ := newStore(t)
+	ctx := context.Background()
+	at := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+
+	fav1, err := s.AddShareFavorite(ctx, 1000, "VO1", "Share One", "")
+	if err != nil {
+		t.Fatalf("add favorite 1: %v", err)
+	}
+	if _, err := s.RenameShareFavorite(ctx, 1000, fav1.ID, "My Share"); err != nil {
+		t.Fatalf("rename favorite: %v", err)
+	}
+	if _, err := s.AddShareFavorite(ctx, 1000, "VO2", "Share Two", ""); err != nil {
+		t.Fatalf("add favorite 2: %v", err)
+	}
+
+	for share, entries := range map[string][]ShareCacheEntry{
+		"VO1": {{ID: "f1", ParentID: "", Name: "Needle One.mp4", Kind: "drive#file"},
+			{ID: "f2", ParentID: "", Name: "other.txt", Kind: "drive#file"}},
+		"VO2": {{ID: "f3", ParentID: "", Name: "needle two.mp4", Kind: "drive#file"}},
+		// Cached but not favourited: must stay out of the favourite-wide search.
+		"VO3": {{ID: "f4", ParentID: "", Name: "needle hidden.mp4", Kind: "drive#file"}},
+	} {
+		if _, err := s.ReplaceShareCacheDir(ctx, 1000, share, "", at, true, entries); err != nil {
+			t.Fatalf("replace %s: %v", share, err)
+		}
+	}
+
+	hits, total, truncated, err := s.SearchShareCache(ctx, 1000, "", "", "needle", 50)
+	if err != nil || truncated || total != 2 || len(hits) != 2 {
+		t.Fatalf("hits=%d total=%d truncated=%v err=%v", len(hits), total, truncated, err)
+	}
+	if hits[0].ShareID != "VO1" || hits[0].ShareTitle != "My Share" || hits[0].Name != "Needle One.mp4" {
+		t.Fatalf("hit[0] = %+v", hits[0])
+	}
+	if hits[1].ShareID != "VO2" || hits[1].ShareTitle != "Share Two" || hits[1].Name != "needle two.mp4" {
+		t.Fatalf("hit[1] = %+v", hits[1])
+	}
+	if len(hits[0].Path) != 0 || len(hits[1].Path) != 0 {
+		t.Fatalf("root hits should have empty paths: %+v %+v", hits[0].Path, hits[1].Path)
+	}
+
+	if hits, total, _, err := s.SearchShareCache(ctx, 1001, "", "", "needle", 50); err != nil || total != 0 || len(hits) != 0 {
+		t.Fatalf("uid 1001 sees hits=%d total=%d err=%v", len(hits), total, err)
+	}
+}
+
+func TestShareCacheSearchSubtree(t *testing.T) {
+	s, _ := newStore(t)
+	ctx := context.Background()
+	at := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	if _, err := s.AddShareFavorite(ctx, 1000, "VO1", "Share", ""); err != nil {
+		t.Fatalf("add favorite: %v", err)
+	}
+
+	steps := []struct {
+		folder  string
+		entries []ShareCacheEntry
+	}{
+		{"", []ShareCacheEntry{
+			{ID: "d1", ParentID: "", Name: "Sub", Kind: "drive#folder"},
+			{ID: "r1", ParentID: "", Name: "root-needle.txt", Kind: "drive#file"},
+		}},
+		{"d1", []ShareCacheEntry{
+			{ID: "d2", ParentID: "d1", Name: "Grand", Kind: "drive#folder"},
+			{ID: "c1", ParentID: "d1", Name: "child-needle.txt", Kind: "drive#file"},
+		}},
+		{"d2", []ShareCacheEntry{
+			{ID: "g1", ParentID: "d2", Name: "needle a.txt", Kind: "drive#file"},
+			{ID: "g2", ParentID: "d2", Name: "needle b.txt", Kind: "drive#file"},
+			{ID: "g3", ParentID: "d2", Name: "zzz.txt", Kind: "drive#file"},
+		}},
+	}
+	for _, st := range steps {
+		if _, err := s.ReplaceShareCacheDir(ctx, 1000, "VO1", st.folder, at, true, st.entries); err != nil {
+			t.Fatalf("replace %q: %v", st.folder, err)
+		}
+	}
+
+	hits, total, truncated, err := s.SearchShareCache(ctx, 1000, "VO1", "d2", "needle", 50)
+	if err != nil || truncated || total != 2 || len(hits) != 2 {
+		t.Fatalf("d2 hits=%d total=%d truncated=%v err=%v", len(hits), total, truncated, err)
+	}
+	if hits[0].Name != "needle a.txt" || hits[1].Name != "needle b.txt" {
+		t.Fatalf("order = %q, %q", hits[0].Name, hits[1].Name)
+	}
+	for _, h := range hits {
+		want := []ShareCachePathNode{{ID: "d1", Name: "Sub"}, {ID: "d2", Name: "Grand"}}
+		if !reflect.DeepEqual(h.Path, want) {
+			t.Fatalf("path = %+v, want %+v", h.Path, want)
+		}
+	}
+
+	// folder_id="" searches the whole share.
+	if _, total, _, err := s.SearchShareCache(ctx, 1000, "VO1", "", "needle", 50); err != nil || total != 4 {
+		t.Fatalf("whole share total=%d err=%v", total, err)
+	}
+	// d1 still includes its own hits and every descendant.
+	if _, total, _, err := s.SearchShareCache(ctx, 1000, "VO1", "d1", "needle", 50); err != nil || total != 3 {
+		t.Fatalf("d1 subtree total=%d err=%v", total, err)
+	}
+
+	// limit+1 probes truncation; total still counts every match.
+	hits, total, truncated, err = s.SearchShareCache(ctx, 1000, "VO1", "d2", "needle", 1)
+	if err != nil || !truncated || total != 2 || len(hits) != 1 {
+		t.Fatalf("limited hits=%d total=%d truncated=%v err=%v", len(hits), total, truncated, err)
+	}
+
+	// Another share with the same word must not leak into this single-share search.
+	if _, err := s.AddShareFavorite(ctx, 1000, "VO2", "Other", ""); err != nil {
+		t.Fatalf("add favorite 2: %v", err)
+	}
+	if _, err := s.ReplaceShareCacheDir(ctx, 1000, "VO2", "", at, true, []ShareCacheEntry{
+		{ID: "o1", ParentID: "", Name: "needle other.txt", Kind: "drive#file"},
+	}); err != nil {
+		t.Fatalf("replace VO2: %v", err)
+	}
+	if _, total, _, err := s.SearchShareCache(ctx, 1000, "VO1", "", "needle", 50); err != nil || total != 4 {
+		t.Fatalf("VO1 total after VO2 = %d err=%v", total, err)
+	}
+}
+
+func TestShareCacheSearchEscapesWildcards(t *testing.T) {
+	s, _ := newStore(t)
+	ctx := context.Background()
+	at := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	if _, err := s.AddShareFavorite(ctx, 1000, "VO1", "Share", ""); err != nil {
+		t.Fatalf("add favorite: %v", err)
+	}
+	if _, err := s.ReplaceShareCacheDir(ctx, 1000, "VO1", "", at, true, []ShareCacheEntry{
+		{ID: "f1", ParentID: "", Name: "100% real.mp4", Kind: "drive#file"},
+		{ID: "f2", ParentID: "", Name: "a_b.txt", Kind: "drive#file"},
+		{ID: "f3", ParentID: "", Name: `back\slash.txt`, Kind: "drive#file"},
+		{ID: "f4", ParentID: "", Name: "plain.txt", Kind: "drive#file"},
+	}); err != nil {
+		t.Fatalf("replace: %v", err)
+	}
+
+	for _, tc := range []struct {
+		query string
+		want  []string
+	}{
+		{"%", []string{"100% real.mp4"}},
+		{"_", []string{"a_b.txt"}},
+		{`\`, []string{`back\slash.txt`}},
+		{"0%", []string{"100% real.mp4"}},
+		{"plain", []string{"plain.txt"}},
+	} {
+		hits, total, _, err := s.SearchShareCache(ctx, 1000, "VO1", "", tc.query, 50)
+		if err != nil {
+			t.Fatalf("query %q: %v", tc.query, err)
+		}
+		got := []string{}
+		for _, h := range hits {
+			got = append(got, h.Name)
+		}
+		if total != len(tc.want) || !reflect.DeepEqual(got, tc.want) {
+			t.Fatalf("query %q = %v total=%d, want %v", tc.query, got, total, tc.want)
+		}
+	}
+}
+
+func TestShareCacheFolderPath(t *testing.T) {
+	s, _ := newStore(t)
+	ctx := context.Background()
+	at := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+
+	for _, st := range []struct {
+		folder  string
+		entries []ShareCacheEntry
+	}{
+		{"", []ShareCacheEntry{{ID: "d1", ParentID: "", Name: "Sub", Kind: "drive#folder"}}},
+		{"d1", []ShareCacheEntry{{ID: "d2", ParentID: "d1", Name: "Grand", Kind: "drive#folder"}}},
+		{"d2", []ShareCacheEntry{{ID: "f1", ParentID: "d2", Name: "a.txt", Kind: "drive#file"}}},
+	} {
+		if _, err := s.ReplaceShareCacheDir(ctx, 1000, "VO1", st.folder, at, true, st.entries); err != nil {
+			t.Fatalf("replace %q: %v", st.folder, err)
+		}
+	}
+
+	path, err := s.FolderPath(ctx, 1000, "VO1", "d2")
+	if err != nil {
+		t.Fatalf("folder path: %v", err)
+	}
+	want := []ShareCachePathNode{{ID: "d1", Name: "Sub"}, {ID: "d2", Name: "Grand"}}
+	if !reflect.DeepEqual(path, want) {
+		t.Fatalf("path = %+v, want %+v", path, want)
+	}
+	if path, err := s.FolderPath(ctx, 1000, "VO1", ""); err != nil || len(path) != 0 {
+		t.Fatalf("root path = %+v err=%v", path, err)
+	}
+	if path, err := s.FolderPath(ctx, 1000, "VO1", "ghost"); err != nil || len(path) != 0 {
+		t.Fatalf("missing path = %+v err=%v", path, err)
+	}
+}
+
+func TestShareCachePruneRemovesVanished(t *testing.T) {
+	s, _ := newStore(t)
+	ctx := context.Background()
+	at := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+
+	for _, uid := range []int{1000, 1001} {
+		for _, st := range []struct {
+			folder  string
+			entries []ShareCacheEntry
+		}{
+			{"", []ShareCacheEntry{
+				{ID: "d1", ParentID: "", Name: "Sub", Kind: "drive#folder"},
+				{ID: "f_root", ParentID: "", Name: "root.txt", Kind: "drive#file"},
+			}},
+			{"d1", []ShareCacheEntry{
+				{ID: "d2", ParentID: "d1", Name: "Grand", Kind: "drive#folder"},
+				{ID: "f_child", ParentID: "d1", Name: "child.txt", Kind: "drive#file"},
+			}},
+			{"d2", []ShareCacheEntry{
+				{ID: "f_grand", ParentID: "d2", Name: "grand.txt", Kind: "drive#file"},
+			}},
+		} {
+			if _, err := s.ReplaceShareCacheDir(ctx, uid, "VO1", st.folder, at, true, st.entries); err != nil {
+				t.Fatalf("replace uid=%d %q: %v", uid, st.folder, err)
+			}
+		}
+	}
+
+	if err := s.PruneShareCache(ctx, 1000, "VO1", map[string]bool{"": true}); err != nil {
+		t.Fatalf("prune: %v", err)
+	}
+
+	dirs, err := s.ListShareCacheDirs(ctx, 1000, "VO1")
+	if err != nil || len(dirs) != 1 || dirs[0].FolderID != "" {
+		t.Fatalf("dirs after prune = %+v err=%v", dirs, err)
+	}
+	_, rows, err := s.GetShareCacheDir(ctx, 1000, "VO1", "")
+	if err != nil || len(rows) != 1 || rows[0].ID != "f_root" {
+		t.Fatalf("root rows after prune = %+v err=%v", rows, err)
+	}
+	for _, gone := range []string{"d1", "d2"} {
+		if _, _, err := s.GetShareCacheDir(ctx, 1000, "VO1", gone); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("folder %s survived prune: %v", gone, err)
+		}
+	}
+
+	// The other user's identical tree is untouched.
+	if _, rows, err := s.GetShareCacheDir(ctx, 1001, "VO1", "d1"); err != nil || len(rows) != 2 {
+		t.Fatalf("uid 1001 d1 after prune = %+v err=%v", rows, err)
+	}
+}
+
+func TestShareCacheStateRoundTrip(t *testing.T) {
+	s, _ := newStore(t)
+	ctx := context.Background()
+
+	first := ShareCacheState{
+		ShareID:     "VO1",
+		Title:       "分享一",
+		Owner:       "owner",
+		IndexedAt:   "2026-12-08T12:00:00.123456789Z",
+		AttemptedAt: "2026-12-08T12:30:00.987654321Z",
+		Dirs:        3,
+		Entries:     10,
+		Truncated:   true,
+		Error:       "boom",
+	}
+	if err := s.PutShareCacheState(ctx, 1000, first); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	got, err := s.GetShareCacheState(ctx, 1000, "VO1")
+	if err != nil || !reflect.DeepEqual(got, first) {
+		t.Fatalf("get = %+v err=%v", got, err)
+	}
+
+	updated := first
+	updated.Dirs = 4
+	updated.Truncated = false
+	updated.Error = ""
+	if err := s.PutShareCacheState(ctx, 1000, updated); err != nil {
+		t.Fatalf("put update: %v", err)
+	}
+	if got, err := s.GetShareCacheState(ctx, 1000, "VO1"); err != nil || !reflect.DeepEqual(got, updated) {
+		t.Fatalf("get updated = %+v err=%v", got, err)
+	}
+
+	if err := s.PutShareCacheState(ctx, 1000, ShareCacheState{ShareID: "VO2"}); err != nil {
+		t.Fatalf("put second: %v", err)
+	}
+	states, err := s.ListShareCacheStates(ctx, 1000)
+	if err != nil || len(states) != 2 || states[0].ShareID != "VO1" || states[1].ShareID != "VO2" {
+		t.Fatalf("states = %+v err=%v", states, err)
+	}
+
+	if _, err := s.GetShareCacheState(ctx, 1001, "VO1"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("uid 1001 get err = %v", err)
+	}
+	if states, err := s.ListShareCacheStates(ctx, 1001); err != nil || len(states) != 0 {
+		t.Fatalf("uid 1001 states = %+v err=%v", states, err)
+	}
+}
+
+func TestShareCacheListsAndCounts(t *testing.T) {
+	s, _ := newStore(t)
+	ctx := context.Background()
+	at := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+
+	if _, err := s.ReplaceShareCacheDir(ctx, 1000, "VO1", "", at, true, []ShareCacheEntry{
+		{ID: "d1", ParentID: "", Name: "Sub", Kind: "drive#folder"},
+	}); err != nil {
+		t.Fatalf("replace VO1 root: %v", err)
+	}
+	if _, err := s.ReplaceShareCacheDir(ctx, 1000, "VO1", "d1", at, true, []ShareCacheEntry{
+		{ID: "f1", ParentID: "d1", Name: "a.txt", Kind: "drive#file"},
+	}); err != nil {
+		t.Fatalf("replace VO1 d1: %v", err)
+	}
+	if _, err := s.ReplaceShareCacheDir(ctx, 1000, "VO2", "", at, false, []ShareCacheEntry{
+		{ID: "f2", ParentID: "", Name: "b.txt", Kind: "drive#file"},
+	}); err != nil {
+		t.Fatalf("replace VO2: %v", err)
+	}
+	if _, err := s.ReplaceShareCacheDir(ctx, 1001, "VO1", "", at, true, []ShareCacheEntry{
+		{ID: "f3", ParentID: "", Name: "c.txt", Kind: "drive#file"},
+	}); err != nil {
+		t.Fatalf("replace uid 1001: %v", err)
+	}
+
+	if ids, err := s.ListShareCacheShareIDs(ctx, 1000); err != nil || !reflect.DeepEqual(ids, []string{"VO1", "VO2"}) {
+		t.Fatalf("share ids = %v err=%v", ids, err)
+	}
+	dirs, err := s.ListShareCacheDirs(ctx, 1000, "VO1")
+	if err != nil || len(dirs) != 2 || dirs[0].FolderID != "" || dirs[1].FolderID != "d1" {
+		t.Fatalf("dirs = %+v err=%v", dirs, err)
+	}
+	if !dirs[0].Complete || dirs[0].FetchedAt.IsZero() {
+		t.Fatalf("root dir = %+v", dirs[0])
+	}
+
+	if err := s.PutShareCacheState(ctx, 1000, ShareCacheState{ShareID: "VO1"}); err != nil {
+		t.Fatalf("put state 1: %v", err)
+	}
+	if err := s.PutShareCacheState(ctx, 1000, ShareCacheState{ShareID: "VO2"}); err != nil {
+		t.Fatalf("put state 2: %v", err)
+	}
+	shares, dirCount, entryCount, err := s.CountShareCache(ctx, 1000)
+	if err != nil || shares != 2 || dirCount != 3 || entryCount != 3 {
+		t.Fatalf("counts = %d/%d/%d err=%v", shares, dirCount, entryCount, err)
+	}
+	shares, dirCount, entryCount, err = s.CountShareCache(ctx, 1001)
+	if err != nil || shares != 0 || dirCount != 1 || entryCount != 1 {
+		t.Fatalf("uid 1001 counts = %d/%d/%d err=%v", shares, dirCount, entryCount, err)
 	}
 }

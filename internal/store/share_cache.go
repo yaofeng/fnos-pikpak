@@ -270,3 +270,446 @@ UPDATE share_favorites SET file_count = -1, total_size = 0, stats_at = ''
 WHERE uid = ?`, uid)
 	return err
 }
+
+// ShareCachePathNode is one directory on the way down from a share root.
+// The root itself has no row, so the first node is a root-level folder.
+type ShareCachePathNode struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// ShareCacheHit is one search result together with the share it belongs to and
+// the directories from the share root down to its parent.
+type ShareCacheHit struct {
+	ShareCacheEntry
+	ShareID    string               `json:"share_id"`
+	ShareTitle string               `json:"share_title"`
+	Path       []ShareCachePathNode `json:"path"`
+}
+
+// ShareCacheState is the outcome of the last indexing attempt for one share.
+// Empty IndexedAt / AttemptedAt mean "never".
+type ShareCacheState struct {
+	ShareID     string
+	Title       string
+	Owner       string
+	IndexedAt   string
+	AttemptedAt string
+	Dirs        int64
+	Entries     int64
+	Truncated   bool
+	Error       string
+}
+
+// escapeShareCacheLike quotes the SQL LIKE metacharacters so a query searches
+// for the literal text. Backslash is escaped first: it is the ESCAPE letter.
+func escapeShareCacheLike(s string) string {
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	s = strings.ReplaceAll(s, "%", `\%`)
+	s = strings.ReplaceAll(s, "_", `\_`)
+	return s
+}
+
+// shareCacheHitColumns reads a hit from share_cache_entries joined as e, with
+// share_favorites left-joined as sf. name_lower was normalised in Go, and the
+// query word is lowered the same way before matching.
+const shareCacheHitColumns = `e.file_id, e.parent_id, e.name, e.kind, e.size, e.category,
+  e.mime_type, e.modified_time, e.phase, e.restored, e.favorited, e.share_id,
+  CASE WHEN sf.display_title <> '' THEN sf.display_title ELSE COALESCE(sf.title, '') END`
+
+// SearchShareCache searches cached names under one share or across the user's
+// favourited shares. With shareID set, folderID scopes the search to that
+// folder and every descendant ("" is the share root). With shareID empty,
+// folderID is ignored and only favourited shares are searched. total counts
+// every match; truncated reports that limit cut the hits short.
+func (s *Store) SearchShareCache(ctx context.Context, uid int, shareID, folderID, query string, limit int) ([]ShareCacheHit, int, bool, error) {
+	if limit <= 0 {
+		limit = 200
+	}
+	pattern := "%" + escapeShareCacheLike(strings.ToLower(query)) + "%"
+
+	var (
+		hits  []ShareCacheHit
+		total int
+		rows  *sql.Rows
+		err   error
+	)
+	if shareID == "" {
+		const scope = `
+FROM share_cache_entries e
+JOIN share_favorites sf ON sf.uid = e.uid AND sf.share_id = e.share_id
+WHERE e.uid = ? AND e.name_lower LIKE ? ESCAPE '\'`
+		if err = s.db.QueryRowContext(ctx, `SELECT COUNT(*)`+scope, uid, pattern).Scan(&total); err != nil {
+			return nil, 0, false, err
+		}
+		rows, err = s.db.QueryContext(ctx, `SELECT `+shareCacheHitColumns+scope+`
+ORDER BY e.name_lower, e.file_id
+LIMIT ?`, uid, pattern, limit+1)
+	} else {
+		const cte = `WITH RECURSIVE sub(id) AS (
+  SELECT ?
+  UNION
+  SELECT e.file_id FROM share_cache_entries e JOIN sub s ON e.parent_id = s.id
+  WHERE e.uid = ? AND e.share_id = ? AND e.kind = 'drive#folder'
+)`
+		const where = `
+WHERE e.uid = ? AND e.share_id = ? AND e.name_lower LIKE ? ESCAPE '\'`
+		if err = s.db.QueryRowContext(ctx, cte+`
+SELECT COUNT(*) FROM share_cache_entries e JOIN sub s ON e.parent_id = s.id`+where,
+			folderID, uid, shareID, uid, shareID, pattern).Scan(&total); err != nil {
+			return nil, 0, false, err
+		}
+		rows, err = s.db.QueryContext(ctx, cte+`
+SELECT `+shareCacheHitColumns+`
+FROM share_cache_entries e
+LEFT JOIN share_favorites sf ON sf.uid = e.uid AND sf.share_id = e.share_id
+JOIN sub s ON e.parent_id = s.id`+where+`
+ORDER BY e.name_lower, e.file_id
+LIMIT ?`,
+			folderID, uid, shareID, uid, shareID, pattern, limit+1)
+	}
+	if err != nil {
+		return nil, 0, false, err
+	}
+
+	hits, err = collectShareCacheHits(rows)
+	if err != nil {
+		return nil, 0, false, err
+	}
+	truncated := len(hits) > limit
+	if truncated {
+		hits = hits[:limit]
+	}
+	if err := s.attachShareCachePaths(ctx, uid, hits); err != nil {
+		return nil, 0, false, err
+	}
+	return hits, total, truncated, nil
+}
+
+func collectShareCacheHits(rows *sql.Rows) ([]ShareCacheHit, error) {
+	defer rows.Close()
+	out := []ShareCacheHit{}
+	for rows.Next() {
+		var (
+			h                   ShareCacheHit
+			restored, favorited int64
+		)
+		if err := rows.Scan(&h.ID, &h.ParentID, &h.Name, &h.Kind, &h.Size, &h.Category,
+			&h.MimeType, &h.ModifiedTime, &h.Phase, &restored, &favorited,
+			&h.ShareID, &h.ShareTitle); err != nil {
+			return nil, err
+		}
+		h.Restored = restored != 0
+		h.Favorited = favorited != 0
+		h.Path = []ShareCachePathNode{}
+		out = append(out, h)
+	}
+	return out, rows.Err()
+}
+
+// attachShareCachePaths fills each hit's path in one batch per share, so a
+// search costs a handful of ancestor queries instead of one per result.
+func (s *Store) attachShareCachePaths(ctx context.Context, uid int, hits []ShareCacheHit) error {
+	byShare := map[string][]string{}
+	for _, h := range hits {
+		if h.ParentID != "" {
+			byShare[h.ShareID] = append(byShare[h.ShareID], h.ParentID)
+		}
+	}
+	paths := make(map[string]map[string][]ShareCachePathNode, len(byShare))
+	for share, ids := range byShare {
+		found, err := s.shareCachePaths(ctx, uid, share, ids)
+		if err != nil {
+			return err
+		}
+		paths[share] = found
+	}
+	for i := range hits {
+		hits[i].Path = []ShareCachePathNode{}
+		if hits[i].ParentID == "" {
+			continue
+		}
+		if p := paths[hits[i].ShareID][hits[i].ParentID]; p != nil {
+			hits[i].Path = p
+		}
+	}
+	return nil
+}
+
+// shareCachePaths resolves the root-to-node paths of several folders at once,
+// one BFS layer at a time. Missing ancestors simply end a path.
+func (s *Store) shareCachePaths(ctx context.Context, uid int, shareID string, folderIDs []string) (map[string][]ShareCachePathNode, error) {
+	type dirNode struct{ name, parent string }
+	nodes := map[string]dirNode{}
+	queued := map[string]bool{}
+	frontier := []string{}
+	for _, id := range folderIDs {
+		if id == "" || queued[id] {
+			continue
+		}
+		queued[id] = true
+		frontier = append(frontier, id)
+	}
+
+	const layerBatch = 400
+	for len(frontier) > 0 {
+		next := []string{}
+		for start := 0; start < len(frontier); start += layerBatch {
+			end := start + layerBatch
+			if end > len(frontier) {
+				end = len(frontier)
+			}
+			chunk := frontier[start:end]
+			placeholders := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
+			args := make([]any, 0, len(chunk)+2)
+			args = append(args, uid, shareID)
+			for _, id := range chunk {
+				args = append(args, id)
+			}
+			rows, err := s.db.QueryContext(ctx, `
+SELECT file_id, name, parent_id FROM share_cache_entries
+WHERE uid = ? AND share_id = ? AND kind = 'drive#folder'
+  AND file_id IN (`+placeholders+`)`, args...)
+			if err != nil {
+				return nil, err
+			}
+			for rows.Next() {
+				var (
+					id string
+					n  dirNode
+				)
+				if err := rows.Scan(&id, &n.name, &n.parent); err != nil {
+					rows.Close()
+					return nil, err
+				}
+				nodes[id] = n
+			}
+			err = rows.Err()
+			rows.Close()
+			if err != nil {
+				return nil, err
+			}
+		}
+		for _, id := range frontier {
+			n, ok := nodes[id]
+			if !ok || n.parent == "" || queued[n.parent] {
+				continue
+			}
+			queued[n.parent] = true
+			next = append(next, n.parent)
+		}
+		frontier = next
+	}
+
+	out := make(map[string][]ShareCachePathNode, len(folderIDs))
+	for _, id := range folderIDs {
+		path := []ShareCachePathNode{}
+		seen := map[string]bool{}
+		for cur := id; cur != "" && !seen[cur]; {
+			seen[cur] = true
+			n, ok := nodes[cur]
+			if !ok {
+				break
+			}
+			path = append(path, ShareCachePathNode{ID: cur, Name: n.name})
+			cur = n.parent
+		}
+		for i, j := 0, len(path)-1; i < j; i, j = i+1, j-1 {
+			path[i], path[j] = path[j], path[i]
+		}
+		out[id] = path
+	}
+	return out, nil
+}
+
+// FolderPath returns the directories from a root-level folder down to folderID.
+// An empty folderID (the share root) or an unknown folder yields an empty path.
+func (s *Store) FolderPath(ctx context.Context, uid int, shareID, folderID string) ([]ShareCachePathNode, error) {
+	paths, err := s.shareCachePaths(ctx, uid, shareID, []string{folderID})
+	if err != nil {
+		return nil, err
+	}
+	if p := paths[folderID]; p != nil {
+		return p, nil
+	}
+	return []ShareCachePathNode{}, nil
+}
+
+// PutShareCacheState records the latest indexing outcome for a share.
+func (s *Store) PutShareCacheState(ctx context.Context, uid int, st ShareCacheState) error {
+	_, err := s.db.ExecContext(ctx, `
+INSERT INTO share_cache_state(uid, share_id, title, owner, indexed_at, attempted_at,
+  dirs, entries, truncated, error)
+VALUES(?,?,?,?,?,?,?,?,?,?)
+ON CONFLICT(uid, share_id) DO UPDATE SET
+  title=excluded.title,
+  owner=excluded.owner,
+  indexed_at=excluded.indexed_at,
+  attempted_at=excluded.attempted_at,
+  dirs=excluded.dirs,
+  entries=excluded.entries,
+  truncated=excluded.truncated,
+  error=excluded.error`,
+		uid, st.ShareID, st.Title, st.Owner, st.IndexedAt, st.AttemptedAt,
+		st.Dirs, st.Entries, cacheBool(st.Truncated), st.Error)
+	return err
+}
+
+func scanShareCacheState(row rowScanner) (ShareCacheState, error) {
+	var (
+		st        ShareCacheState
+		truncated int64
+	)
+	if err := row.Scan(&st.ShareID, &st.Title, &st.Owner, &st.IndexedAt, &st.AttemptedAt,
+		&st.Dirs, &st.Entries, &truncated, &st.Error); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ShareCacheState{}, ErrNotFound
+		}
+		return ShareCacheState{}, err
+	}
+	st.Truncated = truncated != 0
+	return st, nil
+}
+
+// GetShareCacheState returns one share's indexing state; ErrNotFound when the
+// share has never been attempted.
+func (s *Store) GetShareCacheState(ctx context.Context, uid int, shareID string) (ShareCacheState, error) {
+	return scanShareCacheState(s.db.QueryRowContext(ctx, `
+SELECT share_id, title, owner, indexed_at, attempted_at, dirs, entries, truncated, error
+FROM share_cache_state WHERE uid = ? AND share_id = ?`, uid, shareID))
+}
+
+// ListShareCacheStates returns every indexed share of the user, by share id.
+func (s *Store) ListShareCacheStates(ctx context.Context, uid int) ([]ShareCacheState, error) {
+	rows, err := s.db.QueryContext(ctx, `
+SELECT share_id, title, owner, indexed_at, attempted_at, dirs, entries, truncated, error
+FROM share_cache_state WHERE uid = ? ORDER BY share_id`, uid)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []ShareCacheState{}
+	for rows.Next() {
+		st, err := scanShareCacheState(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, st)
+	}
+	return out, rows.Err()
+}
+
+// ListShareCacheShareIDs returns the shares that have cached directories.
+func (s *Store) ListShareCacheShareIDs(ctx context.Context, uid int) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `
+SELECT DISTINCT share_id FROM share_cache_dirs WHERE uid = ? ORDER BY share_id`, uid)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// ListShareCacheDirs returns every cached directory of one share, root first.
+func (s *Store) ListShareCacheDirs(ctx context.Context, uid int, shareID string) ([]ShareCacheDir, error) {
+	rows, err := s.db.QueryContext(ctx, `
+SELECT folder_id, fetched_at, complete, item_count FROM share_cache_dirs
+WHERE uid = ? AND share_id = ? ORDER BY folder_id`, uid, shareID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []ShareCacheDir{}
+	for rows.Next() {
+		var (
+			dir      ShareCacheDir
+			fetched  string
+			complete int64
+		)
+		if err := rows.Scan(&dir.FolderID, &fetched, &complete, &dir.ItemCount); err != nil {
+			return nil, err
+		}
+		dir.FetchedAt = parseCacheTime(fetched)
+		dir.Complete = complete != 0
+		out = append(out, dir)
+	}
+	return out, rows.Err()
+}
+
+// PruneShareCache removes rows a complete crawl did not visit: directories,
+// entries under unvisited parents, and folder entries whose id was not
+// visited. visited must contain "" (the share root). The caller runs this only
+// after a crawl that completed without truncation or failure.
+func (s *Store) PruneShareCache(ctx context.Context, uid int, shareID string, visited map[string]bool) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	// A temp table keeps NOT IN correct even when the visited set is larger
+	// than SQLite's parameter limit.
+	if _, err := tx.ExecContext(ctx,
+		`CREATE TEMP TABLE IF NOT EXISTS share_cache_visited (id TEXT PRIMARY KEY)`); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM share_cache_visited`); err != nil {
+		return err
+	}
+	ids := make([]string, 0, len(visited))
+	for id := range visited {
+		ids = append(ids, id)
+	}
+	const insertBatch = 200
+	for start := 0; start < len(ids); start += insertBatch {
+		end := start + insertBatch
+		if end > len(ids) {
+			end = len(ids)
+		}
+		chunk := ids[start:end]
+		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
+		args := make([]any, 0, len(chunk))
+		for _, id := range chunk {
+			args = append(args, id)
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT OR IGNORE INTO share_cache_visited(id) VALUES (`+placeholders+`)`, args...); err != nil {
+			return err
+		}
+	}
+
+	for _, stmt := range []string{
+		`DELETE FROM share_cache_dirs
+WHERE uid = ? AND share_id = ? AND folder_id NOT IN (SELECT id FROM share_cache_visited)`,
+		`DELETE FROM share_cache_entries
+WHERE uid = ? AND share_id = ? AND parent_id NOT IN (SELECT id FROM share_cache_visited)`,
+		`DELETE FROM share_cache_entries
+WHERE uid = ? AND share_id = ? AND kind = 'drive#folder'
+  AND file_id NOT IN (SELECT id FROM share_cache_visited)`,
+	} {
+		if _, err := tx.ExecContext(ctx, stmt, uid, shareID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// CountShareCache reports indexed shares, cached directories and cached
+// entries for one user, for the settings totals.
+func (s *Store) CountShareCache(ctx context.Context, uid int) (shares, dirs, entries int64, err error) {
+	err = s.db.QueryRowContext(ctx, `
+SELECT
+  (SELECT COUNT(*) FROM share_cache_state WHERE uid = ?),
+  (SELECT COUNT(*) FROM share_cache_dirs WHERE uid = ?),
+  (SELECT COUNT(*) FROM share_cache_entries WHERE uid = ?)`,
+		uid, uid, uid).Scan(&shares, &dirs, &entries)
+	return shares, dirs, entries, err
+}
