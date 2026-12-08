@@ -1835,6 +1835,13 @@ a.btn-icon {
   height: 40px;
 }
 
+/* 收藏夹索引搜索: the progress / incomplete hint sits above the hits, so it
+   reads as a note on the results rather than on the favourite list. */
+.fav-search-note {
+  margin: 0 0 8px;
+  font-size: 13px;
+}
+
 .fav-table tbody tr:hover {
   background: var(--bg);
 }

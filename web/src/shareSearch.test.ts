@@ -86,6 +86,14 @@ describe('openInitialPath', () => {
     const parent = [node('A'), node('B')]
     expect(openInitialPath(hit('F', 'File', parent), false)).toBe(parent)
   })
+
+  test('a folder hit at the share root is the folder itself', () => {
+    expect(openInitialPath(hit('F', 'Folder', []), true)).toEqual([node('F', 'Folder')])
+  })
+
+  test('a file hit at the share root opens the root', () => {
+    expect(openInitialPath(hit('F', 'File', []), false)).toEqual([])
+  })
 })
 
 function item(id: string, name: string): FileItem {

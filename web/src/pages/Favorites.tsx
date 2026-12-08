@@ -1,17 +1,22 @@
-import { useCallback, useEffect, useState, type MouseEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type MouseEvent } from 'react'
 import StatusBar from '../components/StatusBar'
 import { Link } from 'react-router-dom'
 import { dateText } from '../dates'
-import { ApiError, apiDelete, apiGet, apiPatch, apiPost, basePath } from '../api'
+import { ApiError, apiDelete, apiGet, apiGetQuiet, apiPatch, apiPost, basePath } from '../api'
+import FileTable from '../components/FileTable'
 import ShareBrowser from '../components/ShareBrowser'
 import {
   BookmarkIcon,
+  CheckIcon,
   GlobeIcon,
   RefreshIcon,
   SearchIcon,
   SortIcon,
+  StarIcon,
   TrashIcon,
 } from '../components/icons'
+import { isFolder, type FileItem } from '../files'
+import { openInitialPath, relativePathLabel, type PathNode, type ShareSearchHit } from '../shareSearch'
 import {
   favoriteCountText,
   favoriteSizeText,
@@ -50,6 +55,45 @@ function nameOf(fav: ShareFavorite): string {
   return fav.display_title || fav.title || fav.share_id
 }
 
+// The index status route answers one row per favourite. Progress is meaningful
+// only while that share is crawling; indexed_at stays empty until a complete
+// crawl has stamped it.
+type ShareCacheStatusItem = {
+  share_id: string
+  share_title: string
+  owner: string
+  indexed_at: string
+  attempted_at: string
+  dirs: number
+  entries: number
+  truncated: boolean
+  error: string
+  crawling: boolean
+  folders_done: number
+  entries_done: number
+}
+
+type ShareCacheStatus = {
+  items: ShareCacheStatusItem[]
+  totals: { shares: number; dirs: number; entries: number }
+}
+
+// The search route returns every favourite's hits when no share_id pins it to
+// one share.
+type ShareSearchPage = { items: ShareSearchHit[]; total: number; truncated: boolean }
+
+// hitBadge marks the local state the index already knows about. 视频收藏 wins
+// over 已转存, matching the share browser's own badge.
+function hitBadge(f: FileItem, t: (key: string) => string) {
+  if (f.favorited) {
+    return { icon: <StarIcon size={13} filled />, title: t('share.badge_star'), kind: 'star' as const }
+  }
+  if (f.restored) {
+    return { icon: <CheckIcon size={13} />, title: t('vfav.restored_badge'), kind: 'restored' as const }
+  }
+  return null
+}
+
 function expireText(expireAt: number, forever: string): string {
   // -1 is PikPak's "never expires"; 0 means the response did not say.
   if (expireAt === -1) return forever
@@ -62,16 +106,31 @@ export default function Favorites() {
   const [items, setItems] = useState<ShareFavorite[] | null>(null)
   const [loading, setLoading] = useState(false)
   const [openFav, setOpenFav] = useState<ShareFavorite | null>(null)
+  // openPath is where the share browser lands when a search hit opened it: a
+  // directory hit's own path or a file hit's parent path.
+  const [openPath, setOpenPath] = useState<PathNode[] | null>(null)
   const [adding, setAdding] = useState(false)
   const [newURL, setNewURL] = useState('')
   const [saving, setSaving] = useState(false)
   const [q, setQ] = useState('')
+  // hits holds the index search's rows; null means no search is showing (or
+  // the debounced request has not answered yet).
+  const [hits, setHits] = useState<ShareSearchHit[] | null>(null)
+  // searchFailed separates a failed request from a real "no matches".
+  const [searchFailed, setSearchFailed] = useState(false)
+  // status is the per-favourite indexing state the progress line and the
+  // "results may be incomplete" hint read.
+  const [status, setStatus] = useState<ShareCacheStatus | null>(null)
   const [sortKey, setSortKey] = useState<FavoriteSortKey>('default')
   const [sortDir, setSortDir] = useState<FavoriteSortDir>('asc')
   const [busy, setBusy] = useState(false)
   // Bumped when a share closes: the server started counting it as it was
   // opened, so the list takes a few cached reads before settling.
   const [visitReload, setVisitReload] = useState(0)
+  // Only the latest query may paint: a slower older answer is dropped.
+  const searchSeq = useRef(0)
+  // A status poll never piles up: a read still in flight skips the next tick.
+  const statusBusy = useRef(false)
 
   // The list only reads the totals the server has cached. A share counted
   // for the first time — or recounted a day later — is visited from here, so
@@ -89,9 +148,69 @@ export default function Favorites() {
     }
   }, [])
 
+  // The status read is background information for the search line: a failure
+  // keeps the last numbers instead of raising a toast on every poll.
+  const fetchStatus = useCallback(async () => {
+    if (statusBusy.current) return
+    statusBusy.current = true
+    try {
+      setStatus(await apiGetQuiet<ShareCacheStatus>('share-cache/status'))
+    } catch {
+      // Search still works without the progress hint.
+    } finally {
+      statusBusy.current = false
+    }
+  }, [])
+
   useEffect(() => {
     void load()
-  }, [load])
+    void fetchStatus()
+  }, [load, fetchStatus])
+
+  const crawling = (status?.items ?? []).some((item) => item.crawling)
+
+  // While a share is being indexed the numbers move; poll until every crawl
+  // settles. The effect's cleanup stops the timer when none is crawling and
+  // when the page unmounts.
+  useEffect(() => {
+    if (!crawling) return
+    const timer = window.setInterval(() => {
+      void fetchStatus()
+    }, 2000)
+    return () => window.clearInterval(timer)
+  }, [crawling, fetchStatus])
+
+  // A non-empty q searches every favourite's index: names come from SQLite, so
+  // a hit can live in any share and any folder. The query is debounced, and a
+  // sequence number keeps an older answer from painting over a newer one. The
+  // input clears the old rows as it changes, so this effect only schedules.
+  useEffect(() => {
+    const needle = q.trim()
+    if (!needle) {
+      searchSeq.current++
+      return
+    }
+    const seq = ++searchSeq.current
+    const timer = setTimeout(() => {
+      void (async () => {
+        try {
+          const page = await apiGet<ShareSearchPage>(
+            `share-cache/search?q=${encodeURIComponent(needle)}&limit=500`,
+          )
+          if (seq !== searchSeq.current) return
+          setHits((page.items ?? []).map((hit) => ({ ...hit, id: hit.file_id })))
+        } catch (err) {
+          if (seq !== searchSeq.current) return
+          setHits([])
+          // "No matches" would be a lie: the request itself did not run. The
+          // api layer already raised the toast with the reason.
+          setSearchFailed(true)
+          if (!(err instanceof ApiError)) notifyError((err as Error).message)
+        }
+      })()
+    }, 300)
+    return () => clearTimeout(timer)
+  }, [q])
 
   // Coming back from a share, its count may still be running in the
   // background. Re-read the cache a few times instead of leaving the row
@@ -118,23 +237,20 @@ export default function Favorites() {
     }
   }, [visitReload])
 
-  const shown = sortShareFavorites(
-    (items ?? []).filter((fav) => {
-      if (!q.trim()) return true
-      const needle = q.trim().toLowerCase()
-      return (
-        nameOf(fav).toLowerCase().includes(needle) ||
-        (fav.owner_name || '').toLowerCase().includes(needle) ||
-        fav.share_id.toLowerCase().includes(needle)
-      )
-    }),
-    sortKey,
-    sortDir,
-  )
+  // A non-empty q has become an index search; the favourite table itself is
+  // only shown (and only sorted) while the box is empty.
+  const searched = q.trim() !== ''
+  const shown = sortShareFavorites(items ?? [], sortKey, sortDir)
   const order = shown.map((fav) => String(fav.id))
   const { selected, select, clear } = useFileSelection(order)
   const picked = shown.filter((fav) => selected.has(String(fav.id)))
   const one = picked.length === 1 ? picked[0] : null
+
+  // Progress sums the shares still crawling; the rest report zero. A share
+  // that has never completed a crawl has an empty indexed_at.
+  const foldersDone = (status?.items ?? []).reduce((n, item) => n + (item.crawling ? item.folders_done : 0), 0)
+  const entriesDone = (status?.items ?? []).reduce((n, item) => n + (item.crawling ? item.entries_done : 0), 0)
+  const anyUnindexed = (status?.items ?? []).some((item) => !item.indexed_at)
 
   async function addShare() {
     const url = newURL.trim()
@@ -194,10 +310,39 @@ export default function Favorites() {
   // that view adds or removes the favourite.
   function open(fav: ShareFavorite) {
     setOpenFav(fav)
+    setOpenPath(null)
+  }
+
+  // A search hit opens its own favourite at the hit's location: a directory
+  // hit enters that folder, a file hit opens the folder that holds it. A hit
+  // whose favourite has since been removed has nowhere to go.
+  function openHit(f: FileItem) {
+    const hit = f as ShareSearchHit
+    const fav = (items ?? []).find((item) => item.share_id === hit.share_id)
+    if (!fav) return
+    setOpenFav(fav)
+    setOpenPath(openInitialPath(hit, isFolder(hit)))
+  }
+
+  function closeShare() {
+    setOpenFav(null)
+    setOpenPath(null)
+    void load()
+    void fetchStatus()
+    setVisitReload((n) => n + 1)
+  }
+
+  // The search box drives the index, not a local filter: typing drops the old
+  // hits so the pending state shows instead of the previous query's rows.
+  function changeQuery(value: string) {
+    setQ(value)
+    setHits(null)
+    setSearchFailed(false)
   }
 
   function refresh() {
     void load()
+    void fetchStatus()
   }
 
   if (openFav !== null) {
@@ -208,11 +353,8 @@ export default function Favorites() {
         key={openFav.id}
         favoriteId={openFav.id}
         initialTitle={nameOf(openFav)}
-        onHome={() => {
-          setOpenFav(null)
-          void load()
-          setVisitReload((n) => n + 1)
-        }}
+        initialPath={openPath ?? undefined}
+        onHome={closeShare}
       />
     )
   }
@@ -237,9 +379,9 @@ export default function Favorites() {
           <SearchIcon />
           <input
             type="search"
-            placeholder={t('favorites.filter_placeholder')}
+            placeholder={t('favorites.search_placeholder')}
             value={q}
-            onChange={(e) => setQ(e.target.value)}
+            onChange={(e) => changeQuery(e.target.value)}
           />
         </label>
       </div>
@@ -253,52 +395,58 @@ export default function Favorites() {
           <GlobeIcon />
           {t('favorites.go_search')}
         </Link>
-        <button
-          className="btn-icon"
-          type="button"
-          disabled={!one || busy}
-          onClick={() => one && void rename(one)}
-        >
-          {t('account.rename')}
-        </button>
-        <button
-          className="btn-icon"
-          type="button"
-          disabled={picked.length === 0 || busy}
-          onClick={() => void remove(picked)}
-        >
-          <TrashIcon />
-          {t('common.delete')}
-        </button>
+        {/* Selection, rename and sort belong to the favourite table; a search
+            result is read-only, so they stay out of the way while it shows. */}
+        {!searched && (
+          <>
+            <button
+              className="btn-icon"
+              type="button"
+              disabled={!one || busy}
+              onClick={() => one && void rename(one)}
+            >
+              {t('account.rename')}
+            </button>
+            <button
+              className="btn-icon"
+              type="button"
+              disabled={picked.length === 0 || busy}
+              onClick={() => void remove(picked)}
+            >
+              <TrashIcon />
+              {t('common.delete')}
+            </button>
 
-        <span className="fm-spacer" />
+            <span className="fm-spacer" />
 
-        <label className="fm-pick">
-          <SortIcon />
-          <select
-            value={`${sortKey}:${sortDir}`}
-            onChange={(e) => {
-              const [k, d] = e.target.value.split(':')
-              setSortKey(k as FavoriteSortKey)
-              setSortDir(d as FavoriteSortDir)
-            }}
-            aria-label={t('favorites.sort_label')}
-          >
-            <option value="default:asc">{t('favorites.sort_default')}</option>
-            <option value="name:asc">{t('favorites.col_name')} ↑</option>
-            <option value="name:desc">{t('favorites.col_name')} ↓</option>
-            <option value="owner:asc">{t('favorites.col_owner')} ↑</option>
-            <option value="owner:desc">{t('favorites.col_owner')} ↓</option>
-            <option value="count:desc">{t('favorites.col_count')} ↓</option>
-            <option value="count:asc">{t('favorites.col_count')} ↑</option>
-            <option value="size:desc">{t('favorites.col_size')} ↓</option>
-            <option value="size:asc">{t('favorites.col_size')} ↑</option>
-            <option value="shared:desc">{t('favorites.col_shared')} ↓</option>
-            <option value="shared:asc">{t('favorites.col_shared')} ↑</option>
-            <option value="expire:asc">{t('favorites.col_expire')} ↑</option>
-            <option value="expire:desc">{t('favorites.col_expire')} ↓</option>
-          </select>
-        </label>
+            <label className="fm-pick">
+              <SortIcon />
+              <select
+                value={`${sortKey}:${sortDir}`}
+                onChange={(e) => {
+                  const [k, d] = e.target.value.split(':')
+                  setSortKey(k as FavoriteSortKey)
+                  setSortDir(d as FavoriteSortDir)
+                }}
+                aria-label={t('favorites.sort_label')}
+              >
+                <option value="default:asc">{t('favorites.sort_default')}</option>
+                <option value="name:asc">{t('favorites.col_name')} ↑</option>
+                <option value="name:desc">{t('favorites.col_name')} ↓</option>
+                <option value="owner:asc">{t('favorites.col_owner')} ↑</option>
+                <option value="owner:desc">{t('favorites.col_owner')} ↓</option>
+                <option value="count:desc">{t('favorites.col_count')} ↓</option>
+                <option value="count:asc">{t('favorites.col_count')} ↑</option>
+                <option value="size:desc">{t('favorites.col_size')} ↓</option>
+                <option value="size:asc">{t('favorites.col_size')} ↑</option>
+                <option value="shared:desc">{t('favorites.col_shared')} ↓</option>
+                <option value="shared:asc">{t('favorites.col_shared')} ↑</option>
+                <option value="expire:asc">{t('favorites.col_expire')} ↑</option>
+                <option value="expire:desc">{t('favorites.col_expire')} ↓</option>
+              </select>
+            </label>
+          </>
+        )}
       </div>
 
       {adding && (
@@ -325,7 +473,35 @@ export default function Favorites() {
       )}
 
       <div className="file-body">
-        {items === null || (loading && (items ?? []).length === 0) ? (
+        {searched ? (
+          <>
+            {crawling && (
+              <p className="muted small fav-search-note">
+                {t('favorites.search_indexing')
+                  .replace('{folders}', String(foldersDone))
+                  .replace('{entries}', String(entriesDone))}
+              </p>
+            )}
+            {!crawling && anyUnindexed && (
+              <p className="muted small fav-search-note">{t('favorites.search_incomplete')}</p>
+            )}
+            {searchFailed ? (
+              <p className="muted">{t('favorites.search_failed')}</p>
+            ) : hits === null ? (
+              <p className="muted">{t('common.loading')}</p>
+            ) : hits.length === 0 ? (
+              <p className="muted">{t('favorites.search_empty')}</p>
+            ) : (
+              <FileTable
+                items={hits}
+                onOpen={openHit}
+                badge={(f) => hitBadge(f, t)}
+                pathOf={(f) => relativePathLabel((f as ShareSearchHit).path, [])}
+                shareOf={(f) => (f as ShareSearchHit).share_title}
+              />
+            )}
+          </>
+        ) : items === null || (loading && (items ?? []).length === 0) ? (
           <p className="muted">{t('common.loading')}</p>
         ) : (items ?? []).length === 0 ? (
           <div className="empty-state">
@@ -397,7 +573,7 @@ export default function Favorites() {
         )}
       </div>
 
-      <StatusBar selected={picked.length} total={(items ?? []).length} />
+      <StatusBar selected={searched ? 0 : picked.length} total={searched ? (hits?.length ?? 0) : (items ?? []).length} />
     </section>
   )
 }

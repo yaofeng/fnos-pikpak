@@ -500,6 +500,26 @@ const messages: Record<string, Entry> = {
     'zh-CN': '筛选分享名称或创建者',
     en: 'Filter by name or owner',
   },
+  'favorites.search_placeholder': {
+    'zh-CN': '搜索收藏分享内的文件（& 同时包含，| 任一包含）',
+    en: 'Search files in favorite shares (& all terms, | any term)',
+  },
+  'favorites.search_empty': {
+    'zh-CN': '没有匹配的文件或文件夹。',
+    en: 'No matching files or folders.',
+  },
+  'favorites.search_failed': {
+    'zh-CN': '搜索失败，请稍后重试。',
+    en: 'Search failed. Try again in a moment.',
+  },
+  'favorites.search_indexing': {
+    'zh-CN': '正在为搜索建立索引…（已扫描 {folders} 个文件夹、{entries} 个条目）',
+    en: 'Building the search index… ({folders} folders, {entries} entries scanned)',
+  },
+  'favorites.search_incomplete': {
+    'zh-CN': '部分分享尚未建立索引，搜索结果可能不完整。',
+    en: 'Some shares are not indexed yet, so results may be incomplete.',
+  },
   'favorites.add': { 'zh-CN': '新增收藏', en: 'Add share' },
   'favorites.go_search': { 'zh-CN': '去全网搜索', en: 'Find shares' },
   'favorites.sort_label': { 'zh-CN': '排序', en: 'Sort' },
