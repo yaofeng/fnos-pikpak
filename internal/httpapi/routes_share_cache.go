@@ -151,16 +151,13 @@ func registerShareCacheRoutes(mux *http.ServeMux, deps Deps) {
 			writeError(w, http.StatusInternalServerError, "internal", "清空分享缓存失败")
 			return
 		}
-		if err := deps.Store.ResetShareFavoriteStats(r.Context(), id.UID); err != nil {
-			writeError(w, http.StatusInternalServerError, "internal", "重置分享统计失败")
-			return
-		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	})
 }
 
-// shareCacheSearchItem maps one store hit to the snake_case wire shape. The
-// store structs deliberately carry no JSON tags, so every field is named here.
+// shareCacheSearchItem maps one store hit to the snake_case wire shape.
+// ShareCacheEntry carries no JSON tags (though the fields ShareCacheHit adds
+// do), so every field is named explicitly here.
 func shareCacheSearchItem(hit store.ShareCacheHit) map[string]any {
 	path := make([]map[string]any, 0, len(hit.Path))
 	for _, node := range hit.Path {
@@ -187,16 +184,9 @@ func shareCacheSearchItem(hit store.ShareCacheHit) map[string]any {
 // never attempted has zero-value state fields, and a share not crawling has
 // zero progress.
 func shareCacheStatusItem(fav store.ShareFavorite, st store.ShareCacheState, progress shareCacheProgress) map[string]any {
-	title := strings.TrimSpace(fav.DisplayTitle)
-	if title == "" {
-		title = strings.TrimSpace(fav.Title)
-	}
-	if title == "" {
-		title = fav.ShareID
-	}
 	return map[string]any{
 		"share_id":     fav.ShareID,
-		"share_title":  title,
+		"share_title":  shareCacheTitle(fav, st, fav.ShareID),
 		"owner":        st.Owner,
 		"indexed_at":   st.IndexedAt,
 		"attempted_at": st.AttemptedAt,

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -167,6 +168,38 @@ func TestShareCacheSearchSubtree(t *testing.T) {
 	}
 }
 
+func TestShareCacheSearchLimitClampAndOperators(t *testing.T) {
+	deps, st, _ := newShareCacheRouteDeps(t, newCacheUpstream(t, cacheTreeAnswer))
+	h := NewMux(deps)
+	ctx := context.Background()
+	if _, err := st.AddShareFavorite(ctx, 1000, "VO1", "Share", ""); err != nil {
+		t.Fatalf("add favorite: %v", err)
+	}
+	entries := make([]store.ShareCacheEntry, 0, 501)
+	for i := 0; i < 501; i++ {
+		entries = append(entries, store.ShareCacheEntry{
+			ID: fmt.Sprintf("f%03d", i), Name: fmt.Sprintf("clamp %03d.txt", i), Kind: "drive#file",
+		})
+	}
+	if _, err := st.ReplaceShareCacheDir(ctx, 1000, "VO1", "", time.Now(), true, entries); err != nil {
+		t.Fatalf("replace: %v", err)
+	}
+
+	// limit is capped at 500, and limit+1 still reports the truncation.
+	rec, body := getJSON(t, h, "/api/share-cache/search?share_id=VO1&q=clamp&limit=1000", "1000")
+	items, _ := body["items"].([]any)
+	if rec.Code != http.StatusOK || len(items) != 500 || body["total"] != float64(501) || body["truncated"] != true {
+		t.Fatalf("clamped search = %d items=%d body=%v", rec.Code, len(items), body)
+	}
+
+	// A query of only operators has nothing to match and short-circuits.
+	rec, body = getJSON(t, h, "/api/share-cache/search?share_id=VO1&q=%26%7C", "1000")
+	items, _ = body["items"].([]any)
+	if rec.Code != http.StatusOK || len(items) != 0 || body["total"] != float64(0) || body["truncated"] != false {
+		t.Fatalf("operator-only query = %d %v", rec.Code, body)
+	}
+}
+
 func TestShareCacheStatusReportsProgressAndTotals(t *testing.T) {
 	deps, st, crawler := newShareCacheRouteDeps(t, newCacheUpstream(t, cacheTreeAnswer))
 	h := NewMux(deps)
@@ -183,6 +216,11 @@ func TestShareCacheStatusReportsProgressAndTotals(t *testing.T) {
 	if _, err := st.AddShareFavorite(ctx, 1000, "VO2", "第二分享", ""); err != nil {
 		t.Fatalf("add favorite 2: %v", err)
 	}
+	// Saved without any local title: the indexed state title is the only name
+	// available, and the status route must fall through to it.
+	if _, err := st.AddShareFavorite(ctx, 1000, "VO3", "", ""); err != nil {
+		t.Fatalf("add favorite 3: %v", err)
+	}
 
 	stamp := "2026-12-08T12:00:00Z"
 	if err := st.PutShareCacheState(ctx, 1000, store.ShareCacheState{
@@ -191,6 +229,11 @@ func TestShareCacheStatusReportsProgressAndTotals(t *testing.T) {
 		Dirs: 3, Entries: 9, Truncated: true, Error: "boom",
 	}); err != nil {
 		t.Fatalf("put state: %v", err)
+	}
+	if err := st.PutShareCacheState(ctx, 1000, store.ShareCacheState{
+		ShareID: "VO3", Title: "索引标题", AttemptedAt: stamp,
+	}); err != nil {
+		t.Fatalf("put state 3: %v", err)
 	}
 	if _, err := st.ReplaceShareCacheDir(ctx, 1000, "VO1", "", at, true, []store.ShareCacheEntry{
 		{ID: "d1", Name: "Sub", Kind: "drive#folder"},
@@ -218,7 +261,7 @@ func TestShareCacheStatusReportsProgressAndTotals(t *testing.T) {
 		t.Fatalf("status = %d body=%v", rec.Code, body)
 	}
 	items, _ := body["items"].([]any)
-	if len(items) != 2 {
+	if len(items) != 3 {
 		t.Fatalf("items = %v", body["items"])
 	}
 	byShare := map[string]map[string]any{}
@@ -249,6 +292,10 @@ func TestShareCacheStatusReportsProgressAndTotals(t *testing.T) {
 		if two[key] != want {
 			t.Fatalf("VO2 %s = %v, want %v (item %v)", key, two[key], want, two)
 		}
+	}
+	// Empty local titles fall through to the title the crawl recorded.
+	if three := byShare["VO3"]; three["share_title"] != "索引标题" {
+		t.Fatalf("VO3 share_title = %v, want the indexed state title", three["share_title"])
 	}
 
 	totals, _ := body["totals"].(map[string]any)
@@ -317,6 +364,14 @@ func TestShareCacheRebuildEnqueuesForce(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("put state 2: %v", err)
 	}
+	beforeAll := map[string]string{}
+	for _, shareID := range []string{"VO1", "VO2"} {
+		state, err := st.GetShareCacheState(ctx, 1000, shareID)
+		if err != nil {
+			t.Fatalf("state %s before rebuild: %v", shareID, err)
+		}
+		beforeAll[shareID] = state.AttemptedAt
+	}
 	baseOpen, baseList = up.counts()
 	rec, body = postJSON(t, h, "/api/share-cache/rebuild", "1000", `{}`)
 	if rec.Code != http.StatusOK || body["ok"] != true {
@@ -325,6 +380,16 @@ func TestShareCacheRebuildEnqueuesForce(t *testing.T) {
 	waitForShareCacheIdle(t, crawler, 1000, "VO1", "VO2")
 	if open, list := up.counts(); open == baseOpen && list == baseList {
 		t.Fatalf("forced all rebuild made no upstream call: open=%d list=%d", open, list)
+	}
+	// Both favourites must have been crawled, not just the first one.
+	for _, shareID := range []string{"VO1", "VO2"} {
+		state, err := st.GetShareCacheState(ctx, 1000, shareID)
+		if err != nil {
+			t.Fatalf("state %s after rebuild: %v", shareID, err)
+		}
+		if state.AttemptedAt == beforeAll[shareID] {
+			t.Fatalf("share %s was not re-crawled: attempted_at still %s", shareID, state.AttemptedAt)
+		}
 	}
 }
 
