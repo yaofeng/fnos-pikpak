@@ -69,6 +69,24 @@ func shareCacheKey(uid int, shareID string) string {
 	return strconv.Itoa(uid) + "/" + shareID
 }
 
+// markShareCacheBadges writes the restored / favorited flags of one cached
+// share entry. The badge is a display hint, not the action itself: a failed
+// write is logged and the user's action still succeeds. An empty share or file
+// id (a local/upload source, a malformed row) names nothing to update.
+func markShareCacheBadges(ctx context.Context, deps Deps, uid int, shareID, fileID string, restored, favorited *bool) {
+	if deps.Store == nil {
+		return
+	}
+	shareID = strings.TrimSpace(shareID)
+	fileID = strings.TrimSpace(fileID)
+	if shareID == "" || fileID == "" {
+		return
+	}
+	if err := deps.Store.UpdateShareCacheBadges(ctx, uid, shareID, fileID, restored, favorited); err != nil {
+		logShareCacheIssue(deps, "share cache: update badges", err)
+	}
+}
+
 // shareCacheDue reports whether a share's last attempt is old enough to be
 // retried. A never-attempted share is due; a success and a truncated walk are
 // trusted for a day; a failure backs off for an hour.

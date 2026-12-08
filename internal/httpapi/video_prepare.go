@@ -267,6 +267,10 @@ func reuseRestoredCopy(ctx context.Context, deps Deps, client *pikpak.Client, ui
 // recordRestoredCopy remembers which account's drive file backs the
 // favourite; the list then marks it ✅ and the next play skips the restore.
 func recordRestoredCopy(ctx context.Context, deps Deps, uid int, source videoSource, fileID, accountID string) {
+	// The cache badge belongs to the share file, not the saved favourite: a
+	// restore started from a plain share tab needs it too.
+	restored := true
+	markShareCacheBadges(ctx, deps, uid, source.shareID, source.fileID, &restored, nil)
 	if source.favorite == nil {
 		return
 	}

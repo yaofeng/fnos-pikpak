@@ -280,6 +280,10 @@ func registerShareRoutes(mux *http.ServeMux, deps Deps) {
 				resp["account_id"] = nc.Account.ID
 				resp["account_name"] = accountLabel(nc.Account)
 			}
+			restored := true
+			for _, fileID := range body.FileIDs {
+				markShareCacheBadges(r.Context(), deps, id.UID, shareID, fileID, &restored, nil)
+			}
 			writeJSON(w, http.StatusOK, resp)
 			return
 		}

@@ -75,6 +75,8 @@ func registerVideoFavoriteRoutes(mux *http.ServeMux, deps Deps) {
 			writeError(w, http.StatusInternalServerError, "internal", "保存视频收藏失败")
 			return
 		}
+		favorited := true
+		markShareCacheBadges(r.Context(), deps, id.UID, fav.ShareID, fav.FileID, nil, &favorited)
 		writeJSON(w, http.StatusCreated, fav)
 	})
 
@@ -161,6 +163,9 @@ func registerVideoFavoriteRoutes(mux *http.ServeMux, deps Deps) {
 			return
 		}
 		id, _ := fnos.IdentityFrom(r.Context())
+		// The delete needs the share and file ids to clear the cache badge; a
+		// failed lookup still runs the delete so its 404/500 answers hold.
+		fav, lookupErr := deps.Store.GetVideoFavorite(r.Context(), id.UID, favID)
 		if err := deps.Store.DeleteVideoFavorite(r.Context(), id.UID, favID); err != nil {
 			if errors.Is(err, store.ErrNotFound) {
 				writeError(w, http.StatusNotFound, "favorite_not_found", "收藏不存在")
@@ -168,6 +173,10 @@ func registerVideoFavoriteRoutes(mux *http.ServeMux, deps Deps) {
 			}
 			writeError(w, http.StatusInternalServerError, "internal", "删除收藏失败")
 			return
+		}
+		if lookupErr == nil {
+			favorited := false
+			markShareCacheBadges(r.Context(), deps, id.UID, fav.ShareID, fav.FileID, nil, &favorited)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	})
