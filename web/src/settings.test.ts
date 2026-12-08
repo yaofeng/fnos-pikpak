@@ -1,5 +1,12 @@
 import { describe, expect, test } from 'vitest'
-import { changedSettings, globalSettingKeys, pickSettings, userSettingKeys } from './settings'
+import {
+  cacheSummary,
+  changedSettings,
+  globalSettingKeys,
+  pickSettings,
+  userSettingKeys,
+  type CacheStatusItem,
+} from './settings'
 
 const all = {
   download_concurrency: '3',
@@ -41,5 +48,45 @@ describe('changedSettings', () => {
 
   test('returns nothing when nothing changed', () => {
     expect(changedSettings(all, { ...all })).toEqual({})
+  })
+})
+
+function statusItem(overrides: Partial<CacheStatusItem>): CacheStatusItem {
+  return {
+    share_id: 'S1',
+    share_title: '',
+    owner: '',
+    indexed_at: '',
+    attempted_at: '',
+    dirs: 0,
+    entries: 0,
+    truncated: false,
+    error: '',
+    crawling: false,
+    folders_done: 0,
+    entries_done: 0,
+    ...overrides,
+  }
+}
+
+describe('cacheSummary', () => {
+  test('reads the totals and the latest indexed timestamp', () => {
+    expect(
+      cacheSummary({
+        items: [
+          statusItem({ indexed_at: '2026-12-01T10:00:00Z' }),
+          statusItem({ indexed_at: '' }),
+          statusItem({ indexed_at: '2026-12-03T10:00:00Z' }),
+        ],
+        totals: { shares: 3, dirs: 12, entries: 345 },
+      }),
+    ).toEqual({ shares: 3, dirs: 12, entries: 345, indexedAt: '2026-12-03T10:00:00Z' })
+  })
+
+  test('returns zeros and no timestamp when the status is missing or empty', () => {
+    const zero = { shares: 0, dirs: 0, entries: 0, indexedAt: '' }
+    expect(cacheSummary(undefined)).toEqual(zero)
+    expect(cacheSummary(null)).toEqual(zero)
+    expect(cacheSummary({ items: [], totals: { shares: 0, dirs: 0, entries: 0 } })).toEqual(zero)
   })
 })

@@ -1,9 +1,28 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ApiError, apiDownload, apiDownloadPost, apiGet, apiPut, apiUploadJSON } from '../api'
+import {
+  ApiError,
+  apiDelete,
+  apiDownload,
+  apiDownloadPost,
+  apiGet,
+  apiGetQuiet,
+  apiPost,
+  apiPut,
+  apiUploadJSON,
+} from '../api'
 import { attachPassphrase, isEncryptedBackup, restoreSummary, type RestoreResult } from '../backup'
+import { dateText } from '../dates'
 import { formatSize } from '../files'
 import { askPath, hostAvailable, pickDirectory } from '../fnosSdk'
-import { changedSettings, globalSettingKeys, pickSettings, userSettingKeys, type SettingValues } from '../settings'
+import {
+  cacheSummary,
+  changedSettings,
+  globalSettingKeys,
+  pickSettings,
+  userSettingKeys,
+  type CacheStatus,
+  type SettingValues,
+} from '../settings'
 import { AccountSection } from '../components/AccountSection'
 import { errorText, getLang, makeT } from '../i18n'
 import { notify, notifyError } from '../toast'
@@ -31,6 +50,9 @@ type Diag = {
   granted_folders: number
   fnos_available: boolean
 }
+
+// Import summary for POST /api/share-cache/import.
+type CacheImportResult = { shares: number; dirs: number; entries: number; skipped: number }
 
 // Option labels are i18n keys, resolved with the page's t at render time.
 const conflictOptions = [
@@ -96,6 +118,14 @@ export default function Settings() {
   const [pendingBackup, setPendingBackup] = useState<{ text: string } | null>(null)
   const [importPass, setImportPass] = useState('')
   const backupFile = useRef<HTMLInputElement>(null)
+  // Share index cache: status is background information, so a failed read
+  // shows zeros instead of raising a toast on every visit.
+  const [cacheStatus, setCacheStatus] = useState<CacheStatus | null>(null)
+  const [cacheBusy, setCacheBusy] = useState('')
+  const cacheFile = useRef<HTMLInputElement>(null)
+  // A status poll never piles up: a read still in flight skips the next tick.
+  const cachePoll = useRef<number | null>(null)
+  const cachePollBusy = useRef(false)
   // Baseline = what the server currently holds, so a save only sends edits.
   const baseline = useRef<{ global: SettingValues; user: SettingValues }>({ global: {}, user: {} })
 
@@ -106,8 +136,9 @@ export default function Settings() {
       apiGet<SettingValues>('user-settings'),
       apiGet<{ items: Folder[] }>('fs/folders'),
       apiGet<Diag>('diag'),
+      apiGetQuiet<CacheStatus>('share-cache/status'),
     ])
-    const [gotMe, gotGlobal, gotUser, gotFolders, gotDiag] = results
+    const [gotMe, gotGlobal, gotUser, gotFolders, gotDiag, gotCache] = results
     if (gotMe.status === 'fulfilled') setMe(gotMe.value)
     if (gotGlobal.status === 'fulfilled') {
       setGlobalSettings(gotGlobal.value)
@@ -119,11 +150,51 @@ export default function Settings() {
     }
     if (gotFolders.status === 'fulfilled') setFolders(gotFolders.value.items ?? [])
     if (gotDiag.status === 'fulfilled') setDiag(gotDiag.value)
+    // A failed status read must not break the page: the card reads as an
+    // empty cache rather than keeping numbers that may no longer be true.
+    setCacheStatus(gotCache.status === 'fulfilled' ? gotCache.value : null)
   }, [])
 
   useEffect(() => {
     void load()
   }, [load])
+
+  const stopCachePoll = useCallback(() => {
+    if (cachePoll.current !== null) {
+      window.clearInterval(cachePoll.current)
+      cachePoll.current = null
+    }
+  }, [])
+
+  // The rebuild runs in the background, so the card follows it with a quiet
+  // status read until every share has stopped crawling.
+  const pollCacheStatus = useCallback(async () => {
+    if (cachePollBusy.current) return
+    cachePollBusy.current = true
+    try {
+      const next = await apiGetQuiet<CacheStatus>('share-cache/status')
+      setCacheStatus(next)
+      if (!next.items.some((item) => item.crawling)) {
+        stopCachePoll()
+        setCacheBusy('')
+      }
+    } catch {
+      // A failed poll ends the wait; the numbers already on screen stay.
+      stopCachePoll()
+      setCacheBusy('')
+    } finally {
+      cachePollBusy.current = false
+    }
+  }, [stopCachePoll])
+
+  const startCachePoll = useCallback(() => {
+    stopCachePoll()
+    void pollCacheStatus()
+    cachePoll.current = window.setInterval(() => void pollCacheStatus(), 2000)
+  }, [pollCacheStatus, stopCachePoll])
+
+  // The timer must not outlive the page.
+  useEffect(() => stopCachePoll, [stopCachePoll])
 
   // One 保存 button covers the whole page: each scope is sent only when one of
   // its keys changed, so a save never rewrites settings the user did not touch.
@@ -276,6 +347,89 @@ export default function Settings() {
     setImportPass('')
   }
 
+  async function exportCache() {
+    setCacheBusy('export')
+    try {
+      const { blob, filename } = await apiDownload('share-cache/export')
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = filename
+      link.style.display = 'none'
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      // Revoking immediately can cancel the save in some browsers.
+      setTimeout(() => URL.revokeObjectURL(url), 1000)
+      notify(t('cache.exported').replace('{name}', filename), 'info')
+    } catch (e) {
+      if (!(e instanceof ApiError)) notifyError((e as Error).message)
+    } finally {
+      setCacheBusy('')
+    }
+  }
+
+  async function importCacheFile(text: string) {
+    setCacheBusy('import')
+    try {
+      const result = await apiUploadJSON<CacheImportResult>('share-cache/import', text)
+      notify(
+        t('cache.imported')
+          .replace('{shares}', String(result.shares))
+          .replace('{dirs}', String(result.dirs))
+          .replace('{entries}', String(result.entries)),
+        'info',
+      )
+      // The imported rows replace the status the card was showing.
+      await load()
+    } catch (e) {
+      if (!(e instanceof ApiError)) notifyError((e as Error).message)
+    } finally {
+      setCacheBusy('')
+    }
+  }
+
+  function onCacheFilePicked(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0]
+    // Clear the input so picking the same file again still fires a change.
+    e.target.value = ''
+    if (!file) return
+    void (async () => {
+      try {
+        await importCacheFile(await file.text())
+      } catch (e) {
+        if (!(e instanceof ApiError)) notifyError((e as Error).message)
+      }
+    })()
+  }
+
+  async function rebuildCache() {
+    setCacheBusy('rebuild')
+    try {
+      await apiPost('share-cache/rebuild', {})
+      notify(t('cache.rebuild_started'), 'info')
+      startCachePoll()
+    } catch (e) {
+      if (!(e instanceof ApiError)) notifyError((e as Error).message)
+      setCacheBusy('')
+    }
+  }
+
+  async function clearCache() {
+    if (!window.confirm(t('cache.clear_confirm'))) return
+    setCacheBusy('clear')
+    try {
+      await apiDelete('share-cache')
+      stopCachePoll()
+      notify(t('cache.cleared'), 'info')
+      await load()
+    } catch (e) {
+      if (!(e instanceof ApiError)) notifyError((e as Error).message)
+    } finally {
+      setCacheBusy('')
+    }
+  }
+
   function editUser(key: string, value: string) {
     setUserSettings((prev) => ({ ...prev, [key]: value }))
   }
@@ -287,6 +441,16 @@ export default function Settings() {
   const dirty =
     Object.keys(changedSettings(baseline.current.user, pickSettings(userSettings, userSettingKeys))).length > 0 ||
     Object.keys(changedSettings(baseline.current.global, pickSettings(globalSettings, globalSettingKeys))).length > 0
+
+  const cache = cacheSummary(cacheStatus)
+  const cacheCrawling = (cacheStatus?.items ?? []).some((item) => item.crawling)
+  let cacheFoldersDone = 0
+  let cacheEntriesDone = 0
+  for (const item of cacheStatus?.items ?? []) {
+    if (!item.crawling) continue
+    cacheFoldersDone += item.folders_done
+    cacheEntriesDone += item.entries_done
+  }
 
   return (
     <>
@@ -519,6 +683,51 @@ export default function Settings() {
           </div>
         )}
         <p className="muted small">{t('backup.warning')}</p>
+      </section>
+
+      <section className="card">
+        <div className="card-header">
+          <h2>{t('cache.title')}</h2>
+        </div>
+        <p className="muted">{t('cache.hint')}</p>
+        <dl className="kv">
+          <dt>{t('cache.shares')}</dt>
+          <dd>{cache.shares}</dd>
+          <dt>{t('cache.dirs')}</dt>
+          <dd>{cache.dirs}</dd>
+          <dt>{t('cache.entries')}</dt>
+          <dd>{cache.entries}</dd>
+          <dt>{t('cache.last_indexed')}</dt>
+          <dd>{cache.indexedAt ? dateText(cache.indexedAt) : t('cache.never')}</dd>
+        </dl>
+        {cacheCrawling && (
+          <p className="muted small">
+            {t('cache.indexing')
+              .replace('{folders}', String(cacheFoldersDone))
+              .replace('{entries}', String(cacheEntriesDone))}
+          </p>
+        )}
+        <div className="actions">
+          <button type="button" disabled={cacheBusy !== ''} onClick={() => void exportCache()}>
+            {t('cache.export')}
+          </button>
+          <button type="button" disabled={cacheBusy !== ''} onClick={() => cacheFile.current?.click()}>
+            {t('cache.import')}
+          </button>
+          <button type="button" disabled={cacheBusy !== ''} onClick={() => void rebuildCache()}>
+            {t('cache.rebuild')}
+          </button>
+          <button type="button" disabled={cacheBusy !== ''} onClick={() => void clearCache()}>
+            {t('cache.clear')}
+          </button>
+          <input
+            ref={cacheFile}
+            type="file"
+            accept="application/json,.json"
+            style={{ display: 'none' }}
+            onChange={onCacheFilePicked}
+          />
+        </div>
       </section>
 
       <section className="card">

@@ -32,3 +32,60 @@ export function changedSettings(current: SettingValues, next: SettingValues): Se
   }
   return out
 }
+
+// CacheStatus mirrors GET /api/share-cache/status: one row per favourite plus
+// the totals the settings card and the favourites page both read.
+export type CacheStatusItem = {
+  share_id: string
+  share_title: string
+  owner: string
+  indexed_at: string
+  attempted_at: string
+  dirs: number
+  entries: number
+  truncated: boolean
+  error: string
+  crawling: boolean
+  folders_done: number
+  entries_done: number
+}
+
+export type CacheStatus = {
+  items: CacheStatusItem[]
+  totals: { shares: number; dirs: number; entries: number }
+}
+
+export type CacheSummary = {
+  shares: number
+  dirs: number
+  entries: number
+  indexedAt: string
+}
+
+// laterIndexedAt keeps the newest non-empty stamp. Parsed times decide when
+// both sides parse; an unreadable value falls back to lexicographic order so a
+// status row with an odd timestamp still cannot hide a plain ISO one.
+function laterIndexedAt(current: string, candidate: string): string {
+  if (!candidate) return current
+  if (!current) return candidate
+  const a = Date.parse(current)
+  const b = Date.parse(candidate)
+  if (!Number.isNaN(a) && !Number.isNaN(b)) return b >= a ? candidate : current
+  return candidate > current ? candidate : current
+}
+
+// cacheSummary condenses the status route into the numbers the settings card
+// shows. A missing or failed status reads as an empty cache, never a crash.
+export function cacheSummary(status: CacheStatus | null | undefined): CacheSummary {
+  if (!status?.totals) return { shares: 0, dirs: 0, entries: 0, indexedAt: '' }
+  let indexedAt = ''
+  for (const item of status.items ?? []) {
+    indexedAt = laterIndexedAt(indexedAt, item?.indexed_at ?? '')
+  }
+  return {
+    shares: status.totals.shares ?? 0,
+    dirs: status.totals.dirs ?? 0,
+    entries: status.totals.entries ?? 0,
+    indexedAt,
+  }
+}

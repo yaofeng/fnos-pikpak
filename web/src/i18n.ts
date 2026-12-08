@@ -211,6 +211,37 @@ const messages: Record<string, Entry> = {
     en: 'A full backup contains account credentials and the app key. Keep it safe.',
   },
 
+  // ---- 分享索引缓存 / Share index cache ----
+  'cache.title': { 'zh-CN': '分享索引缓存', en: 'Share index cache' },
+  'cache.hint': {
+    'zh-CN': '分享目录与文件索引保存在 NAS 的 SQLite 中；可导出 JSON 备份或迁移。',
+    en: 'Folder and file index for share favorites lives in SQLite on the NAS. Export it as JSON to back up or move it.',
+  },
+  'cache.shares': { 'zh-CN': '已索引分享', en: 'Indexed shares' },
+  'cache.dirs': { 'zh-CN': '目录', en: 'Folders' },
+  'cache.entries': { 'zh-CN': '文件条目', en: 'Entries' },
+  'cache.last_indexed': { 'zh-CN': '最近索引', en: 'Last indexed' },
+  'cache.never': { 'zh-CN': '尚未索引', en: 'Never' },
+  'cache.export': { 'zh-CN': '导出缓存', en: 'Export cache' },
+  'cache.import': { 'zh-CN': '导入缓存', en: 'Import cache' },
+  'cache.rebuild': { 'zh-CN': '立即重建索引', en: 'Rebuild index' },
+  'cache.clear': { 'zh-CN': '清空缓存', en: 'Clear cache' },
+  'cache.clear_confirm': {
+    'zh-CN': '清空后收藏夹的“总文件数/总大小”会回到待计数状态。继续？',
+    en: "Clearing resets the favorites' file totals to pending. Continue?",
+  },
+  'cache.exported': { 'zh-CN': '已导出 {name}', en: 'Exported {name}' },
+  'cache.imported': {
+    'zh-CN': '已导入 {shares} 个分享、{dirs} 个目录、{entries} 个条目',
+    en: 'Imported {shares} shares, {dirs} folders, {entries} entries',
+  },
+  'cache.rebuild_started': { 'zh-CN': '已开始重建分享索引', en: 'Share index rebuild started' },
+  'cache.cleared': { 'zh-CN': '已清空分享索引缓存', en: 'Share index cache cleared' },
+  'cache.indexing': {
+    'zh-CN': '正在索引：{folders} 个目录，{entries} 个条目',
+    en: 'Indexing: {folders} folders, {entries} entries',
+  },
+
   // ---- 共享文件夹 / Shared folders ----
   'folders.title': { 'zh-CN': '已授权的共享文件夹', en: 'Authorized shared folders' },
   'folders.count': { 'zh-CN': '{n} 个', en: '{n}' },
