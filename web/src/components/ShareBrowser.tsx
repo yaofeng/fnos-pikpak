@@ -3,12 +3,12 @@ import { apiDelete, apiGet, apiGetQuiet, apiPost, basePath, ApiError } from '../
 import { accountLabel } from '../accounts'
 import { useAccounts } from '../AccountContext'
 import { downloadErrorMessage, queueDownloads, type DownloadItem } from '../downloads'
-import { readDir, writeDir } from '../dirCache'
 import { reopenKey, shouldSkipReopen } from '../reopen'
 import { iinaURL } from '../iina'
 import { waitForVideoJob } from '../videoPrepare'
 import { filterFiles, isFolder, isVideo, sortFiles, thumbPath, type FileItem, type SortDir, type SortKey } from '../files'
-import { onlyFolderEntry, shareBadgeKind, shareDirKey } from '../shares'
+import { openInitialPath, relativePathLabel, stackFromInitialPath, type PathNode, type ShareSearchHit } from '../shareSearch'
+import { onlyFolderEntry, shareBadgeKind } from '../shares'
 import { getLang, makeT } from '../i18n'
 import { notify, notifyError } from '../toast'
 import { useFileSelection } from '../useFileSelection'
@@ -62,23 +62,9 @@ type Crumb = { id: string; name: string }
 
 export type ShareState = { title: string; passCode: string; protected: boolean; owner: string }
 
-// ShareCacheEntry is the dirCache shape for one share folder's listing. The
-// root entry doubles as the share's hydration record: open() rebuilds the
-// whole browser from it (share meta, protected flag, stepped-through root),
-// so those fields ride along on the root and a protected share's revisit can
-// paint instantly before its shorter-lived server session is re-checked.
-// Folder entries need only items and token.
-type ShareCacheEntry = {
-  items: FileItem[] | null
-  token: string
-  shareId?: string
-  title?: string
-  owner?: string
-  protected?: boolean
-  rootSkipped?: boolean
-  skipId?: string
-  skipName?: string
-}
+// ShareSearchPage is the server subtree search: hits for the name, plus how
+// many matched before the limit cut the page short.
+type ShareSearchPage = { items: ShareSearchHit[]; total: number; truncated: boolean }
 
 // shareBadge marks the videos the app already knows. 已收藏 wins over
 // 已转存: see shareBadgeKind.
@@ -101,6 +87,7 @@ export default function ShareBrowser({
   onState,
   onTitle,
   onHome,
+  initialPath,
 }: {
   url?: string
   favoriteId?: number
@@ -108,6 +95,9 @@ export default function ShareBrowser({
   // initialPassCode reopens a share whose tab was switched away: the code was
   // already typed and accepted, so asking for it again would be churn.
   initialPassCode?: string
+  // initialPath opens the share straight onto a folder (the ancestor path
+  // within the share); it is consumed by the first successful open only.
+  initialPath?: PathNode[]
   onState?: (state: ShareState) => void
   onTitle?: (title: string) => void
   // onHome adds a home button that leaves the share for its host page, the
@@ -139,7 +129,10 @@ export default function ShareBrowser({
   const [favoriteID, setFavoriteID] = useState(favoriteId ?? 0)
 
   // The toolbars follow 我的文件: a local filter, a sort key, and the view.
+  // q is now a server-side subtree search; hits holds its rows and null means
+  // no search is showing (or the debounced request has not answered yet).
   const [q, setQ] = useState('')
+  const [hits, setHits] = useState<ShareSearchHit[] | null>(null)
   const [sortKey, setSortKey] = useState<SortKey>('name')
   const [sortDir, setSortDir] = useState<SortDir>('asc')
   const [view, setView] = useState<'list' | 'grid'>('grid')
@@ -155,59 +148,20 @@ export default function ShareBrowser({
   const rememberedCode = useRef(initialPassCode ?? '')
   rememberedCode.current = initialPassCode ?? rememberedCode.current
 
-  // Cache keys are per share and per folder; the source tells shares apart the
-  // way the open URL does (favourite id, else the raw url).
-  const cacheSource = favoriteId ? String(favoriteId) : (url ?? '')
-  // stackRef mirrors the crumb stack for code that settles late (the
-  // protected-share revalidate): it compares the depth it fired at against
-  // the depth now, and only rewrites the view when the user has not moved.
-  const stackRef = useRef(stack)
-  stackRef.current = stack
-  // reqId orphans listing requests a cache hit superseded: their late
+  // initialPath is a one-shot entry point: the first successful open consumes
+  // it, so a later refresh or pass-code open starts from the share's own root.
+  const initialPathApplied = useRef(false)
+  // searchSeq orphans stale search answers: only the latest query may paint.
+  const searchSeq = useRef(0)
+  // reqId orphans listing requests a newer view superseded: their late
   // responses must never paint over the rows a newer view already chose.
   const reqId = useRef(0)
 
   const open = useCallback(
     async (code: string, opts?: { force?: boolean }) => {
-      const rootKey = shareDirKey(cacheSource, '')
-      if (!opts?.force) {
-        // A fresh root entry rebuilds the whole browser with zero requests:
-        // the rows a previous visit fetched are this visit's rows. A
-        // protected share re-checks its shorter-lived server session behind
-        // the cached view; see revalidate. Only a fresh entry hydrates — a
-        // stale one falls through to the API flow, so a day-old listing can
-        // never pose as current, and a pass-form flow is never clobbered.
-        const cached = readDir<ShareCacheEntry>(rootKey)
-        if (cached?.fresh) {
-          const entry = cached.entry.value
-          const name = entry.title || fallbackTitle.current || t('share.fallback_title')
-          setShareId(entry.shareId ?? '')
-          setTitle(name)
-          setOwner(entry.owner ?? '')
-          setNeedPass(false)
-          setPassCode(code)
-          if (entry.rootSkipped && entry.skipId) {
-            // The root was a single folder: step through it again, its own
-            // listing replaying through the same cache-first loadFolder.
-            setItems(null)
-            setStack([{ id: entry.skipId, name: entry.skipName ?? '' }])
-            setRootSkipped(true)
-            void loadFolder(entry.skipId, entry.shareId ?? '')
-          } else {
-            setItems(entry.items ?? [])
-            setStack([])
-            setRootSkipped(false)
-            setQ('')
-          }
-          callbacks.current.onState?.({ title: name, passCode: code, protected: entry.protected ?? false, owner: entry.owner ?? '' })
-          callbacks.current.onTitle?.(name)
-          if (entry.protected) void revalidate(code)
-          return
-        }
-      }
-      // The API path owns the view from here: orphan any listing request a
-      // previous view left in flight, so its response cannot land after the
-      // refetch and paint subfolder rows over the fresh root.
+      // Orphan any listing request a previous view left in flight, so its
+      // response cannot land after the refetch and paint subfolder rows over
+      // the fresh root.
       reqId.current++
       setOpening(true)
       try {
@@ -215,35 +169,31 @@ export default function ShareBrowser({
           ? `share?favorite_id=${favoriteId}`
           : `share?url=${encodeURIComponent(url ?? '')}`
         const suffix = !favoriteId && code ? `&pass_code=${encodeURIComponent(code)}` : ''
+        const force = opts?.force ? '&refresh=1' : ''
         // Opening a protected share answers pass_code_required first: that is
         // the form, not a failure to shout about.
-        const info = await apiGetQuiet<ShareInfo>(base + suffix)
+        const info = await apiGetQuiet<ShareInfo>(base + suffix + force)
         const name = info.title || fallbackTitle.current || t('share.fallback_title')
         const rootItems = info.items ?? []
         // A root that is a single folder is stepped through: the browser
         // opens that folder and offers no way back to the level above it.
         const skip = onlyFolderEntry(rootItems, info.next_page_token ?? '')
-        // Write through before painting: the next revisit hydrates from this
-        // entry, meta and skip shape included.
-        writeDir<ShareCacheEntry>(rootKey, {
-          items: skip ? null : rootItems,
-          token: info.next_page_token ?? '',
-          shareId: info.share_id,
-          title: name,
-          owner: info.owner ?? '',
-          protected: info.protected,
-          rootSkipped: Boolean(skip),
-          skipId: skip?.id,
-          skipName: skip?.name,
-        })
+        const skipNode = skip ? { id: skip.id, name: skip.name } : null
+        // initialPath is consumed by this first successful open: a later
+        // refresh of the same mounted share starts where the share root says.
+        const firstOpen = !initialPathApplied.current
+        initialPathApplied.current = true
+        const initial = firstOpen ? stackFromInitialPath(initialPath ?? [], skipNode) : []
+        const entry = initial.length ? initial : skipNode ? [skipNode] : []
         setShareId(info.share_id)
         setTitle(name)
         setOwner(info.owner ?? '')
-        setItems(skip ? null : rootItems)
-        setStack(skip ? [{ id: skip.id, name: skip.name }] : [])
-        setRootSkipped(Boolean(skip))
+        setItems(entry.length ? null : rootItems)
+        setStack(entry)
+        setRootSkipped(Boolean(skipNode && entry.length > 0 && entry[0].id === skipNode.id))
         setQ('')
-        if (skip) void loadFolder(skip.id, info.share_id, { force: opts?.force })
+        setHits(null)
+        if (entry.length) void loadFolder(entry[entry.length - 1].id, info.share_id, { force: opts?.force })
         setNeedPass(false)
         setPassCode(code)
         callbacks.current.onState?.({ title: name, passCode: code, protected: info.protected, owner: info.owner ?? '' })
@@ -265,7 +215,7 @@ export default function ShareBrowser({
         setOpening(false)
       }
     },
-    [url, favoriteId, cacheSource],
+    [url, favoriteId, initialPath],
   )
 
   // An Activity re-show reruns this effect with the share unchanged: the key
@@ -282,59 +232,23 @@ export default function ShareBrowser({
     void open(rememberedCode.current)
   }, [open, url, favoriteId])
 
-  // dirKey names the cache slot of whatever folder the given stack shows:
-  // its top crumb, or the share root when the stack is empty. The
-  // stepped-through root keeps its skip folder as stack[0], so the pairing
-  // of rootSkipped with a non-empty stack always holds.
-  function dirKey(of: Crumb[]): string {
-    return of.length
-      ? shareDirKey(cacheSource, of[of.length - 1].id)
-      : shareDirKey(cacheSource, '')
-  }
-
-  // writeItems stores one folder's listing. The root entry doubles as the
-  // hydration record (share meta, protected, rootSkipped), so a root rewrite
-  // merges over that meta instead of dropping it.
-  function writeItems(key: string, rows: FileItem[]) {
-    const prev = key === dirKey([]) ? readDir<ShareCacheEntry>(key)?.entry.value : undefined
-    writeDir<ShareCacheEntry>(key, { ...prev, items: rows, token: '' })
-  }
-
   async function loadFolder(parentId: string, sid = shareId, opts?: { force?: boolean }) {
-    const key = shareDirKey(cacheSource, parentId)
-    // force skips the replay and fetches outright, so a 刷新 that already
-    // refetched the root cannot then show a day-old skip folder from the
-    // cache — the refreshed listing must be the fetched one.
-    if (!opts?.force) {
-      const cached = readDir<ShareCacheEntry>(key)
-      if (cached) {
-        // A hit repaints outright and settles the loading flag an orphaned
-        // request was still holding: a replay never spins. A stale one gets a
-        // quiet refresh behind the replayed rows; a fresh one is done.
-        reqId.current++
-        setLoading(false)
-        setItems(cached.entry.value.items ?? [])
-        setQ('')
-        if (!cached.fresh) void refreshFolder(key, parentId, sid, reqId.current)
-        return
-      }
-    }
     const id = ++reqId.current
     setLoading(true)
     try {
+      const refresh = opts?.force ? '&refresh=1' : ''
       const page = await apiGet<SharePage>(
-        `share/files?share_id=${encodeURIComponent(sid)}&parent_id=${encodeURIComponent(parentId)}`,
+        `share/files?share_id=${encodeURIComponent(sid)}&parent_id=${encodeURIComponent(parentId)}${refresh}`,
       )
       if (id !== reqId.current) return
       setItems(page.items ?? [])
       setQ('')
-      writeItems(key, page.items ?? [])
+      setHits(null)
     } catch (err) {
       if (id !== reqId.current) return
       if (err instanceof ApiError && err.code === 'share_session_missing') {
         // The server forgot the session (restart): reopen with the code that
-        // already worked, straight to the API so a fresh cache entry cannot
-        // stand in for the session the server just lost.
+        // already worked, straight to the API to rebuild it.
         void open(passCode, { force: true })
         return
       }
@@ -344,86 +258,37 @@ export default function ShareBrowser({
     }
   }
 
-  // refreshFolder is the stale-hit background refresh: the replayed rows
-  // stay on screen, one quiet request replaces them and the cache entry
-  // behind them, and a failure only toasts — the replayed rows stand. It
-  // never touches the loading flag, so the replay never blinks.
-  async function refreshFolder(key: string, parentId: string, sid: string, id: number) {
-    try {
-      const page = await apiGet<SharePage>(
-        `share/files?share_id=${encodeURIComponent(sid)}&parent_id=${encodeURIComponent(parentId)}`,
-      )
-      if (id !== reqId.current) return
-      setItems(page.items ?? [])
-      writeItems(key, page.items ?? [])
-    } catch (err) {
-      if (id !== reqId.current) return
-      if (err instanceof ApiError && err.code === 'share_session_missing') {
-        void open(passCode, { force: true })
-        return
-      }
-      if (!(err instanceof ApiError)) notifyError((err as Error).message)
+  // In-share search asks the server's subtree index: names come from SQLite,
+  // so a hit can live in any folder below the one on screen. The query is
+  // debounced, and a sequence number keeps an older answer from painting over
+  // a newer one.
+  useEffect(() => {
+    const needle = q.trim()
+    if (!needle || !shareId) {
+      searchSeq.current++
+      setHits(null)
+      return
     }
-  }
-
-  // revalidate re-checks a protected share's server session behind the
-  // cached view: the session lives about two hours, the cache a day, so a
-  // revisit can paint rows on a session the server already dropped. Success
-  // refreshes the root cache entry always, and the displayed meta and rows
-  // only while the user stands where they were when it fired — a navigation
-  // in between freezes the display, cache only. A pass-code answer reopens
-  // the form; any other failure is swallowed: the view is cached data, and
-  // an error toast about a check the user never asked for would be noise.
-  async function revalidate(code: string) {
-    const base = favoriteId
-      ? `share?favorite_id=${favoriteId}`
-      : `share?url=${encodeURIComponent(url ?? '')}`
-    const suffix = !favoriteId && code ? `&pass_code=${encodeURIComponent(code)}` : ''
-    const depth = stackRef.current.length
-    try {
-      const info = await apiGetQuiet<ShareInfo>(base + suffix)
-      const name = info.title || fallbackTitle.current || t('share.fallback_title')
-      const rootItems = info.items ?? []
-      const skip = onlyFolderEntry(rootItems, info.next_page_token ?? '')
-      writeDir<ShareCacheEntry>(shareDirKey(cacheSource, ''), {
-        items: skip ? null : rootItems,
-        token: info.next_page_token ?? '',
-        shareId: info.share_id,
-        title: name,
-        owner: info.owner ?? '',
-        protected: info.protected,
-        rootSkipped: Boolean(skip),
-        skipId: skip?.id,
-        skipName: skip?.name,
-      })
-      if (stackRef.current.length !== depth) return
-      setShareId(info.share_id)
-      setTitle(name)
-      setOwner(info.owner ?? '')
-      callbacks.current.onState?.({ title: name, passCode: code, protected: info.protected, owner: info.owner ?? '' })
-      callbacks.current.onTitle?.(name)
-      if (skip) {
-        // The root turned into a single folder while the user stood on it:
-        // step through, exactly as a fresh open would.
-        setItems(null)
-        setStack([{ id: skip.id, name: skip.name }])
-        setRootSkipped(true)
-        void loadFolder(skip.id, info.share_id)
-      } else {
-        setItems(rootItems)
-        setRootSkipped(false)
-      }
-    } catch (err) {
-      const c = err instanceof ApiError ? err.code : ''
-      if (c === 'pass_code_required' || c === 'pass_code_wrong') {
-        setNeedPass(true)
-        // The quiet read raises no toast of its own: a wrong remembered code
-        // needs the reason spoken, while an expired session (required) just
-        // reopens the form.
-        if (c === 'pass_code_wrong') notifyError((err as Error).message)
-      }
-    }
-  }
+    const seq = ++searchSeq.current
+    const folderId = stack.length ? stack[stack.length - 1].id : ''
+    setHits(null)
+    const timer = setTimeout(() => {
+      void (async () => {
+        try {
+          const page = await apiGet<ShareSearchPage>(
+            `share-cache/search?share_id=${encodeURIComponent(shareId)}&folder_id=${encodeURIComponent(folderId)}&q=${encodeURIComponent(needle)}&limit=500`,
+          )
+          if (seq !== searchSeq.current) return
+          setHits((page.items ?? []).map((h) => ({ ...h, id: h.file_id })))
+        } catch (err) {
+          if (seq !== searchSeq.current) return
+          setHits([])
+          if (!(err instanceof ApiError)) notifyError((err as Error).message)
+        }
+      })()
+    }, 300)
+    return () => clearTimeout(timer)
+  }, [q, shareId, stack])
 
   function enter(f: FileItem) {
     setStack((prev) => [...prev, { id: f.id, name: f.name }])
@@ -442,8 +307,30 @@ export default function ShareBrowser({
   // Shared (reusing one already there) and play that. 预览 stays the explicit
   // toolbar button.
   function openFile(f: FileItem) {
+    if (q.trim()) {
+      // A search row opens where the file lives, not the file itself: a
+      // folder hit enters it, a file hit shows its parent folder. Starting a
+      // preview or play from search is Task 10's type-aware behaviour.
+      openSearchHit(f as ShareSearchHit)
+      return
+    }
     if (isFolder(f)) enter(f)
     else void fullPlay(f)
+  }
+
+  // openSearchHit lands the browser on a search hit's location: the folder
+  // itself for a directory hit, the parent folder for a file. The rows then
+  // come from the regular folder listing.
+  function openSearchHit(hit: ShareSearchHit) {
+    const folder = isFolder(hit)
+    const next = openInitialPath(hit, folder)
+    // Invalidate any search answer still in flight, then leave search mode
+    // before the folder load clears it too.
+    searchSeq.current++
+    setQ('')
+    setHits(null)
+    setStack(next)
+    void loadFolder(folder ? hit.file_id : next.length ? next[next.length - 1].id : '')
   }
 
   // handToIINA opens the external player with the original link the server
@@ -476,7 +363,13 @@ export default function ShareBrowser({
     }
   }
 
-  const shown = sortFiles(filterFiles(items ?? [], q, 'all'), sortKey, sortDir)
+  const searched = q.trim() !== ''
+  // While a search is showing, its server hits are the rows (an empty list
+  // until the debounced answer arrives); otherwise the loaded folder, filtered
+  // locally as before.
+  const shown = searched
+    ? sortFiles(hits ?? [], sortKey, sortDir)
+    : sortFiles(filterFiles(items ?? [], q, 'all'), sortKey, sortDir)
   const { ids, selected, select, clear: clearSelection } = useFileSelection(shown.map((f) => f.id))
 
   const picked = shown.filter((f) => selected.has(f.id))
@@ -516,11 +409,6 @@ export default function ShareBrowser({
   // share staying available.
   async function fullPlay(f: FileItem) {
     if (isFolder(f)) return
-    // The folder whose rows the badge belongs to: if the user navigates away
-    // before the prepare job finishes, neither the paint nor the cache write
-    // may follow them into another folder's listing.
-    const dir = stack
-    const rows = items ?? []
     setBusy('prepare')
     notify(t('vfav.restoring'), 'info')
     try {
@@ -533,12 +421,9 @@ export default function ShareBrowser({
       })
       if (!job.stream_url) throw new Error(t('vfav.prepare_no_stream'))
       // The copy now sits in Pack From Shared, so the tile earns its check
-      // without another listing. The cache write stays put only while the
-      // user has not navigated; the updater keeps the paint safe regardless.
+      // without another listing — in the folder rows and in search results.
       setItems((prev) => (prev ?? []).map((item) => (item.id === f.id ? { ...item, restored: true } : item)))
-      if (stackRef.current === dir) {
-        writeItems(dirKey(dir), rows.map((item) => (item.id === f.id ? { ...item, restored: true } : item)))
-      }
+      setHits((prev) => (prev ? prev.map((item) => (item.id === f.id ? { ...item, restored: true } : item)) : prev))
       if (job.direct_url) {
         handToIINA(job.direct_url)
         return
@@ -615,10 +500,6 @@ export default function ShareBrowser({
   // 完整播放 from 视频收藏夹 never asks for it again.
   async function addVideoFavorites(list: FileItem[]) {
     if (list.length === 0) return
-    // Same as fullPlay: the badge belongs to the folder it was clicked in,
-    // wherever the user is when the saves finish.
-    const dir = stack
-    const rows = items ?? []
     setBusy('video-favorite')
     try {
       for (const f of list) {
@@ -633,13 +514,11 @@ export default function ShareBrowser({
         })
       }
       // The listing was rendered before the save; mark the copies now so the
-      // star badge appears without a refresh, and write the marked rows back
-      // to the cache while the user has not navigated away from them.
+      // star badge appears without a refresh — in the folder rows and in
+      // search results alike.
       const added = new Set(list.map((f) => f.id))
       setItems((prev) => (prev ?? []).map((f) => (added.has(f.id) ? { ...f, favorited: true } : f)))
-      if (stackRef.current === dir) {
-        writeItems(dirKey(dir), rows.map((f) => (added.has(f.id) ? { ...f, favorited: true } : f)))
-      }
+      setHits((prev) => (prev ? prev.map((f) => (added.has(f.id) ? { ...f, favorited: true } : f)) : prev))
       notify(
         list.length === 1
           ? t('share.vfav_one').replace('{name}', list[0].name)
@@ -851,8 +730,10 @@ export default function ShareBrowser({
             </div>
           </div>
 
-          {items !== null && shown.length === 0 && !loading && (
-            <p className="muted">{(items?.length ?? 0) === 0 ? t('share.empty') : t('files.no_match')}</p>
+          {items !== null && shown.length === 0 && !loading && (!searched || hits !== null) && (
+            <p className="muted">
+              {!searched && (items?.length ?? 0) === 0 ? t('share.empty') : t('files.no_match')}
+            </p>
           )}
 
           <div className="file-body">
@@ -863,6 +744,7 @@ export default function ShareBrowser({
                 onSelect={select}
                 onOpen={openFile}
                 badge={(f) => shareBadge(f, t)}
+                pathOf={searched ? (f) => relativePathLabel((f as ShareSearchHit).path, stack) : undefined}
               />
             ) : (
               <FileGrid
