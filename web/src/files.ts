@@ -8,8 +8,8 @@ export type FileItem = {
   category?: string
   mime_type?: string
   modified_time?: string
-  // account_id stamps merged cross-account listings (最近) with the account
-  // that served the row; single-account views leave it unset.
+  // account_id stamps merged cross-account listings with the account that
+  // served the row; single-account views leave it unset.
   account_id?: string
   // account_name rides along on the same merged rows so the UI can say which
   // account a tile came from without a byId lookup; unset on single-account

@@ -232,6 +232,16 @@ export function GlobeIcon({ size = 16 }: IconProps) {
   )
 }
 
+// EyeIcon is 进入预览: jump from the search results back to an open share.
+export function EyeIcon({ size = 16 }: IconProps) {
+  return (
+    <svg {...stroke(size)}>
+      <path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z" />
+      <circle cx="12" cy="12" r="2.8" />
+    </svg>
+  )
+}
+
 // ShareIcon marks a search result as a PikPak share page the app can open.
 export function ShareIcon({ size = 16 }: IconProps) {
   return (

@@ -25,8 +25,8 @@ type Props = {
 
 // FileTable renders the list view with the Finder's selection: a row is
 // selected by clicking it, there are no checkboxes. Every interaction is
-// optional, so the 最近 and 回收站 pages can show the same table read-only or
-// with their own actions.
+// optional, so a page such as 回收站 can show the same table read-only or
+// with its own actions.
 export default function FileTable({ items, selected, onSelect, onOpen, onMenu, onDragStart, onDropOn, badge, accountOf, pathOf, shareOf }: Props) {
   const t = makeT(getLang())
   return (

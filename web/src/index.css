@@ -1685,10 +1685,20 @@ a.btn-icon {
 }
 
 .search-page {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
+}
+
+/* With a preview tab open and the results showing, the tab bar is hidden; this
+   button at the page's top-left corner is the way back into the last preview. */
+.se-enter-preview {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 2;
 }
 
 /* The result list is the page's own content, so it scrolls the page column
@@ -1699,6 +1709,12 @@ a.btn-icon {
 
 .search-page.viewer {
   margin: -20px -24px -48px;
+}
+
+/* The tab strip stays flush; the browser below it keeps 我的文件's page
+   padding, so the toolbars do not butt against the strip. */
+.search-page.viewer .share-browser {
+  padding: 20px 24px 48px;
 }
 
 .wtabs {
@@ -1730,6 +1746,15 @@ a.btn-icon {
 
 .wtab:hover {
   background: var(--bg);
+}
+
+/* The back arrow replaces the results tab at the head of the strip. */
+.wtab-back {
+  padding: 7px 8px;
+  border: none;
+  background: none;
+  cursor: pointer;
+  font: inherit;
 }
 
 .wtab.active {

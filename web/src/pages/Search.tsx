@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import { apiGet, apiPost, ApiError } from '../api'
 import { copyText } from '../clipboard'
 import ShareBrowser, { type ShareState } from '../components/ShareBrowser'
-import { GlobeIcon, SearchIcon, ShareIcon } from '../components/icons'
+import { EyeIcon, GlobeIcon, SearchIcon, ShareIcon } from '../components/icons'
 import {
   appendResults,
   hasMorePages,
@@ -55,6 +55,9 @@ export default function Search() {
 
   const [tabs, setTabs] = useState<WebTab[]>([])
   const [activeId, setActiveId] = useState<number | null>(null)
+  // The preview tab to re-enter from the results page: the one last viewed.
+  // It is remembered while the results are showing, when the tab bar is gone.
+  const [lastTabId, setLastTabId] = useState<number | null>(null)
   const [tabMenu, setTabMenu] = useState<{ x: number; y: number; tab: WebTab } | null>(null)
   const [copied, setCopied] = useState(false)
   const [tabNote, setTabNote] = useState('')
@@ -63,6 +66,7 @@ export default function Search() {
   const [tabStates, setTabStates] = useState<Record<number, ShareState>>({})
   const nextTabId = useRef(1)
   const active = tabs.find((t) => t.id === activeId) ?? null
+  const enterTab = tabs.find((t) => t.id === lastTabId) ?? tabs[tabs.length - 1] ?? null
 
   // A context menu closes on the next click anywhere, like the file menu.
   useEffect(() => {
@@ -184,6 +188,7 @@ export default function Search() {
     const got = openTab(tabs, { id: nextTabId.current++, title: hit.title, url: hit.url })
     setTabs(got.tabs)
     setActiveId(got.id)
+    setLastTabId(got.id)
   }
 
   // A wrapped result is one of the search provider's click redirects: its
@@ -229,7 +234,12 @@ export default function Search() {
   }
 
   function closeTab(id: number) {
-    setActiveId(afterClose(tabs, id, activeId))
+    const next = afterClose(tabs, id, activeId)
+    setActiveId(next)
+    setLastTabId((prev) => {
+      if (prev !== id) return prev
+      return next ?? tabs.filter((t) => t.id !== id).at(-1)?.id ?? null
+    })
     setTabs(tabs.filter((t) => t.id !== id))
     setTabStates((prev) => {
       const next = { ...prev }
@@ -270,17 +280,28 @@ export default function Search() {
 
   return (
     <section ref={pageRef} className={active ? 'search-page viewer' : 'search-page'}>
-      {tabs.length > 0 && (
+      {!active && enterTab && (
+        <button
+          type="button"
+          className="icon-btn se-enter-preview"
+          title={t('search.enter_preview')}
+          aria-label={t('search.enter_preview')}
+          onClick={() => setActiveId(enterTab.id)}
+        >
+          <EyeIcon size={17} />
+        </button>
+      )}
+      {tabs.length > 0 && active && (
         <div className="wtabs" role="tablist" aria-label={t('search.tabs_label')}>
-          <div
-            role="tab"
-            aria-selected={!active}
-            className={active ? 'wtab' : 'wtab active'}
+          <button
+            type="button"
+            className="wtab wtab-back"
+            title={t('search.back_to_results')}
+            aria-label={t('search.back_to_results')}
             onClick={() => setActiveId(null)}
           >
-            <SearchIcon size={14} />
-            <span className="wtab-title">{t('search.results_tab')}</span>
-          </div>
+            <GlobeIcon size={14} />
+          </button>
           {tabs.map((tab) => (
             <div
               key={tab.id}
@@ -288,7 +309,10 @@ export default function Search() {
               aria-selected={tab.id === activeId}
               className={tab.id === activeId ? 'wtab active' : 'wtab'}
               title={tab.title}
-              onClick={() => setActiveId(tab.id)}
+              onClick={() => {
+                setActiveId(tab.id)
+                setLastTabId(tab.id)
+              }}
               onContextMenu={(e) => {
                 e.preventDefault()
                 setTabMenu({ x: e.clientX, y: e.clientY, tab })
