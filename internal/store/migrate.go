@@ -243,4 +243,14 @@ CREATE TABLE share_cache_state (
   PRIMARY KEY (uid, share_id)
 );
 `,
+	`
+-- Folder listings and the cache export read one folder at a time, ordered by
+-- name. The old index stopped at parent_id, so SQLite walked the user's name
+-- index and sorted each folder's rows in a temp B-tree: one share with a few
+-- thousand folders made the export scan the whole cache per folder. Carrying
+-- name_lower and file_id makes the lookup and its order one index range.
+DROP INDEX idx_share_cache_entries_parent;
+CREATE INDEX idx_share_cache_entries_parent
+  ON share_cache_entries(uid, share_id, parent_id, name_lower, file_id);
+`,
 }

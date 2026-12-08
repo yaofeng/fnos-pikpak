@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"compress/gzip"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -246,10 +247,22 @@ func exportShareCache(w http.ResponseWriter, r *http.Request, deps Deps, uid int
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Content-Disposition",
 		fmt.Sprintf(`attachment; filename="share-cache-%s.json"`, now.Format("20060102")))
+
+	// A cache this size is mostly repeated keys and empty fields, so gzip cuts
+	// the download by an order of magnitude at almost no CPU cost.
+	var out io.Writer = w
+	if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Set("Vary", "Accept-Encoding")
+		gz := gzip.NewWriter(w)
+		defer gz.Close()
+		out = gz
+	}
+
 	w.WriteHeader(http.StatusOK)
-	_, _ = io.WriteString(w, fmt.Sprintf(`{"format":"%s","version":%d,"exported_at":"%s"`,
+	_, _ = io.WriteString(out, fmt.Sprintf(`{"format":"%s","version":%d,"exported_at":"%s"`,
 		shareCacheExportFormat, shareCacheExportVersion, now.Format(time.RFC3339Nano)))
-	_, _ = io.WriteString(w, `,"shares":[`)
+	_, _ = io.WriteString(out, `,"shares":[`)
 
 	for i, shareID := range shareIDs {
 		share, err := shareCacheExportShareOf(ctx, deps, uid, shareID)
@@ -261,11 +274,11 @@ func exportShareCache(w http.ResponseWriter, r *http.Request, deps Deps, uid int
 			return
 		}
 		if i > 0 {
-			_, _ = io.WriteString(w, ",")
+			_, _ = io.WriteString(out, ",")
 		}
-		_, _ = w.Write(payload)
+		_, _ = out.Write(payload)
 	}
-	_, _ = io.WriteString(w, `]}`)
+	_, _ = io.WriteString(out, `]}`)
 }
 
 // shareCacheExportShareOf reads one share's state, dirs and entries. A share

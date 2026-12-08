@@ -1,10 +1,12 @@
 package httpapi
 
 import (
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -481,6 +483,45 @@ func exportShareCacheBody(t *testing.T, h http.Handler, uid string) (*httptest.R
 		}
 	}
 	return rec, raw, doc
+}
+
+// TestShareCacheExportGzip pins the compressed export: a browser advertising
+// gzip receives one, and its bytes still decode to the same document.
+func TestShareCacheExportGzip(t *testing.T) {
+	deps, _ := newAuthTestDeps(t, "http://127.0.0.1:1")
+	h := NewMux(deps)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/share-cache/export", nil)
+	req.Header.Set("X-Trim-Userid", "1000")
+	req.Header.Set("Accept-Encoding", "gzip")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Content-Encoding"); got != "gzip" {
+		t.Fatalf("Content-Encoding = %q, want gzip", got)
+	}
+	if got := rec.Header().Get("Vary"); got != "Accept-Encoding" {
+		t.Fatalf("Vary = %q", got)
+	}
+	zr, err := gzip.NewReader(rec.Body)
+	if err != nil {
+		t.Fatalf("gzip reader: %v", err)
+	}
+	defer zr.Close()
+	raw, err := io.ReadAll(zr)
+	if err != nil {
+		t.Fatalf("gunzip: %v", err)
+	}
+	var doc shareCacheExportDoc
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("decompressed body is not the export document: %v\n%s", err, raw)
+	}
+	if doc.Format != shareCacheExportFormat || doc.Version != shareCacheExportVersion {
+		t.Fatalf("export header = %+v", doc)
+	}
 }
 
 // importShareCacheBody posts a raw export document and decodes the counters.

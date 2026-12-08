@@ -20,7 +20,7 @@
 - 目录写入是短事务；SQLite 单连接，禁止在事务里做上游请求。
 - 后台索引全局串行；不得并行爬多个分享。
 - 所有新 UI 文案同时补 `zh-CN` 与 `en`。
-- 目标版本 2.4.6（Makefile `VERSION` 与 `manifest`）。
+- 目标版本 2.4.7（Makefile `VERSION` 与 `manifest`）。
 - 保持现有 HTTP 错误码/`writeError`/`writeJSON` 约定；参数错误用 400，不存在用 404。
 
 ## Review Focus
