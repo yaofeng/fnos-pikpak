@@ -321,14 +321,19 @@ export default function Search() {
           a tab removes its Activity outright: unmount is the destroy. */}
       <Activity mode={active ? 'hidden' : 'visible'}>
         <div className={searched ? 'search-engine has-results' : 'search-engine'}>
-          <h1 className="se-logo">
-            PikPak <span>{t('search.logo')}</span>
-          </h1>
-          {/* Only the search row pins: the title scrolls away above it, so the
-              top of the results keeps just the field and its button. */}
+          <div className="se-col">
+            <h1 className="se-logo">
+              PikPak <span>{t('search.logo')}</span>
+            </h1>
+          </div>
+          {/* Only the search row pins. The form is full-width so its white
+              band and bottom edge run across the page like Google's results
+              header; the content column inside keeps the field aligned with
+              the results. */}
           <div ref={pinMark} className="se-pin-mark" aria-hidden="true" />
           <form className={pinned ? 'se-logo-form pinned' : 'se-logo-form'} onSubmit={(e) => void run(e)}>
-            <div className="se-field">
+            <div className="se-col">
+              <div className="se-field">
               <SearchIcon size={18} />
               <input
                 type="search"
@@ -340,82 +345,85 @@ export default function Search() {
               <button type="submit" disabled={loading || !q.trim()}>
                 {loading ? t('search.searching') : t('search.search')}
               </button>
+              </div>
             </div>
           </form>
 
-          {needKey && (
-            <p className="se-count">
-              {t('search.need_key_a')} <Link to="/settings">{t('settings.title')}</Link> {t('search.need_key_b')}
-            </p>
-          )}
+          <div className="se-col">
+            {needKey && (
+              <p className="se-count">
+                {t('search.need_key_a')} <Link to="/settings">{t('settings.title')}</Link> {t('search.need_key_b')}
+              </p>
+            )}
 
-          {searched && items.length > 0 && (
-            <p className="se-count">{t('search.loaded_count').replace('{n}', String(items.length))}</p>
-          )}
-          {searched && scope === 'share' && firstKept > 0 && firstRaw > firstKept && (
-            <p className="se-count">
-              {t('search.dropped_hint')
-                .replace('{raw}', String(firstRaw))
-                .replace('{kept}', String(firstKept))}
-            </p>
-          )}
-          {searched && scope === 'all' && (
-            <p className="se-count">
-              {t('search.all_hint')
-                .replace('{raw}', String(firstRaw))
-                .replace('{shares}', String(firstShares))}
-            </p>
-          )}
-          {searched && items.length === 0 && page === 1 && (
-            <p className="se-count">
-              {t('search.no_results').replace('{query}', query)}
-            </p>
-          )}
+            {searched && items.length > 0 && (
+              <p className="se-count">{t('search.loaded_count').replace('{n}', String(items.length))}</p>
+            )}
+            {searched && scope === 'share' && firstKept > 0 && firstRaw > firstKept && (
+              <p className="se-count">
+                {t('search.dropped_hint')
+                  .replace('{raw}', String(firstRaw))
+                  .replace('{kept}', String(firstKept))}
+              </p>
+            )}
+            {searched && scope === 'all' && (
+              <p className="se-count">
+                {t('search.all_hint')
+                  .replace('{raw}', String(firstRaw))
+                  .replace('{shares}', String(firstShares))}
+              </p>
+            )}
+            {searched && items.length === 0 && page === 1 && (
+              <p className="se-count">
+                {t('search.no_results').replace('{query}', query)}
+              </p>
+            )}
 
-          {searched && items.length > 0 && (
-            <ol className="se-results">
-              {items.map((hit) => (
-                <li key={hit.url}>
-                  <p className="se-breadcrumb">
-                    {resolving === hit.url
-                      ? t('search.resolving')
-                      : hit.display || crumbFromURL(hit.url)}
-                  </p>
-                  <div className="se-title-row">
-                    <a
-                      className="se-title"
-                      href={hit.url}
-                      title={hit.title}
-                      aria-busy={resolving === hit.url}
-                      onClick={(e) => {
-                        // Modified clicks keep the browser's own behavior; a
-                        // plain click on a share stays in the app, and a
-                        // wrapped result is resolved before it is opened.
-                        if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return
-                        if (!hit.share && !hit.wrapped) return
-                        e.preventDefault()
-                        void followResult(hit)
-                      }}
-                    >
-                      {hit.title}
-                    </a>
-                    {scope === 'all' && hit.share && (
-                      <span className="se-share" title={t('search.share_badge')}>
-                        <ShareIcon size={13} />
-                      </span>
-                    )}
-                  </div>
-                  {hit.snippet && <p className="se-snippet">{hit.snippet}</p>}
-                </li>
-              ))}
-            </ol>
-          )}
+            {searched && items.length > 0 && (
+              <ol className="se-results">
+                {items.map((hit) => (
+                  <li key={hit.url}>
+                    <p className="se-breadcrumb">
+                      {resolving === hit.url
+                        ? t('search.resolving')
+                        : hit.display || crumbFromURL(hit.url)}
+                    </p>
+                    <div className="se-title-row">
+                      <a
+                        className="se-title"
+                        href={hit.url}
+                        title={hit.title}
+                        aria-busy={resolving === hit.url}
+                        onClick={(e) => {
+                          // Modified clicks keep the browser's own behavior; a
+                          // plain click on a share stays in the app, and a
+                          // wrapped result is resolved before it is opened.
+                          if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return
+                          if (!hit.share && !hit.wrapped) return
+                          e.preventDefault()
+                          void followResult(hit)
+                        }}
+                      >
+                        {hit.title}
+                      </a>
+                      {scope === 'all' && hit.share && (
+                        <span className="se-share" title={t('search.share_badge')}>
+                          <ShareIcon size={13} />
+                        </span>
+                      )}
+                    </div>
+                    {hit.snippet && <p className="se-snippet">{hit.snippet}</p>}
+                  </li>
+                ))}
+              </ol>
+            )}
 
-          {searched && items.length > 0 && (
-            <div className="se-more" ref={sentinel} aria-live="polite">
-              {loadingMore ? t('search.loading_more') : hasMore ? '' : t('search.no_more')}
-            </div>
-          )}
+            {searched && items.length > 0 && (
+              <div className="se-more" ref={sentinel} aria-live="polite">
+                {loadingMore ? t('search.loading_more') : hasMore ? '' : t('search.no_more')}
+              </div>
+            )}
+          </div>
         </div>
       </Activity>
       {tabs.map((tab) => (

@@ -1956,12 +1956,19 @@ a.btn-icon {
 
 /* 全网搜索 reads like a search engine: one field, then plain results. */
 /* width: 100% is what makes the box as wide as the column: a plain flex
-   child with margin auto shrinks to its content instead. */
+   child with margin auto shrinks to its content instead. The engine itself
+   spans the page so its sticky bar can run edge to edge; .se-col keeps the
+   title, field and results in one centred column. */
 .search-engine {
+  width: 100%;
+  padding: 8vh 0 48px;
+}
+
+.se-col {
   width: 100%;
   max-width: 640px;
   margin: 0 auto;
-  padding: 8vh 16px 48px;
+  padding: 0 16px;
 }
 
 .search-engine.has-results {
@@ -1976,23 +1983,28 @@ a.btn-icon {
   margin-bottom: -1px;
 }
 
+/* The pinned row is a full-width white band, like Google's results header:
+   the content inside stays on the .se-col column, and only the band's foot
+   carries the edge. */
 .se-logo-form {
   position: sticky;
   top: 0;
   z-index: 3;
-  padding: 8px 0 4px;
+  padding: 10px 0;
   background: var(--card);
-  /* A pinned bar appears from under the scrolling title; the shadow eases in
-     instead of popping. */
-  transition: box-shadow 0.15s ease;
+  border-bottom: 1px solid transparent;
+  transition:
+    box-shadow 0.15s ease,
+    border-color 0.15s ease;
 }
 
-/* Google-style lift: a tight contact shadow plus a soft, wide one. The old
-   single blurred shadow read as a smudge against the page. */
+/* A hairline plus a whisper of elevation; a heavier shadow made the bar look
+   like a floating card instead of part of the page. */
 .se-logo-form.pinned {
+  border-bottom-color: var(--border);
   box-shadow:
-    0 1px 2px rgba(16, 24, 40, 0.06),
-    0 4px 12px rgba(16, 24, 40, 0.08);
+    0 1px 2px rgba(16, 24, 40, 0.04),
+    0 3px 8px rgba(16, 24, 40, 0.05);
 }
 
 .se-logo {
