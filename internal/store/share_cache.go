@@ -675,13 +675,15 @@ func (s *Store) PruneShareCache(ctx context.Context, uid int, shareID string, vi
 			end = len(ids)
 		}
 		chunk := ids[start:end]
-		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
+		// One "(?)" per id: VALUES (?,?,?) would be a single row with N
+		// columns, which the one-column temp table rejects.
+		rows := strings.TrimSuffix(strings.Repeat("(?),", len(chunk)), ",")
 		args := make([]any, 0, len(chunk))
 		for _, id := range chunk {
 			args = append(args, id)
 		}
 		if _, err := tx.ExecContext(ctx,
-			`INSERT OR IGNORE INTO share_cache_visited(id) VALUES (`+placeholders+`)`, args...); err != nil {
+			`INSERT OR IGNORE INTO share_cache_visited(id) VALUES `+rows, args...); err != nil {
 			return err
 		}
 	}

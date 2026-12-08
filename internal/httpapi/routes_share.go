@@ -59,10 +59,10 @@ func registerShareRoutes(mux *http.ServeMux, deps Deps) {
 		// reopen the share as another account.
 		deps.ShareSessions.put(id.UID, acct.ID, shareID, info.PassCodeToken, passCode, time.Now())
 
-		// 分享收藏夹 never counts a share; entering it does, off this request,
-		// when the cached total is missing or older than a day.
-		if fav, err := deps.Store.ShareFavoriteByShareID(r.Context(), id.UID, shareID); err == nil {
-			startShareStats(deps, id.UID, fav)
+		// 分享收藏夹 never walks a share on open; the background indexer does
+		// it when the cached tree is missing or stale.
+		if _, err := deps.Store.ShareFavoriteByShareID(r.Context(), id.UID, shareID); err == nil {
+			deps.ShareCache.Ensure(deps, id.UID, shareID, false)
 		}
 
 		title := info.Title
@@ -433,6 +433,9 @@ func registerShareFavoriteRoutes(mux *http.ServeMux, deps Deps) {
 			return
 		}
 		items = migrateShareFavorites(r.Context(), deps, id.UID, items)
+		// The page itself stays a cache read; shares whose index is missing
+		// or stale are queued without blocking this response.
+		deps.ShareCache.EnsureDue(deps, id.UID)
 		writeJSON(w, http.StatusOK, map[string]any{"items": items})
 	})
 
@@ -472,13 +475,13 @@ func registerShareFavoriteRoutes(mux *http.ServeMux, deps Deps) {
 			return
 		}
 		// Best effort: remember who shared it while the share is at hand. The
-		// totals wait for the first visit, where the share is walked in the
-		// background.
+		// tree and totals are indexed in the background.
 		if client, err := deps.Sessions.ClientForAccount(r.Context(), id.UID, ""); err == nil {
 			metaCtx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-			fav = refreshShareFavoriteStats(metaCtx, deps, id.UID, fav, client, false)
+			fav = refreshShareFavoriteStats(metaCtx, deps, id.UID, fav, client)
 			cancel()
 		}
+		deps.ShareCache.Ensure(deps, id.UID, shareID, false)
 		writeJSON(w, http.StatusCreated, fav)
 	})
 
@@ -539,50 +542,70 @@ func accountLabel(acct store.PikPakAccount) string {
 	return acct.ID
 }
 
-// annotateShareFiles adds the two local badges the share browser shows on a
-// video: restored when any account's Pack From Shared already holds a copy
-// with its name and size (the copy 完整播放 would reuse), favorited when it is
-// in 视频收藏夹. The browser shows the star when both are set. Drives that
-// cannot be read simply carry no badges — the listing itself still shows.
-func annotateShareFiles(ctx context.Context, deps Deps, uid int, shareID string, files []pikpak.File) []map[string]any {
-	// A saved video is found by its share file id. PikPak can reissue that id
-	// for the same entry, so name and size — the pair a restored copy is
-	// already matched by — stand in when the id no longer resolves.
-	type videoKey struct {
-		name string
-		size int64
+// shareVideoKey finds a saved video by name and size when PikPak reissues its
+// share file id.
+type shareVideoKey struct {
+	name string
+	size int64
+}
+
+// shareAnnotations resolves the two badges the share browser shows on a video:
+// restored when any account's Pack From Shared already holds a copy with its
+// name and size (the copy 完整播放 would reuse), favorited when it is in
+// 视频收藏夹. The listing writes them, and the crawler stores them, from the
+// same snapshot: one pass listing and one video-favourite read per share.
+type shareAnnotations struct {
+	copies          []packListing
+	favorited       map[string]bool
+	favoritedByName map[shareVideoKey]bool
+}
+
+func loadShareAnnotations(ctx context.Context, deps Deps, uid int, shareID string) shareAnnotations {
+	ann := shareAnnotations{
+		favorited:       map[string]bool{},
+		favoritedByName: map[shareVideoKey]bool{},
 	}
-	favorited := map[string]bool{}
-	favoritedByName := map[videoKey]bool{}
 	if deps.Store != nil {
 		if favs, err := deps.Store.VideoFavoritesInShare(ctx, uid, shareID); err == nil {
 			for _, fav := range favs {
-				favorited[fav.FileID] = true
-				favoritedByName[videoKey{fav.Name, fav.Size}] = true
+				ann.favorited[fav.FileID] = true
+				ann.favoritedByName[shareVideoKey{fav.Name, fav.Size}] = true
 			}
 		}
 	}
-	copies := packCopies(ctx, deps, uid)
-	restored := map[string]bool{}
-	for _, f := range files {
-		if f.Kind != "drive#file" {
-			continue
-		}
-		if _, _, ok := findCopyAcross(copies, "", f.Name, f.Name, f.Size); ok {
-			restored[f.ID] = true
-		}
+	ann.copies = packCopies(ctx, deps, uid)
+	return ann
+}
+
+func (a shareAnnotations) restoredFor(f pikpak.File) bool {
+	if f.Kind != "drive#file" {
+		return false
 	}
+	_, _, ok := findCopyAcross(a.copies, "", f.Name, f.Name, f.Size)
+	return ok
+}
+
+func (a shareAnnotations) favoritedFor(f pikpak.File) bool {
+	if a.favorited[f.ID] {
+		return true
+	}
+	if f.Kind == "drive#folder" {
+		return false
+	}
+	return a.favoritedByName[shareVideoKey{f.Name, f.Size}]
+}
+
+// annotateShareFiles adds the two local badges to a share listing. Drives that
+// cannot be read simply carry no badges — the listing itself still shows.
+func annotateShareFiles(ctx context.Context, deps Deps, uid int, shareID string, files []pikpak.File) []map[string]any {
+	annotations := loadShareAnnotations(ctx, deps, uid, shareID)
 	out := make([]map[string]any, 0, len(files))
 	for _, f := range files {
 		raw, _ := json.Marshal(f)
 		var item map[string]any
 		_ = json.Unmarshal(raw, &item)
-		isFavorite := favorited[f.ID]
-		if !isFavorite && f.Kind != "drive#folder" {
-			isFavorite = favoritedByName[videoKey{f.Name, f.Size}]
-		}
-		item["restored"] = restored[f.ID]
-		item["favorited"] = isFavorite
+		item["restored"] = annotations.restoredFor(f)
+		item["favorited"] = annotations.favoritedFor(f)
 		out = append(out, item)
 	}
 	return out

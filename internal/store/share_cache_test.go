@@ -374,6 +374,43 @@ func TestShareCachePruneRemovesVanished(t *testing.T) {
 	}
 }
 
+func TestShareCachePruneKeepsMultipleVisitedFolders(t *testing.T) {
+	s, _ := newStore(t)
+	ctx := context.Background()
+	at := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	for _, st := range []struct {
+		folder  string
+		entries []ShareCacheEntry
+	}{
+		{"", []ShareCacheEntry{
+			{ID: "d1", ParentID: "", Name: "Sub", Kind: "drive#folder"},
+			{ID: "f_root", ParentID: "", Name: "root.txt", Kind: "drive#file"},
+		}},
+		{"d1", []ShareCacheEntry{
+			{ID: "d2", ParentID: "d1", Name: "Grand", Kind: "drive#folder"},
+			{ID: "f_child", ParentID: "d1", Name: "child.txt", Kind: "drive#file"},
+		}},
+		{"d2", []ShareCacheEntry{
+			{ID: "f_grand", ParentID: "d2", Name: "grand.txt", Kind: "drive#file"},
+		}},
+	} {
+		if _, err := s.ReplaceShareCacheDir(ctx, 1000, "VO1", st.folder, at, true, st.entries); err != nil {
+			t.Fatalf("replace %q: %v", st.folder, err)
+		}
+	}
+
+	// A visited set with more than one id must be inserted row by row.
+	if err := s.PruneShareCache(ctx, 1000, "VO1", map[string]bool{"": true, "d1": true}); err != nil {
+		t.Fatalf("prune: %v", err)
+	}
+	if _, rows, err := s.GetShareCacheDir(ctx, 1000, "VO1", "d1"); err != nil || len(rows) != 1 || rows[0].ID != "f_child" {
+		t.Fatalf("visited child rows = %+v err=%v", rows, err)
+	}
+	if _, _, err := s.GetShareCacheDir(ctx, 1000, "VO1", "d2"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unvisited grandchild survived: %v", err)
+	}
+}
+
 func TestShareCacheStateRoundTrip(t *testing.T) {
 	s, _ := newStore(t)
 	ctx := context.Background()

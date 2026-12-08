@@ -67,6 +67,8 @@ func newStatsUpstream(t *testing.T) *statsUpstream {
 			status := up.detailStatus
 			up.mu.Unlock()
 			if status != 0 {
+				// Do not make the client sleep through its retry backoff.
+				w.Header().Set("Retry-After", "0")
 				w.WriteHeader(status)
 				return
 			}
@@ -128,17 +130,22 @@ func TestShareTotalsCountsEveryFolderAndPage(t *testing.T) {
 	up := newStatsUpstream(t)
 	deps, _ := newAuthTestDeps(t, up.srv.URL)
 	bindTestUser(t, deps.Store, 1000)
-	client, err := deps.Sessions.ClientForAccount(context.Background(), 1000, "")
-	if err != nil {
-		t.Fatalf("client: %v", err)
+	ctx := context.Background()
+	if _, err := deps.Store.AddShareFavorite(ctx, 1000, "VOabc123", "资料合集", "7f3a"); err != nil {
+		t.Fatalf("seed: %v", err)
 	}
 
-	files, size, err := shareTotals(context.Background(), client, "VOabc123", "tok-stats")
-	if err != nil {
-		t.Fatalf("shareTotals: %v", err)
+	// The old shareTotals walk now lives in the crawler; it still has to see
+	// every folder and every page of the share.
+	if err := crawlShareCache(ctx, deps, 1000, "VOabc123", false, nil); err != nil {
+		t.Fatalf("crawl: %v", err)
 	}
-	if files != 4 || size != 36 {
-		t.Fatalf("files=%d size=%d, want 4 and 36", files, size)
+	got, err := deps.Store.GetShareFavorite(ctx, 1000, 1)
+	if err != nil {
+		t.Fatalf("favorite: %v", err)
+	}
+	if got.FileCount != 4 || got.TotalSize != 36 {
+		t.Fatalf("files=%d size=%d, want 4 and 36", got.FileCount, got.TotalSize)
 	}
 }
 
@@ -153,6 +160,14 @@ func TestShareFavoritesListOnlyReadsCachedTotals(t *testing.T) {
 	fav, err := deps.Store.AddShareFavorite(context.Background(), 1000, "share-list", "资料合集", "7f3a")
 	if err != nil {
 		t.Fatalf("seed: %v", err)
+	}
+	// A freshly indexed share is not due: reading the list must not start a
+	// crawl (the background trigger is covered by the crawler tests).
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if err := deps.Store.PutShareCacheState(context.Background(), 1000, store.ShareCacheState{
+		ShareID: "share-list", IndexedAt: now, AttemptedAt: now,
+	}); err != nil {
+		t.Fatalf("seed state: %v", err)
 	}
 	items := listShareFavorites(t, h, "/api/share-favorites", "1000")
 	if items[0]["file_count"] != float64(-1) || items[0]["stats_checked"] != false {
@@ -221,10 +236,16 @@ func TestOpeningAFavoriteCountsAgainOnlyAfterADay(t *testing.T) {
 	if err != nil {
 		t.Fatalf("seed: %v", err)
 	}
+	freshAt := time.Now().UTC().Format(time.RFC3339Nano)
 	if err := deps.Store.UpdateShareFavoriteMeta(ctx, 1000, fresh.ID, store.ShareFavoriteMeta{
-		FileCount: 9, TotalSize: 90, StatsAt: time.Now().UTC().Format(time.RFC3339Nano),
+		FileCount: 9, TotalSize: 90, StatsAt: freshAt,
 	}); err != nil {
 		t.Fatalf("seed stats: %v", err)
+	}
+	if err := deps.Store.PutShareCacheState(ctx, 1000, store.ShareCacheState{
+		ShareID: "share-fresh", IndexedAt: freshAt, AttemptedAt: freshAt,
+	}); err != nil {
+		t.Fatalf("seed state: %v", err)
 	}
 	if rec, body := getJSON(t, h, "/api/share?favorite_id="+strconv.FormatInt(fresh.ID, 10), "1000"); rec.Code != http.StatusOK {
 		t.Fatalf("open fresh: %d %v", rec.Code, body)
@@ -241,10 +262,16 @@ func TestOpeningAFavoriteCountsAgainOnlyAfterADay(t *testing.T) {
 	if err != nil {
 		t.Fatalf("seed stale: %v", err)
 	}
+	staleAt := time.Now().Add(-25 * time.Hour).UTC().Format(time.RFC3339Nano)
 	if err := deps.Store.UpdateShareFavoriteMeta(ctx, 1000, stale.ID, store.ShareFavoriteMeta{
-		FileCount: 1, TotalSize: 1, StatsAt: time.Now().Add(-25 * time.Hour).UTC().Format(time.RFC3339Nano),
+		FileCount: 1, TotalSize: 1, StatsAt: staleAt,
 	}); err != nil {
 		t.Fatalf("seed stale stats: %v", err)
+	}
+	if err := deps.Store.PutShareCacheState(ctx, 1000, store.ShareCacheState{
+		ShareID: "share-stale", IndexedAt: staleAt, AttemptedAt: staleAt,
+	}); err != nil {
+		t.Fatalf("seed stale state: %v", err)
 	}
 	if rec, body := getJSON(t, h, "/api/share?favorite_id="+strconv.FormatInt(stale.ID, 10), "1000"); rec.Code != http.StatusOK {
 		t.Fatalf("open stale: %d %v", rec.Code, body)
@@ -364,9 +391,10 @@ func TestOpeningAShareWithoutAPassCodeTokenStillCounts(t *testing.T) {
 	}
 }
 
-// A count that fails leaves no cache behind: the row keeps asking for one, and
-// the next visit tries again instead of showing a dash for a day.
-func TestAFailedCountIsRetriedOnTheNextVisit(t *testing.T) {
+// A crawl that fails records attempted_at and leaves the totals alone; the
+// hour-long backoff keeps 分享收藏夹's polling from retrying a broken share on
+// every visit. Once the backoff has passed, the next open tries again.
+func TestAFailedCrawlBacksOffBeforeRetrying(t *testing.T) {
 	up := newStatsUpstream(t)
 	up.detailStatus = http.StatusInternalServerError
 	deps, _ := newAuthTestDeps(t, up.srv.URL)
@@ -380,21 +408,54 @@ func TestAFailedCountIsRetriedOnTheNextVisit(t *testing.T) {
 	if rec, body := getJSON(t, h, "/api/share?favorite_id="+strconv.FormatInt(fav.ID, 10), "1000"); rec.Code != http.StatusOK {
 		t.Fatalf("open: %d %v", rec.Code, body)
 	}
-	waitForDetailCalls(t, up, 1)
-	time.Sleep(150 * time.Millisecond)
+	state := waitForShareCacheState(t, deps.Store, 1000, "share-retry")
+	if state.Error == "" || state.IndexedAt != "" {
+		t.Fatalf("failure state = %+v", state)
+	}
 	if got, _ := deps.Store.GetShareFavorite(context.Background(), 1000, fav.ID); got.StatsReady {
-		t.Fatalf("a failed count was cached: %+v", got)
+		t.Fatalf("a failed crawl was cached: %+v", got)
 	}
 
+	// A second open inside the hour must not walk the share again.
+	walks := up.details()
+	if rec, body := getJSON(t, h, "/api/share?favorite_id="+strconv.FormatInt(fav.ID, 10), "1000"); rec.Code != http.StatusOK {
+		t.Fatalf("reopen inside backoff: %d %v", rec.Code, body)
+	}
+	time.Sleep(150 * time.Millisecond)
+	if up.details() != walks {
+		t.Fatalf("a failed share was retried inside the hour: %d -> %d", walks, up.details())
+	}
+
+	// Age the attempt past the backoff and open again.
 	up.mu.Lock()
 	up.detailStatus = 0
 	up.mu.Unlock()
+	state.AttemptedAt = time.Now().Add(-2 * time.Hour).UTC().Format(time.RFC3339Nano)
+	if err := deps.Store.PutShareCacheState(context.Background(), 1000, state); err != nil {
+		t.Fatalf("age state: %v", err)
+	}
 	if rec, body := getJSON(t, h, "/api/share?favorite_id="+strconv.FormatInt(fav.ID, 10), "1000"); rec.Code != http.StatusOK {
-		t.Fatalf("reopen: %d %v", rec.Code, body)
+		t.Fatalf("reopen after backoff: %d %v", rec.Code, body)
 	}
 	got := waitForShareStats(t, deps.Store, 1000, fav.ID, 4)
 	if got.FileCount != 4 || got.TotalSize != 36 {
 		t.Fatalf("retry = %d files / %d bytes", got.FileCount, got.TotalSize)
+	}
+}
+
+// waitForShareCacheState waits until a crawl has recorded an attempt.
+func waitForShareCacheState(t *testing.T, st *store.Store, uid int, shareID string) store.ShareCacheState {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		state, err := st.GetShareCacheState(context.Background(), uid, shareID)
+		if err == nil && state.AttemptedAt != "" {
+			return state
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("share %s never recorded an attempt: state=%+v err=%v", shareID, state, err)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 

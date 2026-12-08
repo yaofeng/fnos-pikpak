@@ -49,6 +49,9 @@ type Deps struct {
 	// ShareSessions remembers the pass-code token of every opened share so
 	// the browser never sees it. Nil means a fresh in-memory cache.
 	ShareSessions *shareSessions
+	// ShareCache indexes favourited shares in the background, one at a time.
+	// Nil means a fresh registry.
+	ShareCache *shareCacheCrawler
 	// Thumbs caches proxied thumbnail bytes. Nil means a fresh in-memory
 	// cache with the default 30-minute TTL.
 	Thumbs *thumbCache
@@ -80,6 +83,9 @@ func NewMux(deps Deps) *http.ServeMux {
 	}
 	if deps.ShareSessions == nil {
 		deps.ShareSessions = newShareSessions()
+	}
+	if deps.ShareCache == nil {
+		deps.ShareCache = newShareCacheCrawler()
 	}
 	if deps.Thumbs == nil {
 		deps.Thumbs = newThumbCache()
