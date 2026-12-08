@@ -825,9 +825,10 @@ export default function ShareBrowser({
         <ImageViewer
           key={viewing}
           shareId={shareId}
-          // The overlay cycles the rows on screen: search hits while a search
-          // is showing, the folder's own rows otherwise.
-          items={searched ? (hits ?? []) : (items ?? [])}
+          // The overlay walks exactly what the table/grid shows: the same
+          // filtered and sorted rows, so arrows and the counter agree with the
+          // visible order. imageWindow drops the folders and non-images.
+          items={shown}
           startId={viewing}
           onClose={() => setViewing(null)}
         />

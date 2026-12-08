@@ -196,6 +196,8 @@ describe('helpers', () => {
     expect(isVideo(file('1', 'a', { category: 'VIDEO' }))).toBe(true)
     expect(isVideo(file('2', 'a', { mime_type: 'video/mp4' }))).toBe(true)
     expect(isVideo(file('3', 'a', { mime_type: 'text/plain' }))).toBe(false)
+    // Extension fallback, same as fileKind: no category and no mime.
+    expect(isVideo(file('4', 'x.MKV'))).toBe(true)
   })
 
   // A folder is a container, never playable media: a folder whose name ends in

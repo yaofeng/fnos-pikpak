@@ -95,6 +95,10 @@ export default function ImageViewer({
   const step = useCallback(
     (delta: number) => {
       if (images.length === 0) return
+      // A decode failure is remembered per picture only while it is current:
+      // stepping away and back renders the <img> again instead of keeping a
+      // stale error.
+      setBrokenId(null)
       setCurrentId((id) => {
         const at = images.findIndex((f) => f.id === id)
         if (at < 0) return images[0].id

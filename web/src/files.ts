@@ -162,7 +162,10 @@ export function isVideo(f: FileItem): boolean {
   // icon, the play actions and previewMode must not see it as media.
   if (isFolder(f)) return false
   if (f.category === 'VIDEO') return true
-  return (f.mime_type ?? '').startsWith('video/')
+  if ((f.mime_type ?? '').startsWith('video/')) return true
+  // Same extension fallback fileKind uses: a row without category/mime still
+  // previews and full-plays instead of showing a video icon that does nothing.
+  return videoExtensions.includes(extensionOf(f.name))
 }
 
 // previewMode says what the share browser may do with one row: a video
