@@ -203,6 +203,7 @@ describe('helpers', () => {
     expect(isImage({ id: '3', parent_id: '', name: 'c.JPG', kind: 'drive#file', size: 1 })).toBe(true)
     expect(isImage({ id: '4', parent_id: '', name: 'd.mp4', kind: 'drive#file', size: 1 })).toBe(false)
     expect(isImage({ id: '5', parent_id: '', name: 'folder', kind: 'drive#folder', size: 0 })).toBe(false)
+    expect(isImage({ id: '6', parent_id: '', name: 'album.JPG', kind: 'drive#folder', size: 0 })).toBe(false)
   })
 
   test('builds a drive thumbnail path', () => {
@@ -226,5 +227,7 @@ describe('helpers', () => {
     expect(fileKind(file('6', 'a.MKV'))).toBe('video')
     expect(fileKind(file('7', 'a.pdf'))).toBe('doc')
     expect(fileKind(file('8', 'a.bin'))).toBe('other')
+    // Extension-only image: no mime type and no category.
+    expect(fileKind(file('9', 'a.JPG'))).toBe('image')
   })
 })

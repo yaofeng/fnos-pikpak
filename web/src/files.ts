@@ -175,6 +175,7 @@ function extensionOf(name: string): string {
 }
 
 export function isImage(f: FileItem): boolean {
+  if (isFolder(f)) return false
   if (f.category === 'IMAGE') return true
   if ((f.mime_type ?? '').startsWith('image/')) return true
   return imageExtensions.includes(extensionOf(f.name))
@@ -187,10 +188,9 @@ export function fileKind(f: FileItem): FileKind {
   if (isVideo(f)) return 'video'
   const mime = f.mime_type ?? ''
   if (mime.startsWith('audio/') || f.category === 'AUDIO') return 'audio'
-  if (mime.startsWith('image/') || f.category === 'IMAGE') return 'image'
+  if (isImage(f)) return 'image'
   const ext = extensionOf(f.name)
   if (videoExtensions.includes(ext)) return 'video'
-  if (imageExtensions.includes(ext)) return 'image'
   if (archiveExtensions.includes(ext)) return 'archive'
   if (docExtensions.includes(ext)) return 'doc'
   return 'other'
