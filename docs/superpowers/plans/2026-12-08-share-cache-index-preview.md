@@ -60,7 +60,7 @@
   func (s *Store) ResetShareFavoriteStats(ctx context.Context, uid int) error
   ```
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 `internal/store/share_cache_test.go`：
 
@@ -107,12 +107,12 @@ func TestShareCacheIsUserScopedAndPurged(t *testing.T) {
 }
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `go test ./internal/store -run TestShareCache -v`
 Expected: FAIL，`s.ReplaceShareCacheDir undefined` 或表不存在。
 
-- [ ] **Step 3: 追加迁移并实现 store**
+- [x] **Step 3: 追加迁移并实现 store**
 
 迁移按 spec 的三张表 + 两个索引原样追加。实现要点：
 - `ReplaceShareCacheDir`：`BeginTx` 后先 `SELECT fetched_at FROM share_cache_dirs WHERE uid=? AND share_id=? AND folder_id=?`；已存在且不早于 `fetchedAt` 时返回 `false, nil`。否则 `DELETE ... WHERE parent_id=folderID`，逐条 `INSERT ... ON CONFLICT(uid,share_id,file_id) DO UPDATE SET ...`，`name_lower` 用 `strings.ToLower`。再 UPSERT 目录行（`item_count=len(entries)`）。提交。
@@ -122,12 +122,12 @@ Expected: FAIL，`s.ReplaceShareCacheDir undefined` 或表不存在。
 - `ClearShareCache` 在事务里清空三张表，并 `UPDATE share_favorites SET file_count=-1,total_size=0,stats_at='' WHERE uid=?`。
 - `PurgeShareCache` 只删该 uid+share 的三张表。
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 Run: `go test ./internal/store -run TestShareCache -v`
 Expected: PASS。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add internal/store/migrate.go internal/store/share_cache.go internal/store/share_cache_test.go
@@ -172,7 +172,7 @@ git commit -m "feat(store): add share cache tables and directory replacement"
   func (s *Store) CountShareCache(ctx context.Context, uid int) (shares, dirs, entries int64, err error)
   ```
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 覆盖：
 - `TestShareCacheSearchAcrossFavorites`：两个分享、词命中两行；未收藏分享的行不出现。
@@ -191,12 +191,12 @@ if err != nil || truncated || total != 2 || len(hits) != 2 { t.Fatalf(...) }
 if hits[0].Path[0].ID != "d1" { ... } // 或按 name 断言
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `go test ./internal/store -run 'TestShareCache(Search|Folder|Prune|State)' -v`
 Expected: FAIL，方法未定义。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 - 搜索：转义 `\` → `\\`、`%` → `\%`、`_` → `\_`，包 `%…%`，`strings.ToLower(query)`；全部范围 `JOIN share_favorites`，标题取 `CASE WHEN display_title<>'' THEN display_title ELSE title END`。
 - 子树：spec 的递归 CTE；`limit+1` 探测 `truncated`；总数单独 `COUNT(*)`。
@@ -204,12 +204,12 @@ Expected: FAIL，方法未定义。
 - `PruneShareCache`：一次完整爬取后调用。分块删除：`share_cache_dirs.folder_id NOT IN visited`、`share_cache_entries.parent_id NOT IN visited`、`kind='drive#folder' AND file_id NOT IN visited`；`visited` 必须包含 `""`。
 - 状态表 UPSERT。
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 Run: `go test ./internal/store -run 'TestShareCache' -v`
 Expected: PASS。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add internal/store/share_cache.go internal/store/share_cache_test.go
@@ -248,7 +248,7 @@ git commit -m "feat(store): search, paths, state and pruning for share cache"
 - `Deps` 增加 `ShareCache *shareCacheCrawler`；`NewMux` 里 nil 时 `newShareCacheCrawler()`。
 - `shareCacheEntriesFromFiles` 放在 `share_cache_crawler.go`：把 `pikpak.File` 转成 `store.ShareCacheEntry`，并复用现有 `annotateShareFiles` 的徽标计算（抽成 `shareAnnotations`）。Task 4 只消费它。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 单元/集成测试（假上游用 `shareUpstream` 扩展出多层目录与请求计数）：
 - `TestShareCacheDue`：表驱动，覆盖从未尝试、成功未过期/过期、失败 1h 内/后、截断 24h 内/后。
@@ -259,12 +259,12 @@ git commit -m "feat(store): search, paths, state and pruning for share cache"
 - `TestShareCacheClearCancelsRunning`：上游阻塞在第二次列表请求，`CancelUser` 后放行；等待 worker 退出，断言缓存为空且不再写入（可用 `Progress` 变 false + 短轮询）。
 - `TestShareCacheCrawlPrunesVanished`：第一次两层，第二次上游只返回根；完整爬取后子目录行消失。
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `go test ./internal/httpapi -run TestShareCacheCrawl -v`
 Expected: FAIL，类型不存在。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 - 全局 `sem chan struct{}` 容量 1；`running map[string]bool` 以 `strconv.Itoa(uid)+"/"+shareID` 为键；`progress` 同键。
 - `Ensure`：键已在跑则返回；否则置 running、启动 goroutine；goroutine 内取 sem、defer 清理。
@@ -280,12 +280,12 @@ Expected: FAIL，类型不存在。
   8. 成功/截断后 `UpdateShareFavoriteMeta` 写 `FileCount/TotalSize/StatsAt`；失败不写 stats。
 - 触发点先接两个：`GET /api/share-favorites` 末尾 `deps.ShareCache.EnsureDue(...)`；`POST /api/share-favorites` 成功后 `Ensure(..., false)`。
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 Run: `go test ./internal/httpapi -run TestShareCache -v`
 Expected: PASS。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add internal/httpapi/share_cache_crawler.go internal/httpapi/server.go internal/httpapi/routes_share.go internal/httpapi/share_cache_crawler_test.go
@@ -309,7 +309,7 @@ git commit -m "feat(api): serial background crawler for share cache"
   func fetchShareDirAll(ctx context.Context, client *pikpak.Client, shareID, folderID, token string, maxPages int) (items []pikpak.File, complete bool, err error)
   ```
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 - `TestShareCacheOpenServesFreshRootWithoutUpstream`：先爬一次，记录请求数；再 `GET /api/share?favorite_id=`，上游请求数不增，`items` 与徽标来自缓存。
 - `TestShareCacheOpenSeedsMissingSession`：清空 `deps.ShareSessions`，`GET /api/share?favorite_id=` 返回 200，且上游 `/drive/v1/share` 被调用一次（会话播种）；随后 `share/files` 不报 `share_session_missing`。
@@ -319,12 +319,12 @@ git commit -m "feat(api): serial background crawler for share cache"
 - `TestShareCacheFilesNoCacheFetchesAndWrites`：无缓存时抓取、落库；第二次请求零上游。
 - `TestShareCacheFilesRefreshBypassesCache`：`refresh=1` 请求上游。
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `go test ./internal/httpapi -run 'TestShareCache(Open|Files)' -v`
 Expected: FAIL，仍走上游或字段缺失。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 - `/api/share`：
   - `refresh` 查询参数为 `1` 时跳过缓存。
@@ -337,12 +337,12 @@ Expected: FAIL，仍走上游或字段缺失。
   - `next_page_token` 固定 `""`；响应补 `total` 与 `truncated`（相对 2000 条上限）。
 - 把现有 `annotateShareFiles` 拆出 `shareAnnotations`，让写缓存与响应共用同一套 `restored/favorited` 计算。
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 Run: `go test ./internal/httpapi -run 'TestShareCache(Open|Files)' -v`
 Expected: PASS。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add internal/httpapi/routes_share.go internal/httpapi/routes_share_test.go
@@ -363,30 +363,30 @@ git commit -m "feat(api): serve share listings from the SQLite cache"
 - Consumes: `store.UpdateShareCacheBadges`。
 - Produces: `func markShareCacheBadges(ctx context.Context, deps Deps, uid int, shareID, fileID string, restored, favorited *bool)`（放在 `share_cache_crawler.go`）。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 - `TestShareCacheBadgeRestoredAfterPrepare`：先缓存分享根；调用 `prepareVideo`（或走 `videos/prepare` 作业）成功后，`GetShareCacheDir` 中该条目 `Restored=true`。
 - `TestShareCacheBadgeRestoredAfterRestoreRoute`：`POST /api/share/restore` 成功后条目 `Restored=true`。
 - `TestShareCacheBadgeFavoriteAddAndDelete`：`POST /api/video-favorites` 后 `Favorited=true`；`DELETE /api/video-favorites/{id}` 后 `Favorited=false`。
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `go test ./internal/httpapi -run TestShareCacheBadge -v`
 Expected: FAIL，徽标仍为 false。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 - `recordRestoredCopy`：在 `source.favorite == nil` 判断之前用 `source.shareID/source.fileID` 调 `markShareCacheBadges(..., restored=&true)`。
 - `/api/share/restore` 成功分支：对每个 `body.FileIDs` 调 `markShareCacheBadges(..., restored=&true)`。
 - `POST /api/video-favorites` 成功后：`favorited=&true`。
 - `DELETE /api/video-favorites/{id}`：先用 `GetVideoFavorite` 取 `ShareID/FileID`，删除成功后 `favorited=&false`。
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 Run: `go test ./internal/httpapi -run TestShareCacheBadge -v`
 Expected: PASS。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add internal/httpapi/video_prepare.go internal/httpapi/routes_share.go internal/httpapi/routes_video_favorites.go internal/httpapi/share_cache_crawler.go internal/httpapi/*_test.go
@@ -412,7 +412,7 @@ git commit -m "feat(api): keep cached share badges in sync with actions"
   - `POST /api/share-cache/rebuild`
   - `DELETE /api/share-cache`
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 - `TestShareCacheSearchAllFavorites`：`?q=needle` 只返回收藏分享；未收藏分享的缓存行不出现；响应含 `share_id/share_title/path`。
 - `TestShareCacheSearchSubtree`：`?share_id=VO1&folder_id=d2&q=needle` 只返回子树；非收藏分享的单分享搜索仍可用。
@@ -421,12 +421,12 @@ git commit -m "feat(api): keep cached share badges in sync with actions"
 - `TestShareCacheRebuildEnqueuesForce`：`POST /api/share-cache/rebuild` 后上游请求数增加（等待完成）。
 - `TestShareCacheClearCancelsAndResetsStats`：`DELETE` 后三表为空、`share_favorites.file_count=-1`。
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `go test ./internal/httpapi -run TestShareCache(Search|Status|Rebuild|Clear) -v`
 Expected: FAIL，404。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 - 搜索：trim q，空串返回 `{"items":[],"total":0,"truncated":false}`；`limit` 默认 200、夹到 1..500；`share_id` 可空；调用 `SearchShareCache`。
 - `SearchShareCache` 内解析查询：先按 `|` 分组、组内按 `&` 拆词，词项 trim + 小写 + LIKE 转义；生成 `(t1 AND t2 AND …) OR (…)` 条件，COUNT 与取行共用同一条件与参数；没有任何有效词项时直接返回空结果。
@@ -435,12 +435,12 @@ Expected: FAIL，404。
 - 清空：`ClearShareCache` + `ShareCache.CancelUser(uid)`，返回 `{"ok":true}`。
 - `NewMux` 的 `deps.Store != nil` 分支注册。
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 Run: `go test ./internal/httpapi -run TestShareCache -v`
 Expected: PASS。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add internal/httpapi/routes_share_cache.go internal/httpapi/server.go internal/httpapi/routes_share_cache_test.go internal/store/share_cache.go internal/store/share_cache_test.go
@@ -472,7 +472,7 @@ git commit -m "feat(api): share cache search, status, rebuild and clear routes"
   - `GET /api/share-cache/export`
   - `POST /api/share-cache/import`
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 - `TestShareCacheExportImportRoundTrip`：写入两分享/多层缓存 → 导出 → 清空 → 导入 → 条目、目录、状态、徽标一致。
 - `TestShareCacheImportSkipsOlderDirs`：库里 `fetched_at` 较新，导入较旧文件；目录不变，`skipped>0`。
@@ -480,12 +480,12 @@ git commit -m "feat(api): share cache search, status, rebuild and clear routes"
 - `TestShareCacheExportOmitsSecrets`：响应体不包含 `pass_code`、`token`、`account_id`。
 - `TestShareCacheImportRejectsBadFormat`：`format` 错误/版本 99 → 400 `bad_cache_format`。
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `go test ./internal/httpapi -run TestShareCache(Export|Import) -v`
 Expected: FAIL，404。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 - 导出：`ListShareCacheShareIDs` → 每个分享 `ListShareCacheDirs` + 每个目录 `GetShareCacheDir`，`json.Marshal` 单分享后按序写出；`Content-Disposition: attachment; filename="share-cache-YYYYMMDD.json"`；状态 `indexed_at` 从 state 取。
 - 导入：
@@ -496,12 +496,12 @@ Expected: FAIL，404。
   - 不创建收藏、不触发重建。
   - 响应 `{"shares":n,"dirs":n,"entries":n,"skipped":n}`。
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 Run: `go test ./internal/httpapi -run TestShareCache\(Export\|Import\) -v`；再跑 `go test ./internal/httpapi -run TestShareCache -v`
 Expected: PASS。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add internal/httpapi/routes_share_cache.go internal/httpapi/routes_share_cache_test.go
@@ -532,7 +532,7 @@ git commit -m "feat(api): export and import share cache as JSON"
   ```
   （Task 9/11 使用；本任务先加空列渲染能力。）
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 `web/src/files.test.ts`：
 
@@ -546,24 +546,24 @@ it('isImage recognizes category, mime and extension', () => {
 })
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cd web && npm test -- files`
 Expected: FAIL，`isImage is not a function`。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 - `files.ts`：`imageExtensions = ['jpg','jpeg','png','gif','webp','bmp','heic','heif','avif','tif','tiff','svg']`；补 `fileKind` 的图片兜底。
 - `FileTable.tsx`：删除 `ChevronRight` 与展开按钮；左列改 `className="col-status"`，内容 `mark`；名称单元格只留图标、名称、accountOf；`pathOf`/`shareOf` 非空时在名称后渲染「位置」「分享」列。
 - `Favorites.tsx`/`VideoFavorites.tsx`：删除空 `col-open` 的 `th`/`td`。
 - `index.css`：`.col-open` → `.col-status`（24px），删除 `.row-open*`；`.list-badge` 居中、去掉 `margin-right`。
 
-- [ ] **Step 4: 运行测试与构建**
+- [x] **Step 4: 运行测试与构建**
 
 Run: `cd web && npm test -- files && npm run build`
 Expected: PASS / build 成功。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add web/src/files.ts web/src/files.test.ts web/src/components/FileTable.tsx web/src/pages/Favorites.tsx web/src/pages/VideoFavorites.tsx web/src/index.css
@@ -597,23 +597,23 @@ git commit -m "feat(web): flatten folder rows and move badges to a status column
   type ShareSearchPage = { items: ShareSearchHit[]; total: number; truncated: boolean }
   ```
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 `web/src/shareSearch.test.ts`：
 - `stackFromInitialPath`：有跳级根时，`path` 以跳级根开头 → 原样；`path` 为空 → `[skippedRoot]`；无跳级根 → 原样。
 - `relativePathLabel`：`path` 以当前栈开头时去掉公共前缀后 ` › ` 连接；不相交时返回完整路径；空路径返回空串。
 - `openInitialPath`：目录结果追加自身；文件结果只取父路径。
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cd web && npm test -- shareSearch`
 Expected: FAIL。
 
-- [ ] **Step 3: 实现 `shareSearch.ts`**
+- [x] **Step 3: 实现 `shareSearch.ts`**
 
 按测试实现；公共前缀按 id 逐项比较。
 
-- [ ] **Step 4: 改造 ShareBrowser**
+- [x] **Step 4: 改造 ShareBrowser**
 
 - 删除 `readDir/writeDir` 导入、`ShareCacheEntry`、`cacheSource`、`dirKey`、`writeItems`、根/目录缓存分支、`revalidate`。
 - `open(code, opts)`：
@@ -628,12 +628,12 @@ Expected: FAIL。
   - `openFile`：目录结果有 `path` 时直接把 `stack` 设为 `path`（`stackFromInitialPath` 规整）并加载；文件按类型（Task 10 接预览/播放）。
 - 工具栏按钮的 `single*` 判定先保持视频逻辑，Task 10 扩展。
 
-- [ ] **Step 5: 运行测试与构建**
+- [x] **Step 5: 运行测试与构建**
 
 Run: `cd web && npm test -- shareSearch && npm run build`
 Expected: PASS。
 
-- [ ] **Step 6: 提交**
+- [x] **Step 6: 提交**
 
 ```bash
 git add web/src/shareSearch.ts web/src/shareSearch.test.ts web/src/components/ShareBrowser.tsx
@@ -664,18 +664,18 @@ git commit -m "feat(web): browse shares through the server cache and search subt
   { shareId: string; items: FileItem[]; startId: string; onClose: () => void }
   ```
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 - `previewMode`：视频→video，图片→image，压缩包/pdf/目录→null。
 - `imageWindow`：只保留图片，`index` 指向 `startID`；不在列表时 `index=-1`。
 - （首尾循环在组件内实现，手动验证。）
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cd web && npm test -- files shareSearch`
 Expected: FAIL。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 - `files.ts`：`previewMode` 基于 `isVideo/isImage`。
 - `shareSearch.ts`：`imageWindow`。
@@ -692,12 +692,12 @@ Expected: FAIL。
 - CSS：`.image-viewer` 遮罩/工具栏/图片/箭头/计数。
 - i18n：`imageviewer.download/close/prev/next/failed`、`share.preview_image_only`、`share.fullplay_video_only`。
 
-- [ ] **Step 4: 运行测试与构建**
+- [x] **Step 4: 运行测试与构建**
 
 Run: `cd web && npm test && npm run build && npm run lint`
 Expected: PASS。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add web/src/components/ImageViewer.tsx web/src/components/ShareBrowser.tsx web/src/files.ts web/src/shareSearch.ts web/src/index.css web/src/i18n.ts web/src/*test.ts
@@ -729,18 +729,18 @@ git commit -m "feat(web): image preview overlay and type-aware share actions"
   }
   ```
 
-- [ ] **Step 1: 写失败测试（纯函数）**
+- [x] **Step 1: 写失败测试（纯函数）**
 
 在 `web/src/shareSearch.test.ts` 增加：
 - `openInitialPath(hit, true)`：目录结果返回 `path + 自身`。
 - `openInitialPath(hit, false)`：文件结果返回父路径。
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cd web && npm test -- shareSearch`
 Expected: FAIL。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 - `Favorites.tsx`：
   - `q` 非空时 300ms 防抖搜索（`limit=500`，seq 丢弃过期响应）；结果映射为 `FileItem & { share_title, path }`。
@@ -752,12 +752,12 @@ Expected: FAIL。
   - 打开 `ShareBrowser` 时传 `initialPath={openTarget.path}`；关闭后 `load()` + 刷新 status。
 - i18n：`favorites.search_placeholder`（文案提示 `&` 表示同时包含、`|` 表示任一）、`favorites.search_empty`、`favorites.search_indexing`、`favorites.col_share`、`favorites.col_path`。
 
-- [ ] **Step 4: 运行测试与构建**
+- [x] **Step 4: 运行测试与构建**
 
 Run: `cd web && npm test && npm run build && npm run lint`
 Expected: PASS。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add web/src/pages/Favorites.tsx web/src/shareSearch.ts web/src/shareSearch.test.ts web/src/i18n.ts web/src/index.css
@@ -796,17 +796,17 @@ git commit -m "feat(web): search share cache from favorites and open results in 
   - `cache.cleared`: 已清空分享索引缓存 / Share index cache cleared
   - `cache.indexing`: 正在索引：{folders} 个目录，{entries} 个条目 / Indexing: {folders} folders, {entries} entries
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 本页没有组件测试设施；用现有纯函数测试覆盖可提取的摘要逻辑：
 - 在 `web/src/settings.test.ts` 增加 `cacheSummary(status)`：返回 `{shares, dirs, entries, indexedAt}`（无数据时 `indexedAt=''`），并断言格式化文案占位。
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 Run: `cd web && npm test -- settings`
 Expected: FAIL。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 - `Settings.tsx` 新增状态 `cacheStatus`，`load()` 里 `apiGet<CacheStatus>('share-cache/status')`。
 - 卡片放在备份卡片之后：
@@ -817,12 +817,12 @@ Expected: FAIL。
   - 清空：`window.confirm(t('cache.clear_confirm'))` → `apiDelete('share-cache')`，通知，`load()`。
 - `Makefile` 与 `manifest` 改为 `2.3.0`。
 
-- [ ] **Step 4: 运行测试与构建**
+- [x] **Step 4: 运行测试与构建**
 
 Run: `cd web && npm test && npm run build && npm run lint && cd .. && go test ./...`
 Expected: PASS。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add web/src/pages/Settings.tsx web/src/settings.ts web/src/settings.test.ts web/src/i18n.ts web/src/index.css Makefile manifest
@@ -837,7 +837,7 @@ git commit -m "feat(web): share index cache settings and bump version to 2.3.0"
 - Modify: `docs/superpowers/specs/2026-12-08-share-cache-index-preview-design.md`（状态改「已实现」）
 - Modify: `docs/superpowers/plans/2026-12-08-share-cache-index-preview.md`（勾选）
 
-- [ ] **Step 1: 跑全部检查**
+- [x] **Step 1: 跑全部检查**
 
 ```bash
 go test ./...
@@ -856,7 +856,7 @@ Expected: 全部 PASS；`app/pikpak` 生成。
 - 图片浮窗左右/键盘切换、首尾循环；图片完整播放禁用；其他类型两个按钮禁用。
 - 导出→清空→导入恢复；导入旧文件不覆盖新缓存。
 
-- [ ] **Step 3: 提交并复制构建产物**
+- [x] **Step 3: 提交并复制构建产物**
 
 ```bash
 git add internal web docs Makefile manifest app
