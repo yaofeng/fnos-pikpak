@@ -30,12 +30,12 @@ type Props = {
 export default function FileTable({ items, selected, onSelect, onOpen, onMenu, onDragStart, onDropOn, badge, accountOf, pathOf, shareOf }: Props) {
   const t = makeT(getLang())
   return (
-    <table className="file-table">
+    <table className={pathOf ? 'file-table search-results' : 'file-table'}>
       <thead>
         <tr>
           <th className="col-status" />
-          <th>{t('files.th_name')}</th>
-          {pathOf && <th>{t('files.th_path')}</th>}
+          <th className="col-name">{t('files.th_name')}</th>
+          {pathOf && <th className="col-path">{t('files.th_path')}</th>}
           {shareOf && <th>{t('files.th_share')}</th>}
           <th className="col-size">{t('files.th_size')}</th>
           <th className="col-time">{t('files.th_modified')}</th>
@@ -45,6 +45,7 @@ export default function FileTable({ items, selected, onSelect, onOpen, onMenu, o
         {items.map((f, index) => {
           const isSelected = selected?.has(f.id) ?? false
           const mark = badge?.(f)
+          const path = pathOf?.(f)
           return (
             <tr
               key={f.id}
@@ -82,7 +83,13 @@ export default function FileTable({ items, selected, onSelect, onOpen, onMenu, o
                   {accountOf && <span className="muted small">{accountOf(f)}</span>}
                 </span>
               </td>
-              {pathOf && <td className="muted small">{pathOf(f)}</td>}
+              {pathOf && (
+                <td className="col-path muted small">
+                  <span className="path-text" title={path}>
+                    {path}
+                  </span>
+                </td>
+              )}
               {shareOf && <td className="muted small">{shareOf(f)}</td>}
               <td className="col-size muted">{isFolder(f) ? '—' : formatSize(f.size)}</td>
               <td className="col-time muted">{dateText(f.modified_time)}</td>

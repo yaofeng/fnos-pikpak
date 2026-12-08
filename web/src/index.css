@@ -535,6 +535,34 @@ a.btn-icon {
   white-space: nowrap;
 }
 
+/* Search results cap the name and 位置 columns at 30 characters of text
+   instead of letting one long name or deep path widen the table; the full
+   text stays in the native title tooltip. A table cell only honours the cap
+   when width is set alongside max-width. 30em is 30 CJK characters at the
+   cell's font size; the extra pixels leave room for the cell padding and,
+   on the name column, the icon and its gap so those do not eat characters. */
+.file-table.search-results th.col-name,
+.file-table.search-results td.col-name {
+  width: calc(30em + 50px);
+  max-width: calc(30em + 50px);
+}
+
+.file-table.search-results th.col-path,
+.file-table.search-results td.col-path {
+  width: calc(30em + 20px);
+  max-width: calc(30em + 20px);
+}
+
+.file-table.search-results .name-text,
+.file-table.search-results .path-text {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
 .file-icon {
   display: inline-flex;
   align-items: center;
