@@ -46,6 +46,12 @@ export default function Search() {
   // The wrapped result whose destination is being asked for right now.
   const [resolving, setResolving] = useState('')
   const [needKey, setNeedKey] = useState(false)
+  // Whether the form has reached the top of the result list and is pinned
+  // there; only then does it carry the shadow that separates it from the
+  // results scrolling beneath it.
+  const pageRef = useRef<HTMLElement | null>(null)
+  const pinMark = useRef<HTMLDivElement | null>(null)
+  const [pinned, setPinned] = useState(false)
 
   const [tabs, setTabs] = useState<WebTab[]>([])
   const [activeId, setActiveId] = useState<number | null>(null)
@@ -78,6 +84,22 @@ export default function Search() {
     const timer = window.setTimeout(() => setTabNote(''), 2500)
     return () => window.clearTimeout(timer)
   }, [tabNote])
+
+  // The search box pins once its place scrolls above the result list. A
+  // one-pixel mark just before the form leaves the scrollport at the same
+  // moment the form starts sticking; hiding the engine's Activity makes the
+  // mark report out of view and re-measures when it returns.
+  useEffect(() => {
+    const root = pageRef.current
+    const mark = pinMark.current
+    if (!root || !mark) return
+    const observer = new IntersectionObserver(
+      (entries) => setPinned(!entries.some((entry) => entry.isIntersecting)),
+      { root },
+    )
+    observer.observe(mark)
+    return () => observer.disconnect()
+  }, [])
 
   async function run(e?: FormEvent) {
     e?.preventDefault()
@@ -247,7 +269,7 @@ export default function Search() {
   const searched = items !== null && !loading
 
   return (
-    <section className={active ? 'search-page viewer' : 'search-page'}>
+    <section ref={pageRef} className={active ? 'search-page viewer' : 'search-page'}>
       {tabs.length > 0 && (
         <div className="wtabs" role="tablist" aria-label={t('search.tabs_label')}>
           <div
@@ -299,7 +321,8 @@ export default function Search() {
           a tab removes its Activity outright: unmount is the destroy. */}
       <Activity mode={active ? 'hidden' : 'visible'}>
         <div className={searched ? 'search-engine has-results' : 'search-engine'}>
-          <form className="se-logo-form" onSubmit={(e) => void run(e)}>
+          <div ref={pinMark} className="se-pin-mark" aria-hidden="true" />
+          <form className={pinned ? 'se-logo-form pinned' : 'se-logo-form'} onSubmit={(e) => void run(e)}>
             <h1 className="se-logo">
               PikPak <span>{t('search.logo')}</span>
             </h1>

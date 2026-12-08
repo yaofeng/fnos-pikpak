@@ -1856,10 +1856,27 @@ a.btn-icon {
   padding-top: 24px;
 }
 
+/* Invisible geometry marker: it leaves the scrollport exactly when the
+   sticky form reaches the top, which is when the shadow should appear. */
+.se-pin-mark {
+  height: 1px;
+  margin-top: -8px;
+  margin-bottom: -1px;
+}
+
 .se-logo-form {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  padding-top: 8px;
+  background: var(--bg);
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+
+.se-logo-form.pinned {
+  box-shadow: 0 6px 14px -10px rgba(15, 23, 42, 0.35);
 }
 
 .se-logo {
