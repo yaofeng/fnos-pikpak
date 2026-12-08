@@ -232,7 +232,7 @@ export default function Tasks() {
           {t('tasks.account_errors')}
           {accountErrors
             .map((e) =>
-              t('recent.account_error_line')
+              t('common.account_error_line')
                 .replace('{name}', accountLabel(byId, e.account_id, e.account_name, lang))
                 .replace('{error}', e.error),
             )

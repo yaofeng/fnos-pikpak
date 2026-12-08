@@ -13,8 +13,8 @@ export type WebResult = {
   // destination is asked for when the result is opened, not while the list is
   // built: a page can hold twenty of them.
   wrapped?: boolean
-  // Display is the address the provider showed under the title, used as the
-  // breadcrumb of a wrapped result until it is opened.
+  // Display is the address the provider showed for a wrapped result; it
+  // identifies the hit across pages, since the redirect token changes.
   display?: string
 }
 export type WebSearchPage = {
@@ -32,16 +32,26 @@ export function shareCount(items: WebResult[]): number {
   return items.filter((r) => r.share).length
 }
 
-// crumbFromURL renders a result address the way a search engine does: the
-// host first, then each path segment, without the scheme.
-export function crumbFromURL(raw: string): string {
-  try {
-    const u = new URL(raw)
-    const segments = u.pathname.split('/').filter(Boolean)
-    return segments.length ? `${u.hostname} › ${segments.join(' › ')}` : u.hostname
-  } catch {
-    return raw
-  }
+// HighlightPart is one run of a snippet: text to show as-is, or a hit the
+// result page paints in red.
+export type HighlightPart = { text: string; hit: boolean }
+
+// highlightTerms splits a snippet into runs, marking every occurrence of the
+// query's words. The query is the person's own words — this search has no
+// operator syntax — so whitespace separates terms and case is ignored. Longer
+// terms come first so one term cannot shadow a longer one sharing its prefix.
+export function highlightTerms(text: string, query: string): HighlightPart[] {
+  const terms = [...new Set(query.split(/\s+/).map((term) => term.trim()).filter(Boolean))]
+  if (terms.length === 0 || text === '') return [{ text, hit: false }]
+  terms.sort((a, b) => b.length - a.length)
+  const escaped = terms.map((term) => term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+  const re = new RegExp(`(${escaped.join('|')})`, 'gi')
+  const parts: HighlightPart[] = []
+  // The capture group keeps each match in the split output at odd indices.
+  text.split(re).forEach((part, i) => {
+    if (part) parts.push({ text: part, hit: i % 2 === 1 })
+  })
+  return parts
 }
 
 // appendResults adds a page to the list already shown, dropping a hit the

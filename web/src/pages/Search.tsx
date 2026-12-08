@@ -6,8 +6,8 @@ import ShareBrowser, { type ShareState } from '../components/ShareBrowser'
 import { GlobeIcon, SearchIcon, ShareIcon } from '../components/icons'
 import {
   appendResults,
-  crumbFromURL,
   hasMorePages,
+  highlightTerms,
   shareCount,
   shareURL,
   type WebResult,
@@ -383,11 +383,6 @@ export default function Search() {
               <ol className="se-results">
                 {items.map((hit) => (
                   <li key={hit.url}>
-                    <p className="se-breadcrumb">
-                      {resolving === hit.url
-                        ? t('search.resolving')
-                        : hit.display || crumbFromURL(hit.url)}
-                    </p>
                     <div className="se-title-row">
                       <a
                         className="se-title"
@@ -412,7 +407,19 @@ export default function Search() {
                         </span>
                       )}
                     </div>
-                    {hit.snippet && <p className="se-snippet">{hit.snippet}</p>}
+                    {hit.snippet && (
+                      <p className="se-snippet">
+                        {highlightTerms(hit.snippet, query).map((part, i) =>
+                          part.hit ? (
+                            <mark key={i} className="se-hl">
+                              {part.text}
+                            </mark>
+                          ) : (
+                            <span key={i}>{part.text}</span>
+                          ),
+                        )}
+                      </p>
+                    )}
                   </li>
                 ))}
               </ol>

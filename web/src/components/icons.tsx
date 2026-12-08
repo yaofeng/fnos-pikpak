@@ -202,15 +202,6 @@ export function FolderIcon({ size = 16 }: IconProps) {
   )
 }
 
-export function ClockIcon({ size = 16 }: IconProps) {
-  return (
-    <svg {...stroke(size)}>
-      <circle cx="12" cy="12" r="8" />
-      <path d="M12 7.5V12l3 2" />
-    </svg>
-  )
-}
-
 export function TransferIcon({ size = 16 }: IconProps) {
   return (
     <svg {...stroke(size)}>

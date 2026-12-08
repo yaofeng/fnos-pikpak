@@ -23,15 +23,6 @@ type accountError struct {
 	Error       string `json:"error"`
 }
 
-// recentResponse is the merged 近期 listing: one page per account, ordered by
-// modified time. The token is the handler's own envelope and carries one
-// upstream token per account that still has pages.
-type recentResponse struct {
-	Items         []pikpak.File  `json:"items"`
-	NextPageToken string         `json:"next_page_token,omitempty"`
-	AccountErrors []accountError `json:"account_errors,omitempty"`
-}
-
 // tasksResponse is the merged task listing: accounts concatenated in bind
 // order, filters applied to the merged slice.
 type tasksResponse struct {
@@ -155,37 +146,11 @@ func isAccountLevelErr(err error) bool {
 	return errors.As(err, &urlErr)
 }
 
-// fetchFilePages pulls one events page per account in parallel. A failed
-// account leaves an empty page and a failure entry; it must not keep the
-// other accounts from loading. An account whose token says its listing
+// fetchTaskPages pulls one offline-task page per account in parallel. A
+// failed account leaves an empty page and a failure entry; it must not keep
+// the other accounts from loading. An account whose token says its listing
 // already ended is left alone — asking it again would re-serve its first
 // page and duplicate its rows.
-func fetchFilePages(ctx context.Context, clients []namedClient, tokens map[string]string) (pages [][]pikpak.File, nexts []string, failures []error) {
-	pages = make([][]pikpak.File, len(clients))
-	nexts = make([]string, len(clients))
-	failures = make([]error, len(clients))
-	var wg sync.WaitGroup
-	for i, nc := range clients {
-		wg.Add(1)
-		go func(i int, nc namedClient) {
-			defer wg.Done()
-			if tokens[nc.Account.ID] == pageDone {
-				return
-			}
-			page, err := nc.C.Events(ctx, tokens[nc.Account.ID])
-			if err != nil {
-				failures[i] = err
-				return
-			}
-			pages[i] = page.Items
-			nexts[i] = page.NextPageToken
-		}(i, nc)
-	}
-	wg.Wait()
-	return pages, nexts, failures
-}
-
-// fetchTaskPages is fetchFilePages for offline-task pages.
 func fetchTaskPages(ctx context.Context, clients []namedClient, tokens map[string]string) (pages [][]pikpak.Task, nexts []string, failures []error) {
 	pages = make([][]pikpak.Task, len(clients))
 	nexts = make([]string, len(clients))
@@ -211,8 +176,8 @@ func fetchTaskPages(ctx context.Context, clients []namedClient, tokens map[strin
 	return pages, nexts, failures
 }
 
-// fetchListPages is fetchFilePages for directory listings: one ListFiles page
-// per account in parallel, each account walking its own parentID. A failed
+// fetchListPages pulls one directory-listing page per account in parallel,
+// each account walking its own parentID. A failed
 // account leaves an empty page and a failure entry; it must not keep the
 // other accounts from loading. An account whose token says its listing
 // already ended is left alone — asking it again would re-serve its first

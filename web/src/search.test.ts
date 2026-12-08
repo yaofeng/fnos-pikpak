@@ -1,17 +1,40 @@
 import { describe, expect, it } from 'vitest'
-import { appendResults, crumbFromURL, hasMorePages, shareCount, shareURL } from './search'
+import { appendResults, hasMorePages, highlightTerms, shareCount, shareURL } from './search'
 
-describe('crumbFromURL', () => {
-  it('shows the host and each path segment', () => {
-    expect(crumbFromURL('https://mypikpak.com/s/VN1')).toBe('mypikpak.com › s › VN1')
+describe('highlightTerms', () => {
+  it('marks every occurrence of the keyword, ignoring case', () => {
+    expect(highlightTerms('PikPak 分享 PikPak', 'pikpak')).toEqual([
+      { text: 'PikPak', hit: true },
+      { text: ' 分享 ', hit: false },
+      { text: 'PikPak', hit: true },
+    ])
   })
 
-  it('keeps just the host for the site root', () => {
-    expect(crumbFromURL('https://mypikpak.com/')).toBe('mypikpak.com')
+  it('splits a multi-word query and marks each word', () => {
+    expect(highlightTerms('云盘 电影 云盘', '电影 云盘')).toEqual([
+      { text: '云盘', hit: true },
+      { text: ' ', hit: false },
+      { text: '电影', hit: true },
+      { text: ' ', hit: false },
+      { text: '云盘', hit: true },
+    ])
   })
 
-  it('falls back to the raw text when the URL does not parse', () => {
-    expect(crumbFromURL('not a url')).toBe('not a url')
+  it('prefers the longer term when one is a prefix of another', () => {
+    expect(highlightTerms('分享收藏夹', '分享 分享收藏夹')).toEqual([
+      { text: '分享收藏夹', hit: true },
+    ])
+  })
+
+  it('treats regex characters literally', () => {
+    expect(highlightTerms('a+b aab', 'a+b')).toEqual([
+      { text: 'a+b', hit: true },
+      { text: ' aab', hit: false },
+    ])
+  })
+
+  it('returns the text unchanged without a keyword', () => {
+    expect(highlightTerms('普通文本', '  ')).toEqual([{ text: '普通文本', hit: false }])
   })
 })
 

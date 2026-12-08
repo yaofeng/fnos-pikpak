@@ -11,46 +11,6 @@ import (
 	"time"
 )
 
-func TestRecentNormalizesEvents(t *testing.T) {
-	var gotPath string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotPath = r.URL.Path
-		_, _ = io.WriteString(w, `{"events":[
-			{"type":"TYPE_RESTORE","file":{"id":"f1","name":"a.mkv","size":"10"}},
-			{"type":"TYPE_RESTORE","file":{"id":"f2","name":"b.txt","size":"5"}}
-		],"next_page_token":"e2"}`)
-	}))
-	defer srv.Close()
-
-	deps, st := newAuthTestDeps(t, srv.URL)
-	// The merged recent listing iterates real account rows.
-	bindAccount(t, st, 1000, "acct-a", "sub-a", "active")
-	h := NewMux(deps)
-
-	rec, body := getJSON(t, h, "/api/recent", "1000")
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d body=%v", rec.Code, body)
-	}
-	if gotPath != "/drive/v1/events" {
-		t.Fatalf("upstream path = %q", gotPath)
-	}
-	items, _ := body["items"].([]any)
-	if len(items) != 2 {
-		t.Fatalf("items = %v", body["items"])
-	}
-	for _, raw := range items {
-		item, _ := raw.(map[string]any)
-		if item["account_id"] != "acct-a" {
-			t.Fatalf("item = %v, want the account stamp", item)
-		}
-	}
-	// The envelope token wraps the upstream one, it is not the raw value.
-	token, _ := body["next_page_token"].(string)
-	if token == "" || token == "e2" {
-		t.Fatalf("next_page_token = %v, want the merged envelope", body["next_page_token"])
-	}
-}
-
 func TestTrashListsWithTrashedFilter(t *testing.T) {
 	var q map[string]string
 	srv := filesTestServer(t, &q, http.StatusOK, `{"files":[{"id":"t1","name":"old.txt"}],"next_page_token":"n2"}`)
@@ -198,15 +158,6 @@ func TestTrashAndOpsFollowAccount(t *testing.T) {
 	}
 	if len(want) != 0 {
 		t.Fatalf("upstream calls missing: %v (seen=%v)", want, seen)
-	}
-}
-
-func TestRecentRequiresBinding(t *testing.T) {
-	deps, _ := newAuthTestDeps(t, "http://127.0.0.1:1")
-	h := NewMux(deps)
-	rec, _ := getJSON(t, h, "/api/recent", "1000")
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("status = %d", rec.Code)
 	}
 }
 

@@ -2084,15 +2084,6 @@ a.btn-icon {
   padding: 14px 0;
 }
 
-.se-breadcrumb {
-  margin: 0 0 2px;
-  color: #3c8a3c;
-  font-size: 12px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .se-title {
   display: inline-block;
   max-width: 100%;
@@ -2144,6 +2135,14 @@ a.btn-icon {
   margin: 4px 0 0;
   color: var(--muted);
   font-size: 13px;
+}
+
+/* The query's words paint red in a snippet, like a search engine's match;
+   <mark>'s default yellow wash is dropped so only the text stands out. */
+.se-snippet .se-hl {
+  background: none;
+  color: var(--error);
+  font-weight: 600;
 }
 
 /* Status bar of the fnOS file manager: counts only, pinned under the content. */

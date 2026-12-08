@@ -317,41 +317,6 @@ func (c *Client) VIP(ctx context.Context) (VIP, error) {
 	return VIP{Type: raw.Data.Type, Expire: raw.Data.Expire}, nil
 }
 
-func (c *Client) Events(ctx context.Context, pageToken string) (FilePage, error) {
-	u, err := url.Parse(c.BaseDrive + "/drive/v1/events")
-	if err != nil {
-		return FilePage{}, err
-	}
-	q := u.Query()
-	q.Set("limit", "100")
-	q.Set("thumbnail_size", "SIZE_MEDIUM")
-	if pageToken != "" {
-		q.Set("next_page_token", pageToken)
-	}
-	u.RawQuery = q.Encode()
-
-	var raw struct {
-		Files []File `json:"files"`
-		// Events is the documented shape; each entry embeds the file.
-		Events []struct {
-			File File `json:"file"`
-		} `json:"events"`
-		NextPageToken string `json:"next_page_token"`
-	}
-	if err := c.do(ctx, http.MethodGet, u.String(), nil, &raw); err != nil {
-		return FilePage{}, err
-	}
-	items := raw.Files
-	if len(items) == 0 {
-		for _, e := range raw.Events {
-			if e.File.ID != "" {
-				items = append(items, e.File)
-			}
-		}
-	}
-	return FilePage{Items: items, NextPageToken: raw.NextPageToken}, nil
-}
-
 // do performs one logical request with token refresh and retries.
 func (c *Client) do(ctx context.Context, method, rawURL string, body, out any) error {
 	if c.Session == nil {

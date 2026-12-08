@@ -270,8 +270,8 @@ export default function Files() {
 
   // Switching scopes changes whose files everything is: drop this page's
   // dirCache entries, go back to the drive root with nothing selected, and
-  // refetch. Recent/Trash keep their own listCache keys, which already carry
-  // the scope, so they are not touched. The folder effect skips this same
+  // refetch. Trash keeps its own listCache key, which already carries the
+  // scope, so it is not touched. The folder effect skips this same
   // render (prevScope delta), so only this root request goes out; the reqId
   // guard still drops anything stale.
   useEffect(() => {
@@ -630,7 +630,7 @@ export default function Files() {
           {t('files.account_errors')}
           {accountErrors
             .map((e) =>
-              t('recent.account_error_line')
+              t('common.account_error_line')
                 .replace('{name}', accountLabel(byId, e.account_id, e.account_name, lang))
                 .replace('{error}', e.error),
             )

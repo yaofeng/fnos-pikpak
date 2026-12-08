@@ -3,11 +3,10 @@
 // remounts a page when the PikPak account changes. Kept in one module so the
 // rules are testable without a DOM (vitest here is node-env).
 
-// The nine pages that survive navigation inside the SPA. Bind (a flow page)
+// The eight pages that survive navigation inside the SPA. Bind (a flow page)
 // and Debug (a lazy debug page) are deliberately not kept alive.
 export const KEEP_ALIVE_PATHS = [
   '/files',
-  '/recent',
   '/tasks',
   '/transfers',
   '/trash',
@@ -19,7 +18,7 @@ export const KEEP_ALIVE_PATHS = [
 
 // activePath maps a location pathname to the keep-alive page that owns it:
 // /files and anything under /files/* belongs to /files (the folder tree
-// navigates inside the path), the other eight pages match exactly, and
+// navigates inside the path), the other seven pages match exactly, and
 // everything else — including "/" before its redirect — owns nothing.
 export function activePath(pathname: string): string | null {
   for (const page of KEEP_ALIVE_PATHS) {
@@ -51,7 +50,7 @@ export function pageKey(page: string, accountID: string): string {
 }
 
 // Scroll offsets for the plain pages whose scroller is the shared <main>
-// element (recent, tasks, transfers, trash, settings). Hiding such a page's
+// element (tasks, transfers, trash, settings). Hiding such a page's
 // Activity removes its height from main, so the browser clamps main's
 // scrollTop toward 0 — the live value is lost the moment the page hides and
 // must be replayed from this store when the page returns. The fill-page

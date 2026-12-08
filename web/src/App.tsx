@@ -5,7 +5,7 @@ import { AccountProvider, useAccounts } from './AccountContext'
 import { sumQuota } from './accounts'
 import Toaster from './components/Toaster'
 import MessageCenter from './components/MessageCenter'
-import { BookmarkIcon, ClockIcon, FolderIcon, GearIcon, GlobeIcon, MagnetIcon, StarIcon, TransferIcon, TrashIcon, WrenchIcon } from './components/icons'
+import { BookmarkIcon, FolderIcon, GearIcon, GlobeIcon, MagnetIcon, StarIcon, TransferIcon, TrashIcon, WrenchIcon } from './components/icons'
 import { detectLang, makeT, setLang, type Lang } from './i18n'
 import { activePath, KEEP_ALIVE_PATHS, nextVisited, pageKey, restoreScroll, saveScroll } from './keepAlive'
 import { resetCache } from './listCache'
@@ -16,7 +16,6 @@ import Bind from './pages/Bind'
 import Favorites from './pages/Favorites'
 import Files from './pages/Files'
 import Search from './pages/Search'
-import Recent from './pages/Recent'
 import Settings from './pages/Settings'
 import Tasks from './pages/Tasks'
 import Transfers from './pages/Transfers'
@@ -50,7 +49,6 @@ function applyTileSize(size?: string) {
 
 const navItems = [
   { to: '/files', key: 'nav.files' },
-  { to: '/recent', key: 'nav.recent' },
   { to: '/trash', key: 'nav.trash' },
   { to: '/transfers', key: 'nav.transfers' },
   { to: '/tasks', key: 'nav.tasks' },
@@ -61,7 +59,6 @@ const navItems = [
 
 const navIcons: Record<string, ReactNode> = {
   '/files': <FolderIcon size={17} />,
-  '/recent': <ClockIcon size={17} />,
   '/trash': <TrashIcon size={17} />,
   '/transfers': <TransferIcon size={17} />,
   '/tasks': <MagnetIcon size={17} />,
@@ -108,8 +105,6 @@ function keepAliveElement(page: string, currentId: string): ReactNode {
   switch (page) {
     case '/files':
       return <Files key={pageKey(page, currentId)} />
-    case '/recent':
-      return <Recent key={pageKey(page, currentId)} />
     case '/tasks':
       return <Tasks key={pageKey(page, currentId)} />
     case '/transfers':
@@ -164,7 +159,7 @@ function Shell() {
   }, [page])
 
   // Scroll memory for the five plain pages whose scroller is <main> itself
-  // (recent, tasks, transfers, trash, settings): hiding such a page's
+  // (tasks, transfers, trash, settings): hiding such a page's
   // Activity removes its height and the browser clamps main.scrollTop to 0,
   // so the offset is recorded while scrolling and replayed on return. The
   // restore runs in a layout effect, before paint: a returning page's
@@ -438,7 +433,6 @@ function Shell() {
           <Routes>
             <Route path="/" element={<Navigate to="/files" replace />} />
             <Route path="/files/*" element={null} />
-            <Route path="/recent" element={null} />
             <Route path="/tasks" element={null} />
             <Route path="/transfers" element={null} />
             <Route path="/trash" element={null} />

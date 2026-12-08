@@ -49,8 +49,8 @@ describe('scrollStore', () => {
   it('各 store 实例互不串扰', () => {
     const a = new Map<string, number>()
     const b = new Map<string, number>()
-    saveScroll(a, '/recent', 300)
-    expect(restoreScroll(b, '/recent')).toBe(0)
+    saveScroll(a, '/tasks', 300)
+    expect(restoreScroll(b, '/tasks')).toBe(0)
     expect(restoreScroll(a, '/settings')).toBe(0)
   })
 })

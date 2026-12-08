@@ -22,8 +22,8 @@ const trashFilters = `{"trashed":{"eq":true}}`
 type filesResponse struct {
 	Items []pikpak.File `json:"items"`
 	// NextPageToken is omitted once empty: a merged listing ends by leaving
-	// the field out (the recent/tasks envelopes do the same), and the frontend
-	// reads it with "|| ''" either way.
+	// the field out (the tasks/favorites envelopes do the same), and the
+	// frontend reads it with "|| ''" either way.
 	NextPageToken string         `json:"next_page_token,omitempty"`
 	Filters       string         `json:"filters,omitempty"`
 	QLocal        bool           `json:"q_local,omitempty"`
@@ -32,31 +32,6 @@ type filesResponse struct {
 
 func registerFileRoutes(mux *http.ServeMux, deps Deps) {
 	registerFileOperationRoutes(mux, deps)
-
-	mux.HandleFunc("GET /api/recent", func(w http.ResponseWriter, r *http.Request) {
-		clients, ok := recentScopeClients(w, r, deps)
-		if !ok {
-			return
-		}
-		tokens, err := decodePageToken(r.URL.Query().Get("page_token"))
-		if err != nil {
-			writeError(w, http.StatusBadRequest, "bad_page_token", "page_token 不合法")
-			return
-		}
-		pages, nexts, failures := fetchFilePages(r.Context(), clients, tokens)
-		items := mergeFilePages(pages, clients)
-		if items == nil {
-			items = []pikpak.File{}
-		}
-		resp := recentResponse{
-			Items:         items,
-			NextPageToken: nextPageToken(clients, nexts, failures),
-		}
-		if len(failures) > 0 {
-			resp.AccountErrors = accountErrorList(clients, failures)
-		}
-		writeJSON(w, http.StatusOK, resp)
-	})
 
 	mux.HandleFunc("GET /api/trash", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("account") == "all" {
@@ -149,22 +124,6 @@ func registerFileRoutes(mux *http.ServeMux, deps Deps) {
 	})
 }
 
-// recentScopeClients resolves the ?account= scope of GET /api/recent. A
-// concrete account id pins the listing to that one account's events feed —
-// the same one-element clients slice the offline-task routes build — while
-// absent or "all" keeps every active account merged as before. On failure the
-// response is already written and ok is false.
-func recentScopeClients(w http.ResponseWriter, r *http.Request, deps Deps) ([]namedClient, bool) {
-	if param := r.URL.Query().Get("account"); param != "" && param != "all" {
-		client, acct, ok := accountClient(w, r, deps)
-		if !ok {
-			return nil, false
-		}
-		return []namedClient{{Account: acct, C: client}}, true
-	}
-	return allAccountClients(w, r, deps)
-}
-
 // fileListParams parses the query GET /api/files shares across its
 // single-account and merged branches: the page size (default 100, hard cap
 // 200, the limit error copy identical in both) and the server-side filters
@@ -206,7 +165,7 @@ func fileListParams(w http.ResponseWriter, r *http.Request) (limit int, filters 
 // page is fetched in parallel and merged by modified time, each row stamped
 // with the account that served it. A failed account cannot blank the others'
 // rows — it lands in account_errors instead — and the page token is the
-// handler's own per-account envelope, reusing the recent/tasks protocol.
+// handler's own per-account envelope, reusing the tasks protocol.
 func handleMergedFiles(w http.ResponseWriter, r *http.Request, deps Deps) {
 	clients, ok := allAccountClients(w, r, deps)
 	if !ok {

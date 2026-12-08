@@ -214,29 +214,6 @@ func TestAboutAndVIP(t *testing.T) {
 	}
 }
 
-func TestEventsParse(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/drive/v1/events" {
-			t.Errorf("path = %q", r.URL.Path)
-		}
-		if r.URL.Query().Get("next_page_token") != "e1" {
-			t.Errorf("next_page_token = %q", r.URL.Query().Get("next_page_token"))
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"events":[{"type":"TYPE_RESTORE","file":{"id":"f9","name":"x.mkv","size":"10"}}],"next_page_token":"e2"}`)
-	}))
-	defer srv.Close()
-
-	c := newTestClient(t, srv.URL, &fakeTokens{token: "t"})
-	page, err := c.Events(context.Background(), "e1")
-	if err != nil {
-		t.Fatalf("Events: %v", err)
-	}
-	if len(page.Items) != 1 || page.Items[0].Name != "x.mkv" || page.NextPageToken != "e2" {
-		t.Fatalf("events = %+v", page)
-	}
-}
-
 func TestOrderCandidates(t *testing.T) {
 	var mu sync.Mutex
 	seen := map[string]int{}

@@ -4,7 +4,6 @@ type Entry = { 'zh-CN': string; en: string }
 
 const messages: Record<string, Entry> = {
   'nav.files': { 'zh-CN': '我的文件', en: 'My Files' },
-  'nav.recent': { 'zh-CN': '最近', en: 'Recent' },
   'nav.tasks': { 'zh-CN': '离线任务', en: 'Offline Tasks' },
   'nav.transfers': { 'zh-CN': '传输', en: 'Transfers' },
   'nav.trash': { 'zh-CN': '回收站', en: 'Trash' },
@@ -366,18 +365,7 @@ const messages: Record<string, Entry> = {
     'zh-CN': '任务已提交，稍后自动刷新',
     en: 'Submitted — the list refreshes on its own',
   },
-
-  // ---- 最近 / Recent ----
-  'recent.title': { 'zh-CN': '最近', en: 'Recent' },
-  'recent.hint': {
-    'zh-CN': '最近添加来自 PikPak 的事件流，包含新增、恢复等操作。',
-    en: 'Recent comes from the PikPak event feed: additions, restores, and similar actions.',
-  },
-  'recent.account_errors': {
-    'zh-CN': '部分账号的最近记录没有加载：',
-    en: "Some accounts' recent items did not load:",
-  },
-  'recent.account_error_line': { 'zh-CN': '账号 {name}：{error}', en: 'account {name}: {error}' },
+  'common.account_error_line': { 'zh-CN': '账号 {name}：{error}', en: 'account {name}: {error}' },
 
   // ---- 回收站 / Trash ----
   'trash.title': { 'zh-CN': '回收站', en: 'Trash' },
@@ -504,7 +492,6 @@ const messages: Record<string, Entry> = {
     'zh-CN': '没有找到「{query}」相关的分享页。搜索引擎只收录公开分享，未分享的文件和文件夹搜不到。',
     en: 'No share pages match "{query}". The engine only indexes public shares; unshared files and folders cannot be found.',
   },
-  'search.resolving': { 'zh-CN': '正在解析链接…', en: 'Resolving…' },
   'search.share_badge': { 'zh-CN': 'PikPak 分享页', en: 'PikPak share page' },
   'search.loading_more': { 'zh-CN': '正在加载更多…', en: 'Loading more…' },
   'search.no_more': { 'zh-CN': '没有更多结果了', en: 'No more results' },
