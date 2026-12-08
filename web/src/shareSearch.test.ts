@@ -1,5 +1,13 @@
 import { describe, expect, test } from 'vitest'
-import { openInitialPath, relativePathLabel, stackFromInitialPath, type PathNode, type ShareSearchHit } from './shareSearch'
+import type { FileItem } from './files'
+import {
+  imageWindow,
+  openInitialPath,
+  relativePathLabel,
+  stackFromInitialPath,
+  type PathNode,
+  type ShareSearchHit,
+} from './shareSearch'
 
 function node(id: string, name = id): PathNode {
   return { id, name }
@@ -77,5 +85,34 @@ describe('openInitialPath', () => {
   test('a file hit keeps only its parent path', () => {
     const parent = [node('A'), node('B')]
     expect(openInitialPath(hit('F', 'File', parent), false)).toBe(parent)
+  })
+})
+
+function item(id: string, name: string): FileItem {
+  return { id, parent_id: '', name, kind: 'drive#file', size: 0 }
+}
+
+describe('imageWindow', () => {
+  test('keeps only images and points index at the start', () => {
+    const rows = [
+      item('v', 'clip.mp4'),
+      item('i1', 'one.jpg'),
+      { ...item('d', 'album.JPG'), kind: 'drive#folder' },
+      item('i2', 'two.png'),
+      item('x', 'notes.txt'),
+    ]
+    const got = imageWindow(rows, 'i2')
+    expect(got.items.map((f) => f.id)).toEqual(['i1', 'i2'])
+    expect(got.index).toBe(1)
+  })
+
+  test('reports index -1 when the start row is not an image', () => {
+    const rows = [item('v', 'clip.mp4'), item('i1', 'one.jpg')]
+    expect(imageWindow(rows, 'v')).toEqual({ items: [rows[1]], index: -1 })
+  })
+
+  test('reports index -1 when the start id is absent', () => {
+    expect(imageWindow([item('i1', 'one.jpg')], 'missing').index).toBe(-1)
+    expect(imageWindow([], 'missing')).toEqual({ items: [], index: -1 })
   })
 })

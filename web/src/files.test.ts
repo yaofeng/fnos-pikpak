@@ -8,6 +8,7 @@ import {
   isImage,
   isVideo,
   mergeFolderRows,
+  previewMode,
   sortFiles,
   thumbPath,
   trashQuery,
@@ -197,6 +198,13 @@ describe('helpers', () => {
     expect(isVideo(file('3', 'a', { mime_type: 'text/plain' }))).toBe(false)
   })
 
+  // A folder is a container, never playable media: a folder whose name ends in
+  // a video extension must not classify as video.
+  it('isVideo never calls a folder a video', () => {
+    expect(isVideo(folder('1', 'album.mp4'))).toBe(false)
+    expect(isVideo({ ...folder('2', 'album'), category: 'VIDEO' })).toBe(false)
+  })
+
   it('isImage recognizes category, mime and extension', () => {
     expect(isImage({ id: '1', parent_id: '', name: 'a', kind: 'drive#file', size: 1, category: 'IMAGE' })).toBe(true)
     expect(isImage({ id: '2', parent_id: '', name: 'b', kind: 'drive#file', size: 1, mime_type: 'image/png' })).toBe(true)
@@ -216,6 +224,26 @@ describe('helpers', () => {
 
   it('thumbPath 追加 account', () => {
     expect(thumbPath('f1', undefined, 'a2')).toBe('thumb?file_id=f1&account=a2')
+  })
+
+  describe('previewMode', () => {
+    test('videos preview and full-play', () => {
+      expect(previewMode(file('1', 'a.mkv', { category: 'VIDEO' }))).toBe('video')
+      expect(previewMode(file('2', 'b', { mime_type: 'video/mp4' }))).toBe('video')
+    })
+
+    test('images preview only', () => {
+      expect(previewMode(file('1', 'a.JPG'))).toBe('image')
+      expect(previewMode(file('2', 'b', { mime_type: 'image/png' }))).toBe('image')
+    })
+
+    test('archives, pdfs and folders get no action', () => {
+      expect(previewMode(file('1', 'a.zip'))).toBeNull()
+      expect(previewMode(file('2', 'a.pdf'))).toBeNull()
+      expect(previewMode(file('3', 'a.bin'))).toBeNull()
+      expect(previewMode(folder('4', 'dir'))).toBeNull()
+      expect(previewMode(folder('5', 'album.JPG'))).toBeNull()
+    })
   })
 
   test('fileKind picks the icon the file manager shows', () => {

@@ -158,8 +158,21 @@ export function formatSize(n: number): string {
 }
 
 export function isVideo(f: FileItem): boolean {
+  // A folder is a container even when its name ends in a video extension; the
+  // icon, the play actions and previewMode must not see it as media.
+  if (isFolder(f)) return false
   if (f.category === 'VIDEO') return true
   return (f.mime_type ?? '').startsWith('video/')
+}
+
+// previewMode says what the share browser may do with one row: a video
+// previews and full-plays, an image previews in the overlay only, and every
+// other row (folder, archive, document) gets neither action.
+export function previewMode(f: FileItem): 'video' | 'image' | null {
+  if (isFolder(f)) return null
+  if (isVideo(f)) return 'video'
+  if (isImage(f)) return 'image'
+  return null
 }
 
 export type FileKind = 'folder' | 'video' | 'audio' | 'image' | 'archive' | 'doc' | 'other'

@@ -321,6 +321,13 @@ const messages: Record<string, Entry> = {
     'zh-CN': '浏览器不支持该编码（{mime}），可下载后使用本地播放器观看。',
     en: 'The browser cannot decode this format ({mime}). Download it and watch in a local player.',
   },
+
+  // ---- 图片浮窗 / Image viewer ----
+  'imageviewer.download': { 'zh-CN': '下载', en: 'Download' },
+  'imageviewer.close': { 'zh-CN': '关闭', en: 'Close' },
+  'imageviewer.prev': { 'zh-CN': '上一张', en: 'Previous image' },
+  'imageviewer.next': { 'zh-CN': '下一张', en: 'Next image' },
+  'imageviewer.failed': { 'zh-CN': '图片加载失败。', en: 'The image could not be loaded.' },
   'common.empty': { 'zh-CN': '暂无记录。', en: 'Nothing here yet.' },
   'common.delete': { 'zh-CN': '删除', en: 'Delete' },
   'common.upload': { 'zh-CN': '上传', en: 'Upload' },
@@ -621,6 +628,18 @@ const messages: Record<string, Entry> = {
   'share.filter_placeholder': { 'zh-CN': '在当前目录中筛选', en: 'Filter in this folder' },
   'share.restore': { 'zh-CN': '转存', en: 'Restore' },
   'share.favorite_videos': { 'zh-CN': '收藏视频', en: 'Favorite videos' },
+  'share.preview_image_only': {
+    'zh-CN': '仅视频和图片可预览',
+    en: 'Only videos and images can be previewed',
+  },
+  'share.fullplay_video_only': {
+    'zh-CN': '仅视频可完整播放',
+    en: 'Only videos can be fully played',
+  },
+  'share.search_failed': {
+    'zh-CN': '搜索失败，请稍后重试。',
+    en: 'Search failed. Try again in a moment.',
+  },
   'share.sort_name': { 'zh-CN': '名称', en: 'Name' },
   'share.sort_time': { 'zh-CN': '时间', en: 'Time' },
   'share.empty': { 'zh-CN': '这个分享是空的。', en: 'This share is empty.' },

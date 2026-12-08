@@ -1,4 +1,4 @@
-import type { FileItem } from './files'
+import { isImage, type FileItem } from './files'
 
 // PathNode is one folder on the way down from a share's root: the crumb a
 // share browser shows and the path the server's cache reports for a hit.
@@ -40,4 +40,13 @@ export function relativePathLabel(path: PathNode[], current: PathNode[]): string
 // the folder itself, a file hit only opens the folder that holds it.
 export function openInitialPath(hit: ShareSearchHit, isFolder: boolean): PathNode[] {
   return isFolder ? [...hit.path, { id: hit.file_id, name: hit.name }] : hit.path
+}
+
+// imageWindow narrows the rows an overlay may cycle through to their images,
+// keeping the order they were shown in, and locates the row it should open on.
+// index -1 means the start row is not among the images (or no longer there):
+// the viewer reports that instead of guessing a picture.
+export function imageWindow(items: FileItem[], startID: string): { items: FileItem[]; index: number } {
+  const images = items.filter(isImage)
+  return { items: images, index: images.findIndex((f) => f.id === startID) }
 }

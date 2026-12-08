@@ -6,7 +6,7 @@ import { downloadErrorMessage, queueDownloads, type DownloadItem } from '../down
 import { reopenKey, shouldSkipReopen } from '../reopen'
 import { iinaURL } from '../iina'
 import { waitForVideoJob } from '../videoPrepare'
-import { filterFiles, isFolder, isVideo, sortFiles, thumbPath, type FileItem, type SortDir, type SortKey } from '../files'
+import { filterFiles, isFolder, isVideo, previewMode, sortFiles, thumbPath, type FileItem, type SortDir, type SortKey } from '../files'
 import { openInitialPath, relativePathLabel, stackFromInitialPath, type PathNode, type ShareSearchHit } from '../shareSearch'
 import { onlyFolderEntry, shareBadgeKind } from '../shares'
 import { getLang, makeT } from '../i18n'
@@ -14,6 +14,7 @@ import { notify, notifyError } from '../toast'
 import { useFileSelection } from '../useFileSelection'
 import FileGrid from './FileGrid'
 import FileTable from './FileTable'
+import ImageViewer from './ImageViewer'
 import Player from './Player'
 import StatusBar from './StatusBar'
 import {
@@ -122,6 +123,9 @@ export default function ShareBrowser({
   const [loading, setLoading] = useState(false)
   const [busy, setBusy] = useState('')
   const [playing, setPlaying] = useState<FileItem | null>(null)
+  // viewing holds the image the overlay is open on. The overlay cycles through
+  // the rows currently displayed, so search preview stays within its hits.
+  const [viewing, setViewing] = useState<string | null>(null)
   // directPlay carries a prepared copy's signed URL straight into the player.
   const [directPlay, setDirectPlay] = useState<{ file_id: string; name: string; stream_url: string } | null>(null)
   // The star in the address bar toggles this share's 分享收藏, like the star
@@ -133,6 +137,9 @@ export default function ShareBrowser({
   // no search is showing (or the debounced request has not answered yet).
   const [q, setQ] = useState('')
   const [hits, setHits] = useState<ShareSearchHit[] | null>(null)
+  // searchFailed separates a failed request from a real "no matches": the
+  // toast carries the error, the table says the search could not run.
+  const [searchFailed, setSearchFailed] = useState(false)
   const [sortKey, setSortKey] = useState<SortKey>('name')
   const [sortDir, setSortDir] = useState<SortDir>('asc')
   const [view, setView] = useState<'list' | 'grid'>('grid')
@@ -267,11 +274,13 @@ export default function ShareBrowser({
     if (!needle || !shareId) {
       searchSeq.current++
       setHits(null)
+      setSearchFailed(false)
       return
     }
     const seq = ++searchSeq.current
     const folderId = stack.length ? stack[stack.length - 1].id : ''
     setHits(null)
+    setSearchFailed(false)
     const timer = setTimeout(() => {
       void (async () => {
         try {
@@ -283,6 +292,9 @@ export default function ShareBrowser({
         } catch (err) {
           if (seq !== searchSeq.current) return
           setHits([])
+          // "No matches" would be a lie: the request itself did not run. The
+          // api layer already raised the toast with the reason.
+          setSearchFailed(true)
           if (!(err instanceof ApiError)) notifyError((err as Error).message)
         }
       })()
@@ -303,34 +315,40 @@ export default function ShareBrowser({
     void loadFolder(next.length ? next[next.length - 1].id : '')
   }
 
-  // A double click on a video is 完整播放: restore a copy into Pack From
-  // Shared (reusing one already there) and play that. 预览 stays the explicit
-  // toolbar button.
+  // A double click follows the row's type: a folder enters it, a video is
+  // 完整播放 (restore a copy into Pack From Shared and play that), an image opens
+  // the overlay, and anything else does nothing. 预览 stays the explicit toolbar
+  // button.
   function openFile(f: FileItem) {
+    const mode = previewMode(f)
     if (q.trim()) {
-      // A search row opens where the file lives, not the file itself: a
-      // folder hit enters it, a file hit shows its parent folder. Starting a
-      // preview or play from search is Task 10's type-aware behaviour.
-      openSearchHit(f as ShareSearchHit)
+      // A directory hit lands where the folder lives. A file hit acts in place
+      // — image overlay or full playback — with the search results still
+      // underneath, so closing the overlay returns to them.
+      if (isFolder(f)) {
+        openSearchHit(f as ShareSearchHit)
+        return
+      }
+      if (mode === 'image') setViewing(f.id)
+      else if (mode === 'video') void fullPlay(f)
       return
     }
     if (isFolder(f)) enter(f)
-    else void fullPlay(f)
+    else if (mode === 'video') void fullPlay(f)
+    else if (mode === 'image') void preview(f)
   }
 
-  // openSearchHit lands the browser on a search hit's location: the folder
-  // itself for a directory hit, the parent folder for a file. The rows then
-  // come from the regular folder listing.
+  // openSearchHit lands the browser on a directory hit: the folder itself. A
+  // file hit never comes here — it acts on the file while search stays below.
   function openSearchHit(hit: ShareSearchHit) {
-    const folder = isFolder(hit)
-    const next = openInitialPath(hit, folder)
+    const next = openInitialPath(hit, true)
     // Invalidate any search answer still in flight, then leave search mode
     // before the folder load clears it too.
     searchSeq.current++
     setQ('')
     setHits(null)
     setStack(next)
-    void loadFolder(folder ? hit.file_id : next.length ? next[next.length - 1].id : '')
+    void loadFolder(hit.file_id)
   }
 
   // handToIINA opens the external player with the original link the server
@@ -340,12 +358,20 @@ export default function ShareBrowser({
     notify(t('vfav.iina_hint'), 'info')
   }
 
-  // preview plays the share's own stream: nothing is restored.
+  // preview plays the share's own stream: nothing is restored. An image opens
+  // the overlay instead, which fetches its own signed URLs — images never go
+  // to IINA. Anything else has no preview.
   async function preview(f: FileItem) {
     if (isFolder(f)) {
       enter(f)
       return
     }
+    const mode = previewMode(f)
+    if (mode === 'image') {
+      setViewing(f.id)
+      return
+    }
+    if (mode !== 'video') return
     try {
       const got = await apiGet<ShareFileUrls>(
         `share/file?share_id=${encodeURIComponent(shareId)}&file_id=${encodeURIComponent(f.id)}`,
@@ -408,7 +434,9 @@ export default function ShareBrowser({
   // oldest files) and plays that copy, so playback does not depend on the
   // share staying available.
   async function fullPlay(f: FileItem) {
-    if (isFolder(f)) return
+    // Only a video full-plays: an image has its overlay, everything else has
+    // neither action.
+    if (previewMode(f) !== 'video') return
     setBusy('prepare')
     notify(t('vfav.restoring'), 'info')
     try {
@@ -535,9 +563,11 @@ export default function ShareBrowser({
 
   const single = picked.length === 1 ? picked[0] : null
   const pickedVideos = pickedFiles.filter((f) => isVideo(f))
-  // 预览 and 完整播放 act on one video at a time; a folder or a multi-select
-  // leaves them disabled rather than guessing.
-  const singleVideo = single && !isFolder(single) && isVideo(single) ? single : null
+  // 预览 acts on one video or image; 完整播放 only on one video. A folder, a
+  // non-media row or a multi-select leaves them disabled rather than guessing.
+  const singleMode = single ? previewMode(single) : null
+  const singlePreviewable = singleMode ? single : null
+  const singleVideo = singleMode === 'video' ? single : null
 
   return (
     <section className="file-page share-browser">
@@ -643,8 +673,9 @@ export default function ShareBrowser({
             <button
               className="btn-icon"
               type="button"
-              disabled={!singleVideo}
-              onClick={() => singleVideo && void preview(singleVideo)}
+              disabled={!singlePreviewable}
+              onClick={() => singlePreviewable && void preview(singlePreviewable)}
+              title={singlePreviewable ? undefined : t('share.preview_image_only')}
             >
               <PlayIcon />
               {t('vfav.preview')}
@@ -654,7 +685,7 @@ export default function ShareBrowser({
               type="button"
               disabled={!singleVideo || busy === 'prepare'}
               onClick={() => singleVideo && void fullPlay(singleVideo)}
-              title={t('vfav.fullplay_title')}
+              title={singleVideo ? t('vfav.fullplay_title') : t('share.fullplay_video_only')}
             >
               <DownloadIcon />
               {busy === 'prepare' ? t('vfav.preparing') : t('vfav.fullplay')}
@@ -730,10 +761,17 @@ export default function ShareBrowser({
             </div>
           </div>
 
-          {items !== null && shown.length === 0 && !loading && (!searched || hits !== null) && (
-            <p className="muted">
-              {!searched && (items?.length ?? 0) === 0 ? t('share.empty') : t('files.no_match')}
-            </p>
+          {searched && searchFailed ? (
+            <p className="muted">{t('share.search_failed')}</p>
+          ) : (
+            items !== null &&
+            shown.length === 0 &&
+            !loading &&
+            (!searched || hits !== null) && (
+              <p className="muted">
+                {!searched && (items?.length ?? 0) === 0 ? t('share.empty') : t('files.no_match')}
+              </p>
+            )
           )}
 
           <div className="file-body">
@@ -780,6 +818,18 @@ export default function ShareBrowser({
           name={directPlay.name}
           streamURL={directPlay.stream_url}
           onClose={() => setDirectPlay(null)}
+        />
+      )}
+
+      {viewing && (
+        <ImageViewer
+          key={viewing}
+          shareId={shareId}
+          // The overlay cycles the rows on screen: search hits while a search
+          // is showing, the folder's own rows otherwise.
+          items={searched ? (hits ?? []) : (items ?? [])}
+          startId={viewing}
+          onClose={() => setViewing(null)}
         />
       )}
     </section>
