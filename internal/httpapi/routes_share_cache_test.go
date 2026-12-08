@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -449,5 +451,340 @@ func TestShareCacheClearCancelsAndResetsStats(t *testing.T) {
 	got, err := st.ShareFavoriteByShareID(ctx, 1000, "VO1")
 	if err != nil || got.FileCount != -1 || got.TotalSize != 0 || got.StatsAt != "" {
 		t.Fatalf("favorite stats after clear = %+v err=%v", got, err)
+	}
+}
+
+// exportShareCacheBody fetches the export and returns the recorder, the raw
+// bytes, and the decoded document.
+func exportShareCacheBody(t *testing.T, h http.Handler, uid string) (*httptest.ResponseRecorder, []byte, shareCacheExportDoc) {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, "/api/share-cache/export", nil)
+	req.Header.Set("X-Trim-Userid", uid)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	raw := rec.Body.Bytes()
+	var doc shareCacheExportDoc
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatalf("export body is not valid JSON: %v\n%s", err, raw)
+		}
+	}
+	return rec, raw, doc
+}
+
+// importShareCacheBody posts a raw export document and decodes the counters.
+func importShareCacheBody(t *testing.T, h http.Handler, uid string, body []byte) (*httptest.ResponseRecorder, map[string]any) {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, "/api/share-cache/import", strings.NewReader(string(body)))
+	req.Header.Set("X-Trim-Userid", uid)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	var out map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	return rec, out
+}
+
+func entriesByID(entries []store.ShareCacheEntry) map[string]store.ShareCacheEntry {
+	out := make(map[string]store.ShareCacheEntry, len(entries))
+	for _, e := range entries {
+		out[e.ID] = e
+	}
+	return out
+}
+
+func TestShareCacheExportImportRoundTrip(t *testing.T) {
+	deps, st, _ := newShareCacheRouteDeps(t, newCacheUpstream(t, cacheTreeAnswer))
+	h := NewMux(deps)
+	ctx := context.Background()
+	stamp := "2026-12-08T12:00:00.123456789Z"
+	fetched := time.Date(2026, 12, 8, 10, 0, 0, 123, time.UTC)
+
+	for _, fav := range []struct{ shareID, title string }{{"VO1", "Share One"}, {"VO2", "Share Two"}} {
+		if _, err := st.AddShareFavorite(ctx, 1000, fav.shareID, fav.title, ""); err != nil {
+			t.Fatalf("add favorite %s: %v", fav.shareID, err)
+		}
+	}
+	seed := []struct {
+		shareID, folderID string
+		entries           []store.ShareCacheEntry
+	}{
+		{"VO1", "", []store.ShareCacheEntry{
+			{ID: "d1", ParentID: "", Name: "Sub", Kind: "drive#folder"},
+			{ID: "f1", ParentID: "", Name: "needle-one.mp4", Kind: "drive#file", Size: 123,
+				Category: "video", MimeType: "video/mp4", ModifiedTime: "2026-01-01T00:00:00Z",
+				Phase: "PHASE_TYPE_COMPLETE", Restored: true, Favorited: true},
+		}},
+		{"VO1", "d1", []store.ShareCacheEntry{
+			{ID: "f2", ParentID: "d1", Name: "needle-two.mp4", Kind: "drive#file", Size: 456},
+		}},
+		{"VO2", "", []store.ShareCacheEntry{
+			{ID: "f3", ParentID: "", Name: "needle-three.mp4", Kind: "drive#file", Size: 789},
+		}},
+	}
+	for _, step := range seed {
+		if _, err := st.ReplaceShareCacheDir(ctx, 1000, step.shareID, step.folderID, fetched, true, step.entries); err != nil {
+			t.Fatalf("replace %s/%s: %v", step.shareID, step.folderID, err)
+		}
+	}
+	for _, shareID := range []string{"VO1", "VO2"} {
+		if err := st.PutShareCacheState(ctx, 1000, store.ShareCacheState{
+			ShareID: shareID, Title: "title-" + shareID, Owner: "owner-" + shareID,
+			IndexedAt: stamp, AttemptedAt: stamp,
+		}); err != nil {
+			t.Fatalf("put state %s: %v", shareID, err)
+		}
+	}
+
+	rec, raw, doc := exportShareCacheBody(t, h, "1000")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("export status = %d body=%s", rec.Code, raw)
+	}
+	if got := rec.Header().Get("Content-Type"); got != "application/json; charset=utf-8" {
+		t.Fatalf("Content-Type = %q", got)
+	}
+	wantDisposition := fmt.Sprintf(`attachment; filename="share-cache-%s.json"`, time.Now().UTC().Format("20060102"))
+	if got := rec.Header().Get("Content-Disposition"); got != wantDisposition {
+		t.Fatalf("Content-Disposition = %q, want %q", got, wantDisposition)
+	}
+	if doc.Format != shareCacheExportFormat || doc.Version != 1 || doc.ExportedAt == "" {
+		t.Fatalf("export header = %+v", doc)
+	}
+	if len(doc.Shares) != 2 {
+		t.Fatalf("exported shares = %+v", doc.Shares)
+	}
+	if doc.Shares[0].ShareID != "VO1" || len(doc.Shares[0].Dirs) != 2 ||
+		len(doc.Shares[0].Dirs[0].Items) != 2 || len(doc.Shares[0].Dirs[1].Items) != 1 {
+		t.Fatalf("VO1 export shape = %+v", doc.Shares[0])
+	}
+	if doc.Shares[0].IndexedAt != stamp || doc.Shares[1].Title != "title-VO2" {
+		t.Fatalf("export state fields = %+v / %+v", doc.Shares[0], doc.Shares[1])
+	}
+
+	// Clear the cache, then rebuild it purely from the exported bytes.
+	if err := st.ClearShareCache(ctx, 1000); err != nil {
+		t.Fatalf("clear: %v", err)
+	}
+	if shares, dirs, entries, err := st.CountShareCache(ctx, 1000); err != nil || shares != 0 || dirs != 0 || entries != 0 {
+		t.Fatalf("cache after clear = %d/%d/%d err=%v", shares, dirs, entries, err)
+	}
+
+	rec, out := importShareCacheBody(t, h, "1000", raw)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("import status = %d body=%v", rec.Code, out)
+	}
+	for key, want := range map[string]float64{"shares": 2, "dirs": 3, "entries": 4, "skipped": 0} {
+		if out[key] != want {
+			t.Fatalf("import %s = %v, want %v (out %v)", key, out[key], want, out)
+		}
+	}
+
+	root, rootEntries, err := st.GetShareCacheDir(ctx, 1000, "VO1", "")
+	if err != nil || !root.Complete || root.ItemCount != 2 {
+		t.Fatalf("VO1 root = %+v err=%v", root, err)
+	}
+	rootByID := entriesByID(rootEntries)
+	f1, ok := rootByID["f1"]
+	if !ok {
+		t.Fatalf("VO1 root entries = %+v", rootEntries)
+	}
+	if f1.Size != 123 || f1.Category != "video" || f1.MimeType != "video/mp4" ||
+		f1.ModifiedTime != "2026-01-01T00:00:00Z" || f1.Phase != "PHASE_TYPE_COMPLETE" ||
+		!f1.Restored || !f1.Favorited {
+		t.Fatalf("f1 after round trip = %+v", f1)
+	}
+	if _, sub, err := st.GetShareCacheDir(ctx, 1000, "VO1", "d1"); err != nil || len(sub) != 1 || sub[0].ID != "f2" || sub[0].ParentID != "d1" {
+		t.Fatalf("VO1 d1 after round trip = %+v err=%v", sub, err)
+	}
+	if _, two, err := st.GetShareCacheDir(ctx, 1000, "VO2", ""); err != nil || len(two) != 1 || two[0].ID != "f3" {
+		t.Fatalf("VO2 after round trip = %+v err=%v", two, err)
+	}
+
+	for shareID, want := range map[string]struct {
+		dirs, entries int64
+	}{"VO1": {2, 3}, "VO2": {1, 1}} {
+		stState, err := st.GetShareCacheState(ctx, 1000, shareID)
+		if err != nil {
+			t.Fatalf("state %s: %v", shareID, err)
+		}
+		if stState.IndexedAt != stamp || stState.AttemptedAt != stamp ||
+			stState.Title != "title-"+shareID || stState.Owner != "owner-"+shareID ||
+			stState.Dirs != want.dirs || stState.Entries != want.entries ||
+			stState.Truncated || stState.Error != "" {
+			t.Fatalf("state %s = %+v", shareID, stState)
+		}
+	}
+
+	rec, body := getJSON(t, h, "/api/share-cache/search?q=needle", "1000")
+	if rec.Code != http.StatusOK || body["total"] != float64(3) {
+		t.Fatalf("search after import = %d %v", rec.Code, body)
+	}
+	items, _ := body["items"].([]any)
+	hit := shareItemByName(t, items, "needle-one.mp4")
+	if hit == nil || hit["restored"] != true || hit["favorited"] != true || hit["size"] != float64(123) {
+		t.Fatalf("search badge hit = %v", hit)
+	}
+
+	// A second export must describe exactly what was imported.
+	_, _, docAgain := exportShareCacheBody(t, h, "1000")
+	if !reflect.DeepEqual(docAgain.Shares, doc.Shares) {
+		t.Fatalf("re-export differs:\n got %+v\nwant %+v", docAgain.Shares, doc.Shares)
+	}
+}
+
+func TestShareCacheImportSkipsOlderDirs(t *testing.T) {
+	deps, st, _ := newShareCacheRouteDeps(t, newCacheUpstream(t, cacheTreeAnswer))
+	h := NewMux(deps)
+	ctx := context.Background()
+	newer := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	older := newer.Add(-time.Hour)
+
+	if _, err := st.ReplaceShareCacheDir(ctx, 1000, "VO1", "", newer, true, []store.ShareCacheEntry{
+		{ID: "keep", ParentID: "", Name: "keep.txt", Kind: "drive#file"},
+	}); err != nil {
+		t.Fatalf("seed newer: %v", err)
+	}
+
+	doc := shareCacheExportDoc{
+		Format: shareCacheExportFormat, Version: 1, ExportedAt: "2026-12-08T13:00:00Z",
+		Shares: []shareCacheExportShare{{
+			ShareID: "VO1", Title: "old", Owner: "old",
+			Dirs: []shareCacheExportDir{
+				{FolderID: "", FetchedAt: older.Format(time.RFC3339Nano), Complete: true, ItemCount: 1,
+					Items: []shareCacheExportItem{{ID: "old", ParentID: "", Name: "old.txt", Kind: "drive#file"}}},
+				{FolderID: "d1", FetchedAt: "not-a-time", Complete: true, ItemCount: 1,
+					Items: []shareCacheExportItem{{ID: "stale", ParentID: "d1", Name: "stale.txt", Kind: "drive#file"}}},
+			},
+		}},
+	}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	rec, out := importShareCacheBody(t, h, "1000", raw)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("import status = %d body=%v", rec.Code, out)
+	}
+	for key, want := range map[string]float64{"shares": 1, "dirs": 0, "entries": 0, "skipped": 2} {
+		if out[key] != want {
+			t.Fatalf("import %s = %v, want %v (out %v)", key, out[key], want, out)
+		}
+	}
+
+	dir, entries, err := st.GetShareCacheDir(ctx, 1000, "VO1", "")
+	if err != nil {
+		t.Fatalf("root after import: %v", err)
+	}
+	if !dir.FetchedAt.Equal(newer) || len(entries) != 1 || entries[0].ID != "keep" {
+		t.Fatalf("fresher directory was overwritten: dir=%+v entries=%+v", dir, entries)
+	}
+}
+
+func TestShareCacheImportUnknownShareStaysOutOfSearch(t *testing.T) {
+	deps, st, _ := newShareCacheRouteDeps(t, newCacheUpstream(t, cacheTreeAnswer))
+	h := NewMux(deps)
+	ctx := context.Background()
+
+	doc := shareCacheExportDoc{
+		Format: shareCacheExportFormat, Version: 1, ExportedAt: "2026-12-08T13:00:00Z",
+		Shares: []shareCacheExportShare{{
+			ShareID: "VO9", Title: "Unfavourited", Owner: "someone",
+			IndexedAt: "2026-12-08T12:00:00Z",
+			Dirs: []shareCacheExportDir{{
+				FolderID: "", FetchedAt: "2026-12-08T12:00:00Z", Complete: true, ItemCount: 1,
+				Items: []shareCacheExportItem{{ID: "n1", ParentID: "", Name: "needle nine.txt", Kind: "drive#file"}},
+			}},
+		}},
+	}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	rec, out := importShareCacheBody(t, h, "1000", raw)
+	if rec.Code != http.StatusOK || out["shares"] != float64(1) || out["dirs"] != float64(1) || out["entries"] != float64(1) {
+		t.Fatalf("import = %d %v", rec.Code, out)
+	}
+	if _, err := st.ShareFavoriteByShareID(ctx, 1000, "VO9"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("import created a favourite: %v", err)
+	}
+
+	rec, body := getJSON(t, h, "/api/share-cache/search?q=needle", "1000")
+	if rec.Code != http.StatusOK || body["total"] != float64(0) {
+		t.Fatalf("unfavourited import leaked into search = %d %v", rec.Code, body)
+	}
+	if items, _ := body["items"].([]any); len(items) != 0 {
+		t.Fatalf("unfavourited import items = %v", items)
+	}
+
+	// Once the same share is favourited, the cache already imported is visible.
+	if _, err := st.AddShareFavorite(ctx, 1000, "VO9", "Now Loved", ""); err != nil {
+		t.Fatalf("add favorite: %v", err)
+	}
+	rec, body = getJSON(t, h, "/api/share-cache/search?q=needle", "1000")
+	items, _ := body["items"].([]any)
+	if rec.Code != http.StatusOK || body["total"] != float64(1) || len(items) != 1 {
+		t.Fatalf("favourited share search = %d %v", rec.Code, body)
+	}
+	if item, _ := items[0].(map[string]any); item["share_id"] != "VO9" {
+		t.Fatalf("hit share = %v", items[0])
+	}
+}
+
+func TestShareCacheExportOmitsSecrets(t *testing.T) {
+	deps, st, _ := newShareCacheRouteDeps(t, newCacheUpstream(t, cacheTreeAnswer))
+	h := NewMux(deps)
+	ctx := context.Background()
+
+	if _, err := st.AddShareFavorite(ctx, 1000, "VO1", "Secret Share", "SECRET-PASS-9"); err != nil {
+		t.Fatalf("add favorite: %v", err)
+	}
+	if _, err := st.ReplaceShareCacheDir(ctx, 1000, "VO1", "", time.Now(), true, []store.ShareCacheEntry{
+		{ID: "f1", ParentID: "", Name: "a.txt", Kind: "drive#file"},
+	}); err != nil {
+		t.Fatalf("replace: %v", err)
+	}
+	if err := st.PutShareCacheState(ctx, 1000, store.ShareCacheState{
+		ShareID: "VO1", Title: "Secret Share", Owner: "owner",
+		IndexedAt: time.Now().UTC().Format(time.RFC3339Nano),
+	}); err != nil {
+		t.Fatalf("put state: %v", err)
+	}
+
+	rec, raw, _ := exportShareCacheBody(t, h, "1000")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("export status = %d", rec.Code)
+	}
+	body := string(raw)
+	if len(body) == 0 {
+		t.Fatal("export body is empty")
+	}
+	for _, banned := range []string{"pass_code", "token", "account_id", "SECRET-PASS-9"} {
+		if strings.Contains(body, banned) {
+			t.Fatalf("export leaked %q: %s", banned, body)
+		}
+	}
+}
+
+func TestShareCacheImportRejectsBadFormat(t *testing.T) {
+	deps, _, _ := newShareCacheRouteDeps(t, newCacheUpstream(t, cacheTreeAnswer))
+	h := NewMux(deps)
+
+	cases := map[string]string{
+		"wrong format":  `{"format":"other","version":1,"shares":[]}`,
+		"wrong version": `{"format":"fnos-pikpak-share-cache","version":99,"shares":[]}`,
+		"no shares key": `{"format":"fnos-pikpak-share-cache","version":1}`,
+		"wrong shares":  `{"format":"fnos-pikpak-share-cache","version":1,"shares":42}`,
+		"truncated":     `{"format":"fnos-pikpak-share-cache","version":1,"shares":`,
+		"not json":      `not json`,
+	}
+	for name, body := range cases {
+		rec, out := importShareCacheBody(t, h, "1000", []byte(body))
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s: status = %d body=%v", name, rec.Code, out)
+		}
+		errObj, _ := out["error"].(map[string]any)
+		if errObj["code"] != "bad_cache_format" {
+			t.Fatalf("%s: error = %v", name, out["error"])
+		}
 	}
 }
