@@ -288,6 +288,56 @@ func TestShareCacheSearchEscapesWildcards(t *testing.T) {
 	}
 }
 
+func TestSearchShareCacheAndOrGroups(t *testing.T) {
+	s, _ := newStore(t)
+	ctx := context.Background()
+	at := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	if _, err := s.AddShareFavorite(ctx, 1000, "VO1", "Share", ""); err != nil {
+		t.Fatalf("add favorite: %v", err)
+	}
+	if _, err := s.ReplaceShareCacheDir(ctx, 1000, "VO1", "", at, true, []ShareCacheEntry{
+		{ID: "f1", ParentID: "", Name: "Foo Bar.mp4", Kind: "drive#file"},
+		{ID: "f2", ParentID: "", Name: "BAZ song.mp3", Kind: "drive#file"},
+		{ID: "f3", ParentID: "", Name: "foo only.txt", Kind: "drive#file"},
+		{ID: "f4", ParentID: "", Name: "bar only.txt", Kind: "drive#file"},
+		{ID: "f5", ParentID: "", Name: "foo baz mix.txt", Kind: "drive#file"},
+		{ID: "f6", ParentID: "", Name: "100% real.mp4", Kind: "drive#file"},
+		{ID: "f7", ParentID: "", Name: "100x other.mp4", Kind: "drive#file"},
+	}); err != nil {
+		t.Fatalf("replace: %v", err)
+	}
+
+	cases := []struct {
+		query string
+		want  []string
+	}{
+		// (foo AND bar) OR baz.
+		{"foo&bar|baz", []string{"BAZ song.mp3", "Foo Bar.mp4", "foo baz mix.txt"}},
+		{"foo&bar", []string{"Foo Bar.mp4"}},
+		{"foo|baz", []string{"BAZ song.mp3", "Foo Bar.mp4", "foo baz mix.txt", "foo only.txt"}},
+		// Whitespace around terms is ignored, and matching stays case-insensitive.
+		{" FOO & bar ", []string{"Foo Bar.mp4"}},
+		// Operators alone leave nothing to match.
+		{"&| ", []string{}},
+		{"||", []string{}},
+		// LIKE metacharacters still match literally.
+		{"100%", []string{"100% real.mp4"}},
+	}
+	for _, tc := range cases {
+		hits, total, truncated, err := s.SearchShareCache(ctx, 1000, "VO1", "", tc.query, 50)
+		if err != nil {
+			t.Fatalf("query %q: %v", tc.query, err)
+		}
+		got := []string{}
+		for _, h := range hits {
+			got = append(got, h.Name)
+		}
+		if total != len(tc.want) || truncated || !reflect.DeepEqual(got, tc.want) {
+			t.Fatalf("query %q = %v total=%d truncated=%v, want %v", tc.query, got, total, truncated, tc.want)
+		}
+	}
+}
+
 func TestShareCacheFolderPath(t *testing.T) {
 	s, _ := newStore(t)
 	ctx := context.Background()
@@ -498,14 +548,18 @@ func TestShareCacheListsAndCounts(t *testing.T) {
 		t.Fatalf("root dir = %+v", dirs[0])
 	}
 
-	if err := s.PutShareCacheState(ctx, 1000, ShareCacheState{ShareID: "VO1"}); err != nil {
+	// VO1 finished a complete crawl; VO2 was only attempted. The totals count
+	// indexed shares only, so the attempted-but-unindexed share is excluded
+	// while its cached dirs and entries still count.
+	stamp := "2026-12-08T12:00:00Z"
+	if err := s.PutShareCacheState(ctx, 1000, ShareCacheState{ShareID: "VO1", IndexedAt: stamp, AttemptedAt: stamp}); err != nil {
 		t.Fatalf("put state 1: %v", err)
 	}
-	if err := s.PutShareCacheState(ctx, 1000, ShareCacheState{ShareID: "VO2"}); err != nil {
+	if err := s.PutShareCacheState(ctx, 1000, ShareCacheState{ShareID: "VO2", AttemptedAt: stamp}); err != nil {
 		t.Fatalf("put state 2: %v", err)
 	}
 	shares, dirCount, entryCount, err := s.CountShareCache(ctx, 1000)
-	if err != nil || shares != 2 || dirCount != 3 || entryCount != 3 {
+	if err != nil || shares != 1 || dirCount != 3 || entryCount != 3 {
 		t.Fatalf("counts = %d/%d/%d err=%v", shares, dirCount, entryCount, err)
 	}
 	shares, dirCount, entryCount, err = s.CountShareCache(ctx, 1001)

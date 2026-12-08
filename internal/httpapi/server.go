@@ -125,6 +125,7 @@ func NewMux(deps Deps) *http.ServeMux {
 	}
 	if deps.Store != nil {
 		registerFSFolderRoutes(inner, deps)
+		registerShareCacheRoutes(inner, deps)
 	}
 	if deps.Sessions != nil {
 		registerAuthRoutes(inner, deps)

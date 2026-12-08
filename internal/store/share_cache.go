@@ -310,6 +310,43 @@ func escapeShareCacheLike(s string) string {
 	return s
 }
 
+// shareCacheSearchClause turns a query into a name condition and its LIKE
+// arguments. `|` separates OR groups and `&` separates the AND terms of one
+// group, so "a&b|c" is "(a AND b) OR c". Terms are trimmed, lowered and
+// LIKE-escaped; empty terms (including a query of only operators) produce no
+// groups. The returned bool is false when there is nothing to search for.
+func shareCacheSearchClause(query string) (string, []any, bool) {
+	groups := make([][]string, 0, 1)
+	for _, group := range strings.Split(query, "|") {
+		terms := make([]string, 0, 1)
+		for _, term := range strings.Split(group, "&") {
+			term = strings.ToLower(strings.TrimSpace(term))
+			if term == "" {
+				continue
+			}
+			terms = append(terms, term)
+		}
+		if len(terms) > 0 {
+			groups = append(groups, terms)
+		}
+	}
+	if len(groups) == 0 {
+		return "", nil, false
+	}
+
+	orSQL := make([]string, 0, len(groups))
+	args := make([]any, 0, len(groups))
+	for _, terms := range groups {
+		andSQL := make([]string, 0, len(terms))
+		for _, term := range terms {
+			andSQL = append(andSQL, `e.name_lower LIKE ? ESCAPE '\'`)
+			args = append(args, "%"+escapeShareCacheLike(term)+"%")
+		}
+		orSQL = append(orSQL, "("+strings.Join(andSQL, " AND ")+")")
+	}
+	return "(" + strings.Join(orSQL, " OR ") + ")", args, true
+}
+
 // shareCacheHitColumns reads a hit from share_cache_entries joined as e, with
 // share_favorites left-joined as sf. name_lower was normalised in Go, and the
 // query word is lowered the same way before matching.
@@ -326,7 +363,10 @@ func (s *Store) SearchShareCache(ctx context.Context, uid int, shareID, folderID
 	if limit <= 0 {
 		limit = 200
 	}
-	pattern := "%" + escapeShareCacheLike(strings.ToLower(query)) + "%"
+	nameSQL, nameArgs, ok := shareCacheSearchClause(query)
+	if !ok {
+		return []ShareCacheHit{}, 0, false, nil
+	}
 
 	var (
 		hits  []ShareCacheHit
@@ -338,13 +378,20 @@ func (s *Store) SearchShareCache(ctx context.Context, uid int, shareID, folderID
 		const scope = `
 FROM share_cache_entries e
 JOIN share_favorites sf ON sf.uid = e.uid AND sf.share_id = e.share_id
-WHERE e.uid = ? AND e.name_lower LIKE ? ESCAPE '\'`
-		if err = s.db.QueryRowContext(ctx, `SELECT COUNT(*)`+scope, uid, pattern).Scan(&total); err != nil {
+WHERE e.uid = ? AND `
+		countArgs := make([]any, 0, 1+len(nameArgs))
+		countArgs = append(countArgs, uid)
+		countArgs = append(countArgs, nameArgs...)
+		if err = s.db.QueryRowContext(ctx, `SELECT COUNT(*)`+scope+nameSQL, countArgs...).Scan(&total); err != nil {
 			return nil, 0, false, err
 		}
-		rows, err = s.db.QueryContext(ctx, `SELECT `+shareCacheHitColumns+scope+`
+		rowArgs := make([]any, 0, 2+len(nameArgs))
+		rowArgs = append(rowArgs, uid)
+		rowArgs = append(rowArgs, nameArgs...)
+		rowArgs = append(rowArgs, limit+1)
+		rows, err = s.db.QueryContext(ctx, `SELECT `+shareCacheHitColumns+scope+nameSQL+`
 ORDER BY e.name_lower, e.file_id
-LIMIT ?`, uid, pattern, limit+1)
+LIMIT ?`, rowArgs...)
 	} else {
 		const cte = `WITH RECURSIVE sub(id) AS (
   SELECT ?
@@ -353,20 +400,27 @@ LIMIT ?`, uid, pattern, limit+1)
   WHERE e.uid = ? AND e.share_id = ? AND e.kind = 'drive#folder'
 )`
 		const where = `
-WHERE e.uid = ? AND e.share_id = ? AND e.name_lower LIKE ? ESCAPE '\'`
+WHERE e.uid = ? AND e.share_id = ? AND `
+		countArgs := make([]any, 0, 5+len(nameArgs))
+		countArgs = append(countArgs, folderID, uid, shareID, uid, shareID)
+		countArgs = append(countArgs, nameArgs...)
 		if err = s.db.QueryRowContext(ctx, cte+`
-SELECT COUNT(*) FROM share_cache_entries e JOIN sub s ON e.parent_id = s.id`+where,
-			folderID, uid, shareID, uid, shareID, pattern).Scan(&total); err != nil {
+SELECT COUNT(*) FROM share_cache_entries e JOIN sub s ON e.parent_id = s.id`+where+nameSQL,
+			countArgs...).Scan(&total); err != nil {
 			return nil, 0, false, err
 		}
+		rowArgs := make([]any, 0, 6+len(nameArgs))
+		rowArgs = append(rowArgs, folderID, uid, shareID, uid, shareID)
+		rowArgs = append(rowArgs, nameArgs...)
+		rowArgs = append(rowArgs, limit+1)
 		rows, err = s.db.QueryContext(ctx, cte+`
 SELECT `+shareCacheHitColumns+`
 FROM share_cache_entries e
 LEFT JOIN share_favorites sf ON sf.uid = e.uid AND sf.share_id = e.share_id
-JOIN sub s ON e.parent_id = s.id`+where+`
+JOIN sub s ON e.parent_id = s.id`+where+nameSQL+`
 ORDER BY e.name_lower, e.file_id
 LIMIT ?`,
-			folderID, uid, shareID, uid, shareID, pattern, limit+1)
+			rowArgs...)
 	}
 	if err != nil {
 		return nil, 0, false, err
@@ -705,11 +759,13 @@ WHERE uid = ? AND share_id = ? AND kind = 'drive#folder'
 }
 
 // CountShareCache reports indexed shares, cached directories and cached
-// entries for one user, for the settings totals.
+// entries for one user, for the settings totals. A share counts as indexed
+// only once a complete crawl stamped indexed_at; an attempt that failed or is
+// still running has no index to browse.
 func (s *Store) CountShareCache(ctx context.Context, uid int) (shares, dirs, entries int64, err error) {
 	err = s.db.QueryRowContext(ctx, `
 SELECT
-  (SELECT COUNT(*) FROM share_cache_state WHERE uid = ?),
+  (SELECT COUNT(*) FROM share_cache_state WHERE uid = ? AND indexed_at <> ''),
   (SELECT COUNT(*) FROM share_cache_dirs WHERE uid = ?),
   (SELECT COUNT(*) FROM share_cache_entries WHERE uid = ?)`,
 		uid, uid, uid).Scan(&shares, &dirs, &entries)
