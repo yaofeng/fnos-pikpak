@@ -38,6 +38,26 @@ type shareCacheProgress struct {
 	EntriesDone int64 `json:"entries_done"`
 }
 
+// shareCacheMode says why a share is being queued. The crawl differs at two
+// levels: whether the share runs at all, and whether the per-directory cache
+// is trusted while it runs.
+type shareCacheMode int
+
+const (
+	// shareCacheModeDue is the background path: a share whose index is not due
+	// yet is left alone.
+	shareCacheModeDue shareCacheMode = iota
+	// shareCacheModeStale queues a share when one cached directory has gone
+	// stale, even though the share-level index is not due yet.
+	shareCacheModeStale
+	// shareCacheModeResume runs now but still serves every complete, fresh
+	// directory from the cache. The pass fetches only what a previous one
+	// never got, so an interrupted crawl is continued rather than redone.
+	shareCacheModeResume
+	// shareCacheModeForce refetches every directory, ignoring the cache.
+	shareCacheModeForce
+)
+
 // shareCacheCrawler indexes favourited shares in the background, one at a
 // time. It owns the queue state: which shares are running, how far each has
 // got, and a per-user generation that lets a cache clear stop writes already
@@ -49,9 +69,11 @@ type shareCacheCrawler struct {
 	progress    map[string]shareCacheProgress
 	generations map[int]int64
 	cancels     map[string]context.CancelFunc
-	// forces remembers a rebuild requested while that share was already
-	// running; the job re-runs once when the current pass ends.
-	forces map[string]bool
+	// reruns remembers a pass requested while that share was already running;
+	// the job re-runs once when the current pass ends. The value is whether
+	// that re-run refetches every directory (a forced rebuild) or only the
+	// missing ones (a resume).
+	reruns map[string]bool
 }
 
 func newShareCacheCrawler() *shareCacheCrawler {
@@ -61,7 +83,7 @@ func newShareCacheCrawler() *shareCacheCrawler {
 		progress:    map[string]shareCacheProgress{},
 		generations: map[int]int64{},
 		cancels:     map[string]context.CancelFunc{},
-		forces:      map[string]bool{},
+		reruns:      map[string]bool{},
 	}
 }
 
@@ -144,17 +166,32 @@ func shareCacheDirFresh(fetchedAt, now time.Time) bool {
 // request arriving mid-run upgrades that job to one forced re-run instead of
 // being silently dropped.
 func (c *shareCacheCrawler) Ensure(deps Deps, uid int, shareID string, force bool) {
-	c.ensure(deps, uid, shareID, force, false)
+	mode := shareCacheModeDue
+	if force {
+		mode = shareCacheModeForce
+	}
+	c.ensure(deps, uid, shareID, mode)
 }
 
 // EnsureStale queues one share's crawl when a cached directory has gone stale,
 // even if the share-level index is not due yet. The failure backoff still
 // applies: a share whose last attempt errored is not retried within the hour.
 func (c *shareCacheCrawler) EnsureStale(deps Deps, uid int, shareID string) {
-	c.ensure(deps, uid, shareID, false, true)
+	c.ensure(deps, uid, shareID, shareCacheModeStale)
 }
 
-func (c *shareCacheCrawler) ensure(deps Deps, uid int, shareID string, force, stale bool) {
+// Resume queues one share's crawl immediately while still serving every
+// complete, fresh directory from the cache: only the directories a previous
+// pass never finished are fetched. It skips the share-level due check a
+// background Ensure applies — a user asking to continue an interrupted crawl
+// must not be told to wait for the day to roll over — but it keeps the
+// per-directory freshness test, which is what makes it a resume rather than a
+// forced rebuild.
+func (c *shareCacheCrawler) Resume(deps Deps, uid int, shareID string) {
+	c.ensure(deps, uid, shareID, shareCacheModeResume)
+}
+
+func (c *shareCacheCrawler) ensure(deps Deps, uid int, shareID string, mode shareCacheMode) {
 	if deps.Store == nil || deps.Sessions == nil {
 		return
 	}
@@ -163,21 +200,30 @@ func (c *shareCacheCrawler) ensure(deps Deps, uid int, shareID string, force, st
 		return
 	}
 	key := shareCacheKey(uid, shareID)
+	force := mode == shareCacheModeForce
 
 	c.mu.Lock()
 	if c.running[key] {
-		if force {
-			c.forces[key] = true
+		// A running job is upgraded, never duplicated. A forced rebuild wins
+		// over a resume; a resume is queued only when nothing else already is,
+		// so it can never downgrade a pending forced re-run.
+		switch mode {
+		case shareCacheModeForce:
+			c.reruns[key] = true
+		case shareCacheModeResume:
+			if _, queued := c.reruns[key]; !queued {
+				c.reruns[key] = false
+			}
 		}
 		c.mu.Unlock()
 		return
 	}
-	if !force {
+	if !force && mode != shareCacheModeResume {
 		st, err := deps.Store.GetShareCacheState(context.Background(), uid, shareID)
 		switch {
 		case err == nil:
 			due := shareCacheDue(st, time.Now())
-			if stale {
+			if mode == shareCacheModeStale {
 				due = shareCacheStaleDue(st, time.Now())
 			}
 			if !due {
@@ -219,7 +265,7 @@ func (c *shareCacheCrawler) ensure(deps Deps, uid int, shareID string, force, st
 				delete(c.running, key)
 				delete(c.progress, key)
 				delete(c.cancels, key)
-				delete(c.forces, key)
+				delete(c.reruns, key)
 			}
 			c.mu.Unlock()
 		}()
@@ -247,12 +293,12 @@ func (c *shareCacheCrawler) ensure(deps Deps, uid int, shareID string, force, st
 			})
 			jobCancel()
 
-			// Taking the pending force and retiring the job happen under one
+			// Taking the pending re-run and retiring the job happen under one
 			// lock: an Ensure that lands after this sees no running job and
 			// starts a fresh one, rather than setting a flag nothing reads.
 			c.mu.Lock()
-			rerun := c.forces[key]
-			delete(c.forces, key)
+			rerunForce, rerun := c.reruns[key]
+			delete(c.reruns, key)
 			done := !rerun || baseCtx.Err() != nil
 			if done {
 				delete(c.running, key)
@@ -264,7 +310,7 @@ func (c *shareCacheCrawler) ensure(deps Deps, uid int, shareID string, force, st
 			if done {
 				return
 			}
-			runForce = true
+			runForce = rerunForce
 		}
 	}()
 }

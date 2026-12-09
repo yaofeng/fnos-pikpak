@@ -175,7 +175,7 @@ CREATE TABLE share_cache_state (
 - 触发点：
   - `GET /api/share-favorites`：把该用户所有到期的收藏排进队列，随即返回（不阻塞列表）。
   - 新增收藏、进入收藏分享：把该分享排进队列（仍受到期规则约束，进入只是提前触发）。
-  - `POST /api/share-cache/rebuild`：忽略到期规则，带 force 标志重新排队（全部分享，或指定 `share_id`）。
+  - `POST /api/share-cache/rebuild`：忽略到期规则，立即重新排队（全部分享，或指定 `share_id`）。`mode` 决定两件事里的后者——`full`（默认）带 force 重抓每个目录；`resume` 保留完整且未过期的目录，只抓上次没抓到的，用于接着中断/失败的爬取继续。
   - 导入缓存后不自动重建。
 - 单次爬取流程：
   1. 取默认账号客户端；用会话里的 pass token，没有就带收藏里解封的访问码 `GetShare`。
@@ -305,7 +305,7 @@ LIMIT ?;
 | GET | `/api/share/files` | 现有；缓存优先，`refresh=1` 强制刷新 |
 | GET | `/api/share-cache/search` | 全部分享 / 单分享子树搜索 |
 | GET | `/api/share-cache/status` | 每个收藏分享的索引时间、条目数、是否在爬、进度、错误 |
-| POST | `/api/share-cache/rebuild` | 重新排队索引（可选 `share_id`） |
+| POST | `/api/share-cache/rebuild` | 立即重新排队索引（可选 `share_id`；`mode=full\|resume`） |
 | DELETE | `/api/share-cache` | 清空当前用户缓存 |
 | GET | `/api/share-cache/export` | 流式导出 JSON |
 | POST | `/api/share-cache/import` | 合并导入 JSON |

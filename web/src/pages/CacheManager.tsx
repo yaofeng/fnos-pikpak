@@ -18,6 +18,10 @@ export default function CacheManager() {
   const [status, setStatus] = useState<CacheStatus | null>(null)
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState('')
+  // ask holds the share whose refresh is being decided: the button opens a
+  // dialog first, because "refresh" now means either a full re-crawl or a
+  // continuation that only fetches what an earlier pass never got.
+  const [ask, setAsk] = useState<CacheStatusItem | null>(null)
   // A poll never piles up: a read still in flight skips the next tick. An
   // explicit reload after an action passes fresh, so it is never skipped and
   // invalidates any older response still in flight.
@@ -54,11 +58,21 @@ export default function CacheManager() {
     return () => window.clearInterval(timer)
   }, [crawling, load])
 
-  async function refresh(item: CacheStatusItem) {
+  // refresh sends the mode the dialog picked. "resume" keeps every directory
+  // that is still inside the cache TTL and fetches only the folders the last
+  // pass never reached, so an interrupted crawl can be continued.
+  async function refresh(item: CacheStatusItem, mode: 'full' | 'resume') {
+    const name = item.share_title || item.share_id
+    setAsk(null)
     setBusy(item.share_id)
     try {
-      await apiPost('share-cache/rebuild', { share_id: item.share_id })
-      notify(t('cache.refresh_started').replace('{name}', item.share_title || item.share_id), 'info')
+      await apiPost('share-cache/rebuild', { share_id: item.share_id, mode })
+      notify(
+        mode === 'resume'
+          ? t('cache.resume_started').replace('{name}', name)
+          : t('cache.refresh_started').replace('{name}', name),
+        'info',
+      )
       await load(true)
     } catch (e) {
       if (!(e instanceof ApiError)) notifyError((e as Error).message)
@@ -156,7 +170,7 @@ export default function CacheManager() {
                         disabled={item.crawling || !item.favorited || busy !== ''}
                         title={item.favorited ? t('cache.refresh_title') : t('cache.not_favorited')}
                         aria-label={t('cache.refresh_title')}
-                        onClick={() => void refresh(item)}
+                        onClick={() => setAsk(item)}
                       >
                         <RefreshIcon />
                       </button>
@@ -177,6 +191,31 @@ export default function CacheManager() {
             })}
           </tbody>
         </table>
+      )}
+      {ask && (
+        <div className="modal-backdrop" onClick={() => setAsk(null)}>
+          <div
+            className="modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label={t('cache.refresh_ask_title').replace('{name}', ask.share_title || ask.share_id)}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h2>{t('cache.refresh_ask_title').replace('{name}', ask.share_title || ask.share_id)}</h2>
+            <p className="muted">{t('cache.refresh_ask_body')}</p>
+            <div className="actions">
+              <button type="button" onClick={() => void refresh(ask, 'resume')}>
+                {t('cache.refresh_missing')}
+              </button>
+              <button type="button" onClick={() => void refresh(ask, 'full')}>
+                {t('cache.refresh_all')}
+              </button>
+              <button type="button" onClick={() => setAsk(null)}>
+                {t('common.cancel')}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </section>
   )

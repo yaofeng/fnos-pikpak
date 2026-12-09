@@ -774,3 +774,77 @@ func waitForCacheListings(t *testing.T, up *cacheUpstream, want int) {
 		time.Sleep(5 * time.Millisecond)
 	}
 }
+
+// Resume is the "continue where it stopped" path behind the cache manager's
+// refresh dialog: every complete, fresh directory is served from the cache, so
+// only the folders a previous pass never reached are fetched upstream.
+func TestShareCacheResumeFetchesOnlyMissingDirs(t *testing.T) {
+	up := newCacheUpstream(t, cacheTreeAnswer)
+	deps, st := newCrawlerTestDeps(t, up.srv.URL)
+	ctx := context.Background()
+	if _, err := st.AddShareFavorite(ctx, 1000, "VOcache", "资料合集", "7f3a"); err != nil {
+		t.Fatalf("seed favorite: %v", err)
+	}
+
+	// A cache that stopped after two directories: the root and A are complete
+	// and fresh, C was never reached.
+	fresh := time.Now()
+	seed := func(folder string, rows ...store.ShareCacheEntry) {
+		t.Helper()
+		for i := range rows {
+			rows[i].ParentID = folder
+		}
+		if _, err := st.ReplaceShareCacheDir(ctx, 1000, "VOcache", folder, fresh, true, rows); err != nil {
+			t.Fatalf("seed dir %q: %v", folder, err)
+		}
+	}
+	seed("",
+		store.ShareCacheEntry{ID: "f1", Name: "a.bin", Kind: "drive#file", Size: 5},
+		store.ShareCacheEntry{ID: "A", Name: "子目录", Kind: "drive#folder"},
+		store.ShareCacheEntry{ID: "f4", Name: "d.bin", Kind: "drive#file", Size: 13})
+	seed("A",
+		store.ShareCacheEntry{ID: "f2", Name: "b.bin", Kind: "drive#file", Size: 7},
+		store.ShareCacheEntry{ID: "C", Name: "深层", Kind: "drive#folder"})
+
+	// The share looks freshly indexed, so the background path must leave it
+	// alone and only the explicit resume may run.
+	stamp := cacheStamp(time.Now())
+	if err := st.PutShareCacheState(ctx, 1000, store.ShareCacheState{
+		ShareID: "VOcache", IndexedAt: stamp, AttemptedAt: stamp,
+	}); err != nil {
+		t.Fatalf("put state: %v", err)
+	}
+
+	c := newShareCacheCrawler()
+	deps.ShareCache = c
+	_, before := up.counts()
+	c.Ensure(deps, 1000, "VOcache", false)
+	time.Sleep(100 * time.Millisecond)
+	if _, now := up.counts(); now != before {
+		t.Fatalf("a fresh index was crawled without force: %d -> %d listing calls", before, now)
+	}
+
+	c.Resume(deps, 1000, "VOcache")
+	waitForCacheListings(t, up, before+1)
+	waitForCrawlerIdle(t, c, 1000, "VOcache")
+	if _, list := up.counts(); list != before+1 {
+		t.Fatalf("resume listed %d directories, want 1 (only the missing C)", list-before)
+	}
+
+	// The missing directory is filled in; the cached ones were not rewritten
+	// from upstream.
+	dir, rows, err := st.GetShareCacheDir(ctx, 1000, "VOcache", "C")
+	if err != nil || !dir.Complete || len(rows) != 1 || rows[0].ID != "f3" {
+		t.Fatalf("C after resume: complete=%v rows=%+v err=%v", dir.Complete, rows, err)
+	}
+	state, err := st.GetShareCacheState(ctx, 1000, "VOcache")
+	if err != nil {
+		t.Fatalf("state: %v", err)
+	}
+	if state.Error != "" || state.Truncated || state.AttemptedAt == stamp {
+		t.Fatalf("state after resume = %+v", state)
+	}
+	if state.Dirs != 3 || state.Entries != 6 {
+		t.Fatalf("state dirs/entries after resume = %d/%d, want 3/6", state.Dirs, state.Entries)
+	}
+}

@@ -1124,3 +1124,69 @@ func TestShareCacheImportForcesEntryParentID(t *testing.T) {
 		t.Fatalf("imported entry parent = %q, want d1", entries[0].ParentID)
 	}
 }
+
+// The refresh dialog's "do not refresh what is not expired" answer reaches the
+// crawler as a resume: a complete, fresh cache stays untouched even though the
+// share is freshly indexed, while a full rebuild still refetches everything.
+func TestShareCacheRebuildResumeKeepsFreshDirs(t *testing.T) {
+	up := newCacheUpstream(t, cacheTreeAnswer)
+	deps, st, crawler := newShareCacheRouteDeps(t, up)
+	h := NewMux(deps)
+	ctx := context.Background()
+
+	if _, err := st.AddShareFavorite(ctx, 1000, "VO1", "Share One", ""); err != nil {
+		t.Fatalf("add favorite: %v", err)
+	}
+	if err := crawlShareCache(ctx, deps, 1000, "VO1", true, nil); err != nil {
+		t.Fatalf("seed crawl: %v", err)
+	}
+	// A freshly indexed share is not due, so only a resume can run it.
+	stamp := time.Now().UTC().Format(time.RFC3339Nano)
+	if err := st.PutShareCacheState(ctx, 1000, store.ShareCacheState{
+		ShareID: "VO1", IndexedAt: stamp, AttemptedAt: stamp,
+	}); err != nil {
+		t.Fatalf("put state: %v", err)
+	}
+
+	baseOpen, baseList := up.counts()
+	rec, body := postJSON(t, h, "/api/share-cache/rebuild", "1000", `{"share_id":"VO1","mode":"resume"}`)
+	if rec.Code != http.StatusOK || body["ok"] != true {
+		t.Fatalf("resume rebuild = %d %v", rec.Code, body)
+	}
+	waitForShareCacheIdle(t, crawler, 1000, "VO1")
+	if open, list := up.counts(); open != baseOpen || list != baseList {
+		t.Fatalf("resume refetched a fresh cache: open %d->%d list %d->%d",
+			baseOpen, open, baseList, list)
+	}
+
+	rec, body = postJSON(t, h, "/api/share-cache/rebuild", "1000", `{"share_id":"VO1","mode":"full"}`)
+	if rec.Code != http.StatusOK || body["ok"] != true {
+		t.Fatalf("full rebuild = %d %v", rec.Code, body)
+	}
+	waitForCacheListings(t, up, baseList+1)
+	waitForShareCacheIdle(t, crawler, 1000, "VO1")
+	if _, list := up.counts(); list <= baseList {
+		t.Fatalf("a full rebuild made no listing call: %d", list)
+	}
+}
+
+// An unknown mode is a client bug: refuse it instead of silently rebuilding.
+func TestShareCacheRebuildRejectsUnknownMode(t *testing.T) {
+	up := newCacheUpstream(t, cacheTreeAnswer)
+	deps, st, _ := newShareCacheRouteDeps(t, up)
+	h := NewMux(deps)
+	ctx := context.Background()
+	if _, err := st.AddShareFavorite(ctx, 1000, "VO1", "Share One", ""); err != nil {
+		t.Fatalf("add favorite: %v", err)
+	}
+
+	baseOpen, baseList := up.counts()
+	rec, _ := postJSON(t, h, "/api/share-cache/rebuild", "1000", `{"share_id":"VO1","mode":"partial"}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("unknown mode = %d, want 400", rec.Code)
+	}
+	if open, list := up.counts(); open != baseOpen || list != baseList {
+		t.Fatalf("a rejected mode crawled anyway: open %d->%d list %d->%d",
+			baseOpen, open, baseList, list)
+	}
+}

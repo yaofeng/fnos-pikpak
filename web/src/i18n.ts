@@ -227,8 +227,8 @@ const messages: Record<string, Entry> = {
   'cache.manage_title': { 'zh-CN': '缓存管理', en: 'Cache management' },
   'cache.back': { 'zh-CN': '返回设置', en: 'Back to settings' },
   'cache.manage_hint': {
-    'zh-CN': '这里列出已收藏或有缓存的分享。刷新会重新抓取分享目录；清空只删除该分享的索引。',
-    en: 'Shares that are favorited or have a cache are listed here. Refresh re-crawls the share folders; clear removes only that share\'s index.',
+    'zh-CN': '这里列出已收藏或有缓存的分享。刷新可选择重新抓取整个分享，或只补齐上次没有抓到的目录；清空只删除该分享的索引。',
+    en: 'Shares that are favorited or have a cache are listed here. Refresh can re-crawl the whole share or only fill in the folders the last pass missed; clear removes only that share\'s index.',
   },
   'cache.th_title': { 'zh-CN': '分享名称', en: 'Share' },
   'cache.th_updated': { 'zh-CN': '最后更新', en: 'Last updated' },
@@ -236,6 +236,14 @@ const messages: Record<string, Entry> = {
   'cache.th_actions': { 'zh-CN': '操作', en: 'Actions' },
   'cache.not_favorited': { 'zh-CN': '未收藏', en: 'Not favorited' },
   'cache.refresh_title': { 'zh-CN': '刷新缓存', en: 'Refresh cache' },
+  'cache.refresh_ask_title': { 'zh-CN': '刷新「{name}」的缓存', en: 'Refresh the cache for {name}' },
+  'cache.refresh_ask_body': {
+    'zh-CN': '未过期的缓存需要一起刷新吗？「只补齐缺失」会保留仍在有效期内的目录索引，只抓取上次没有抓到的部分，适合接着没跑完的抓取继续；「全部刷新」会重新抓取整个分享。',
+    en: 'Do the caches that are not expired need refreshing too? "Fill in what is missing" keeps every folder still inside its cache window and fetches only what the last pass never reached, which continues an interrupted crawl; "Refresh everything" re-crawls the whole share.',
+  },
+  'cache.refresh_missing': { 'zh-CN': '只补齐缺失', en: 'Fill in what is missing' },
+  'cache.refresh_all': { 'zh-CN': '全部刷新', en: 'Refresh everything' },
+  'cache.resume_started': { 'zh-CN': '正在补齐「{name}」缺失的缓存', en: 'Filling in the missing cache for {name}' },
   'cache.clear_one_title': { 'zh-CN': '清空缓存', en: 'Clear cache' },
   'cache.refresh_started': { 'zh-CN': '已开始刷新「{name}」', en: 'Refreshing {name}' },
   'cache.clear_one_confirm': {

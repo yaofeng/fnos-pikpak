@@ -69,7 +69,23 @@ type shareCacheExportItem struct {
 var (
 	errBadShareCacheFormat = errors.New("bad share cache format")
 	errShareCacheStore     = errors.New("share cache store")
+	errShareCacheMode      = errors.New("unknown share cache refresh mode")
 )
+
+// shareCacheRebuildMode maps the wire's refresh mode onto the crawler's two
+// behaviours. "full" (and an omitted mode, for older clients) refetches every
+// directory; "resume" continues an interrupted crawl by fetching only what was
+// never cached. Anything else is a client bug and is refused rather than
+// silently treated as a full rebuild.
+func shareCacheRebuildMode(raw string) (resume bool, err error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "full":
+		return false, nil
+	case "resume":
+		return true, nil
+	}
+	return false, errShareCacheMode
+}
 
 // registerShareCacheRoutes serves the share index directly: search across the
 // cached names, report per-favourite indexing state, force a rebuild, and
@@ -199,21 +215,44 @@ func registerShareCacheRoutes(mux *http.ServeMux, deps Deps) {
 			return
 		}
 		id, _ := fnos.IdentityFrom(r.Context())
+		// share_id and mode may come from the query or the body; the query
+		// wins, which is where share_id has always been read from.
+		var payload struct {
+			ShareID string `json:"share_id"`
+			Mode    string `json:"mode"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&payload); err != nil && !errors.Is(err, io.EOF) {
+			writeError(w, http.StatusBadRequest, "bad_json", "请求体不是合法 JSON")
+			return
+		}
 		shareID := strings.TrimSpace(r.URL.Query().Get("share_id"))
 		if shareID == "" {
-			var payload struct {
-				ShareID string `json:"share_id"`
-			}
-			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&payload); err != nil && !errors.Is(err, io.EOF) {
-				writeError(w, http.StatusBadRequest, "bad_json", "请求体不是合法 JSON")
-				return
-			}
 			shareID = strings.TrimSpace(payload.ShareID)
 		}
-		if shareID != "" {
-			if deps.ShareCache != nil {
-				deps.ShareCache.Ensure(deps, id.UID, shareID, true)
+		rawMode := strings.TrimSpace(r.URL.Query().Get("mode"))
+		if rawMode == "" {
+			rawMode = strings.TrimSpace(payload.Mode)
+		}
+		resume, err := shareCacheRebuildMode(rawMode)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "bad_mode", "未知的刷新方式")
+			return
+		}
+		// queue maps the wire mode onto the crawler: a full rebuild refetches
+		// every directory, a resume keeps the complete, fresh ones and fetches
+		// only what a previous pass never got.
+		queue := func(shareID string) {
+			if deps.ShareCache == nil {
+				return
 			}
+			if resume {
+				deps.ShareCache.Resume(deps, id.UID, shareID)
+				return
+			}
+			deps.ShareCache.Ensure(deps, id.UID, shareID, true)
+		}
+		if shareID != "" {
+			queue(shareID)
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 			return
 		}
@@ -223,10 +262,8 @@ func registerShareCacheRoutes(mux *http.ServeMux, deps Deps) {
 			writeError(w, http.StatusInternalServerError, "internal", "无法读取分享收藏")
 			return
 		}
-		if deps.ShareCache != nil {
-			for _, fav := range favs {
-				deps.ShareCache.Ensure(deps, id.UID, fav.ShareID, true)
-			}
+		for _, fav := range favs {
+			queue(fav.ShareID)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	})
