@@ -43,10 +43,20 @@ export type CacheStatusItem = {
   owner: string
   indexed_at: string
   attempted_at: string
+  // updated_at is when the cached rows were last touched: the interruption
+  // time for a partial pass, the completion time for a full one.
+  updated_at: string
+  // status is the server's one-word verdict: crawling, partial, failed,
+  // indexed or never.
+  status: string
   dirs: number
   entries: number
   truncated: boolean
   error: string
+  // error_kind names the failure category, next_retry_at the derived moment
+  // the crawler tries again.
+  error_kind: string
+  next_retry_at: string
   crawling: boolean
   folders_done: number
   entries_done: number
@@ -82,7 +92,34 @@ function laterIndexedAt(current: string, candidate: string): string {
 export function cacheShareIndexing(status: CacheStatus | null | undefined, shareID: string): boolean {
   if (!shareID) return false
   const item = status?.items?.find((row) => row.share_id === shareID)
-  return Boolean(item && (item.crawling || !item.indexed_at))
+  // A partial pass has rows but no complete index, so a search over it is
+  // still incomplete and must say so.
+  return Boolean(item && (item.crawling || item.truncated || !item.indexed_at))
+}
+
+// cacheStatusKey picks the label for one share's state. The server's status
+// wins; the flags are the fallback for payloads from an older build.
+export function cacheStatusKey(item: CacheStatusItem): string {
+  if (item.crawling) return 'cache.indexing'
+  const status = item.status || (item.truncated ? 'partial' : item.error ? 'failed' : item.indexed_at ? 'indexed' : 'never')
+  switch (status) {
+    case 'partial':
+      return 'cache.status_partial'
+    case 'failed':
+      return 'cache.status_error'
+    case 'indexed':
+      return 'cache.status_indexed'
+  }
+  return 'cache.never'
+}
+
+// cacheUpdatedAt is the time shown in the 更新时间 column. A partial pass is
+// stamped when it stopped, not when it started; a never-attempted share has
+// nothing to show.
+export function cacheUpdatedAt(item: CacheStatusItem): string {
+  if (item.updated_at) return item.updated_at
+  if (item.truncated) return item.attempted_at
+  return item.indexed_at
 }
 
 // cacheSummary condenses the status route into the numbers the settings card

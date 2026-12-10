@@ -4,12 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
 
+	"fnos-pikpak/internal/pikpak"
 	"fnos-pikpak/internal/store"
 )
 
@@ -846,5 +849,80 @@ func TestShareCacheResumeFetchesOnlyMissingDirs(t *testing.T) {
 	}
 	if state.Dirs != 3 || state.Entries != 6 {
 		t.Fatalf("state dirs/entries after resume = %d/%d, want 3/6", state.Dirs, state.Entries)
+	}
+}
+
+// Every failure reason earns its own retry window: a throttle clears in
+// minutes, a dead share does not come back, and re-authorizing is the user's
+// move rather than the crawler's.
+func TestShareCacheFailurePolicy(t *testing.T) {
+	unavailable := fmt.Errorf("%w: DELETED", pikpak.ErrShareUnavailable)
+	cases := []struct {
+		name    string
+		err     error
+		kind    shareCacheFailureKind
+		backoff time.Duration
+	}{
+		{"rate limited", &pikpak.APIError{Status: http.StatusTooManyRequests},
+			shareCacheFailRateLimited, 10 * time.Minute},
+		{"rate limited honours retry-after", &pikpak.APIError{Status: http.StatusTooManyRequests, RetryAfter: time.Hour},
+			shareCacheFailRateLimited, time.Hour},
+		{"needs reauth", &pikpak.APIError{Status: http.StatusUnauthorized, Kind: "unauthenticated"},
+			shareCacheFailAuth, 6 * time.Hour},
+		{"expired grant", &pikpak.APIError{Code: 4126},
+			shareCacheFailAuth, 6 * time.Hour},
+		{"share gone", unavailable,
+			shareCacheFailUnavailable, 24 * time.Hour},
+		{"server fault", &pikpak.APIError{Status: http.StatusBadGateway},
+			shareCacheFailServer, 30 * time.Minute},
+		{"network", &net.DNSError{Err: "no such host", Name: "api-drive.mypikpak.com"},
+			shareCacheFailNetwork, 15 * time.Minute},
+		{"anything else", errors.New("boom"),
+			shareCacheFailOther, time.Hour},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			kind, backoff := shareCacheFailurePolicy(tc.err)
+			if kind != tc.kind || backoff != tc.backoff {
+				t.Fatalf("policy = %s/%v, want %s/%v", kind, backoff, tc.kind, tc.backoff)
+			}
+		})
+	}
+}
+
+// A recorded failure carries its cause, and the retry time follows from it;
+// the due checks trust that derived time over the fallback window.
+func TestShareCacheFailureStoresRetryWindow(t *testing.T) {
+	up := newCacheUpstream(t, cacheTreeAnswer)
+	up.setFailDetail(true)
+	deps, st := newCrawlerTestDeps(t, up.srv.URL)
+	ctx := context.Background()
+	if _, err := st.AddShareFavorite(ctx, 1000, "VOcache", "资料合集", "7f3a"); err != nil {
+		t.Fatalf("seed favorite: %v", err)
+	}
+	before := time.Now()
+	if err := crawlShareCache(ctx, deps, 1000, "VOcache", false, nil); err == nil {
+		t.Fatal("crawl succeeded against a failing upstream")
+	}
+
+	state, err := st.GetShareCacheState(ctx, 1000, "VOcache")
+	if err != nil {
+		t.Fatalf("state: %v", err)
+	}
+	if state.ErrorKind != string(shareCacheFailServer) {
+		t.Fatalf("error_kind = %q, want server", state.ErrorKind)
+	}
+	retryAt, ok := shareCacheRetryAt(state)
+	if !ok {
+		t.Fatalf("no retry time for %+v", state)
+	}
+	if retryAt.Before(before.Add(29*time.Minute)) || retryAt.After(time.Now().Add(31*time.Minute)) {
+		t.Fatalf("retry at = %v, want about 30 minutes out", retryAt)
+	}
+	if shareCacheDue(state, time.Now()) {
+		t.Fatal("a share is due before its recorded retry time")
+	}
+	if !shareCacheDue(state, retryAt.Add(time.Second)) {
+		t.Fatal("a share is not due after its recorded retry time")
 	}
 }

@@ -1190,3 +1190,127 @@ func TestShareCacheRebuildRejectsUnknownMode(t *testing.T) {
 			baseOpen, open, baseList, list)
 	}
 }
+
+// A crawl that stops at the page limit has written real rows, so the status
+// row must report a partial index stamped with the moment it stopped — not
+// "never indexed", which is what the old indexed_at-only contract produced.
+func TestShareCacheStatusReportsPartialIndex(t *testing.T) {
+	old := shareCacheMaxPages
+	shareCacheMaxPages = 3 // root (2 pages) and A fit; C trips the limit
+	t.Cleanup(func() { shareCacheMaxPages = old })
+
+	up := newCacheUpstream(t, cacheTreeAnswer)
+	deps, st, _ := newShareCacheRouteDeps(t, up)
+	h := NewMux(deps)
+	ctx := context.Background()
+	if _, err := st.AddShareFavorite(ctx, 1000, "VO1", "Share One", ""); err != nil {
+		t.Fatalf("add favorite: %v", err)
+	}
+	if err := crawlShareCache(ctx, deps, 1000, "VO1", false, nil); err != nil {
+		t.Fatalf("crawl: %v", err)
+	}
+	state, err := st.GetShareCacheState(ctx, 1000, "VO1")
+	if err != nil {
+		t.Fatalf("state: %v", err)
+	}
+	if !state.Truncated || state.IndexedAt != "" {
+		t.Fatalf("seed state = %+v, want a truncated crawl with no complete index", state)
+	}
+	if state.Dirs == 0 {
+		t.Fatalf("seed state crawled nothing: %+v", state)
+	}
+
+	rec, body := getJSON(t, h, "/api/share-cache/status", "1000")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d %v", rec.Code, body)
+	}
+	items, _ := body["items"].([]any)
+	if len(items) != 1 {
+		t.Fatalf("items = %v", body["items"])
+	}
+	item, _ := items[0].(map[string]any)
+	if item["status"] != "partial" {
+		t.Fatalf("status = %v, want partial (row %v)", item["status"], item)
+	}
+	if item["updated_at"] != state.AttemptedAt {
+		t.Fatalf("updated_at = %v, want the interruption time %q", item["updated_at"], state.AttemptedAt)
+	}
+	if item["truncated"] != true {
+		t.Fatalf("truncated = %v", item["truncated"])
+	}
+}
+
+// A failure must carry the reason it happened and the moment the crawler will
+// try again, so the UI can explain itself instead of only saying "failed".
+func TestShareCacheStatusReportsRetryWindow(t *testing.T) {
+	up := newCacheUpstream(t, cacheTreeAnswer)
+	up.setFailDetail(true)
+	deps, st, _ := newShareCacheRouteDeps(t, up)
+	h := NewMux(deps)
+	ctx := context.Background()
+	if _, err := st.AddShareFavorite(ctx, 1000, "VO1", "Share One", ""); err != nil {
+		t.Fatalf("add favorite: %v", err)
+	}
+	if err := crawlShareCache(ctx, deps, 1000, "VO1", false, nil); err == nil {
+		t.Fatal("crawl succeeded against a failing upstream")
+	}
+
+	rec, body := getJSON(t, h, "/api/share-cache/status", "1000")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d %v", rec.Code, body)
+	}
+	items, _ := body["items"].([]any)
+	if len(items) != 1 {
+		t.Fatalf("items = %v", body["items"])
+	}
+	item, _ := items[0].(map[string]any)
+	if item["status"] != "failed" {
+		t.Fatalf("status = %v, want failed", item["status"])
+	}
+	// The fake answers with a bare 500, which is a server fault.
+	if item["error_kind"] != "server" {
+		t.Fatalf("error_kind = %v, want server", item["error_kind"])
+	}
+	if item["next_retry_at"] == "" || item["next_retry_at"] == nil {
+		t.Fatalf("next_retry_at is empty: %v", item)
+	}
+	if item["error"] == "" || item["error"] == nil {
+		t.Fatalf("error text is empty: %v", item)
+	}
+}
+
+// A pass that fails after writing rows is not "never indexed": the rows it
+// wrote are real, so the update time is when it stopped.
+func TestShareCacheStatusStampsFailedPassWithRows(t *testing.T) {
+	up := newCacheUpstream(t, cacheTreeAnswer)
+	deps, st, _ := newShareCacheRouteDeps(t, up)
+	h := NewMux(deps)
+	ctx := context.Background()
+	if _, err := st.AddShareFavorite(ctx, 1000, "VO1", "Share One", ""); err != nil {
+		t.Fatalf("add favorite: %v", err)
+	}
+	stamp := time.Now().UTC().Format(time.RFC3339Nano)
+	if err := st.PutShareCacheState(ctx, 1000, store.ShareCacheState{
+		ShareID:     "VO1",
+		AttemptedAt: stamp,
+		Dirs:        2,
+		Entries:     5,
+		Error:       "pikpak: api error (http 500)",
+		ErrorKind:   "server",
+	}); err != nil {
+		t.Fatalf("put state: %v", err)
+	}
+
+	rec, body := getJSON(t, h, "/api/share-cache/status", "1000")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d %v", rec.Code, body)
+	}
+	items, _ := body["items"].([]any)
+	item, _ := items[0].(map[string]any)
+	if item["status"] != "failed" {
+		t.Fatalf("status = %v, want failed", item["status"])
+	}
+	if item["updated_at"] != stamp {
+		t.Fatalf("updated_at = %v, want the interruption time %q", item["updated_at"], stamp)
+	}
+}

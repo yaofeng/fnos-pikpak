@@ -3,6 +3,8 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"net"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,10 +19,100 @@ const (
 	// shareCacheDirTTL is how long a complete directory is trusted. A share
 	// indexed within the day is not crawled again.
 	shareCacheDirTTL = 24 * time.Hour
-	// shareCacheFailureBackoff keeps a broken share from being retried by
-	// every visit to 分享收藏夹.
+	// shareCacheFailureBackoff is the fallback wait for a failure whose cause
+	// says nothing more specific. shareCacheFailurePolicy picks the narrower
+	// windows; this one keeps a broken share from being retried by every
+	// visit to 分享收藏夹.
 	shareCacheFailureBackoff = time.Hour
 )
+
+// shareCacheFailureKind is why a crawl failed. The retry window follows it: a
+// throttle clears in minutes, a share that was deleted does not come back, and
+// re-authorizing is the user's move rather than the crawler's.
+type shareCacheFailureKind string
+
+const (
+	shareCacheFailAuth        shareCacheFailureKind = "auth"
+	shareCacheFailUnavailable shareCacheFailureKind = "unavailable"
+	shareCacheFailRateLimited shareCacheFailureKind = "rate_limited"
+	shareCacheFailNetwork     shareCacheFailureKind = "network"
+	shareCacheFailServer      shareCacheFailureKind = "server"
+	shareCacheFailOther       shareCacheFailureKind = "other"
+)
+
+// shareCacheFailurePolicy classifies one crawl failure and returns how long
+// the share waits before its next attempt. The windows are deliberately wide
+// apart: waiting an hour on a throttle wastes the pass, while retrying a dead
+// share every hour only burns requests.
+func shareCacheFailurePolicy(err error) (shareCacheFailureKind, time.Duration) {
+	kind := shareCacheFailureKindOf(err)
+	wait := shareCacheFailureWindow(kind)
+	// A throttle that named its own wait gets the longer of the two.
+	var apiErr *pikpak.APIError
+	if kind == shareCacheFailRateLimited && errors.As(err, &apiErr) && apiErr.RetryAfter > wait {
+		wait = apiErr.RetryAfter
+	}
+	return kind, wait
+}
+
+// shareCacheFailureWindow is the retry window for a failure kind. An unknown
+// or missing kind, including rows written before the column existed, waits the
+// fallback hour.
+func shareCacheFailureWindow(kind shareCacheFailureKind) time.Duration {
+	switch kind {
+	case shareCacheFailAuth:
+		// No amount of crawling fixes an expired grant.
+		return 6 * time.Hour
+	case shareCacheFailUnavailable:
+		// The share stays gone until its owner changes something.
+		return 24 * time.Hour
+	case shareCacheFailRateLimited:
+		return 10 * time.Minute
+	case shareCacheFailNetwork:
+		return 15 * time.Minute
+	case shareCacheFailServer:
+		return 30 * time.Minute
+	}
+	return shareCacheFailureBackoff
+}
+
+func shareCacheFailureKindOf(err error) shareCacheFailureKind {
+	if err == nil {
+		return shareCacheFailOther
+	}
+	if errors.Is(err, pikpak.ErrShareUnavailable) {
+		return shareCacheFailUnavailable
+	}
+	var apiErr *pikpak.APIError
+	if errors.As(err, &apiErr) {
+		switch {
+		case apiErr.Reauth(), apiErr.HTTPStatus() == http.StatusUnauthorized:
+			return shareCacheFailAuth
+		case apiErr.RateLimited():
+			return shareCacheFailRateLimited
+		case apiErr.HTTPStatus() >= http.StatusInternalServerError:
+			return shareCacheFailServer
+		}
+		return shareCacheFailOther
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) || errors.Is(err, context.DeadlineExceeded) {
+		return shareCacheFailNetwork
+	}
+	return shareCacheFailOther
+}
+
+// shareCacheRetryAt is when a failed share may be tried again: its recorded
+// cause picks the window, measured from the attempt that failed. Deriving it
+// keeps the two from drifting apart, and a row written before error_kind
+// existed simply waits the fallback hour.
+func shareCacheRetryAt(st store.ShareCacheState) (time.Time, bool) {
+	attempted, err := time.Parse(time.RFC3339Nano, st.AttemptedAt)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return attempted.Add(shareCacheFailureWindow(shareCacheFailureKind(st.ErrorKind))), true
+}
 
 // shareCacheJobTimeout bounds one share's crawl. Hitting it marks the share
 // truncated, like the page limit. A variable so the queue-wait test can use a
@@ -124,6 +216,9 @@ func shareCacheStaleDue(st store.ShareCacheState, now time.Time) bool {
 		return true
 	}
 	if st.Error != "" {
+		if at, ok := shareCacheRetryAt(st); ok {
+			return !now.Before(at)
+		}
 		return now.Sub(attempted) > shareCacheFailureBackoff
 	}
 	return true
@@ -144,6 +239,9 @@ func shareCacheDue(st store.ShareCacheState, now time.Time) bool {
 		return now.Sub(attempted) > shareCacheDirTTL
 	}
 	if st.Error != "" {
+		if at, ok := shareCacheRetryAt(st); ok {
+			return !now.Before(at)
+		}
 		return now.Sub(attempted) > shareCacheFailureBackoff
 	}
 	indexed := attempted
@@ -651,14 +749,19 @@ func writeShareCacheFailure(ctx context.Context, deps Deps, uid int, shareID str
 	if err := shareCacheCheck(ctx); err != nil {
 		return err
 	}
+	// Only the cause is stored; the wait is derived from it when the crawler
+	// checks whether the share is due, so the two cannot drift apart.
+	kind, _ := shareCacheFailurePolicy(crawlErr)
+	now := time.Now().UTC()
 	state := store.ShareCacheState{
 		ShareID:     shareID,
 		Title:       fav.Title,
 		Owner:       fav.OwnerName,
-		AttemptedAt: time.Now().UTC().Format(time.RFC3339Nano),
+		AttemptedAt: now.Format(time.RFC3339Nano),
 		Dirs:        folders,
 		Entries:     entries,
 		Error:       shareCacheErrText(crawlErr),
+		ErrorKind:   string(kind),
 	}
 	if prev, err := deps.Store.GetShareCacheState(ctx, uid, shareID); err == nil && prev.IndexedAt != "" {
 		state.IndexedAt = prev.IndexedAt

@@ -676,18 +676,71 @@ func shareCacheSearchItem(hit store.ShareCacheHit) map[string]any {
 // zero progress.
 func shareCacheStatusItem(fav store.ShareFavorite, st store.ShareCacheState, progress shareCacheProgress, favorited bool) map[string]any {
 	return map[string]any{
-		"share_id":     fav.ShareID,
-		"favorited":    favorited,
-		"share_title":  shareCacheTitle(fav, st, fav.ShareID),
-		"owner":        st.Owner,
-		"indexed_at":   st.IndexedAt,
-		"attempted_at": st.AttemptedAt,
-		"dirs":         st.Dirs,
-		"entries":      st.Entries,
-		"truncated":    st.Truncated,
-		"error":        st.Error,
-		"crawling":     progress.Crawling,
-		"folders_done": progress.FoldersDone,
-		"entries_done": progress.EntriesDone,
+		"share_id":      fav.ShareID,
+		"favorited":     favorited,
+		"share_title":   shareCacheTitle(fav, st, fav.ShareID),
+		"owner":         st.Owner,
+		"indexed_at":    st.IndexedAt,
+		"attempted_at":  st.AttemptedAt,
+		"updated_at":    shareCacheUpdatedAt(st),
+		"status":        shareCacheDisplayStatus(st, progress),
+		"dirs":          st.Dirs,
+		"entries":       st.Entries,
+		"truncated":     st.Truncated,
+		"error":         st.Error,
+		"error_kind":    st.ErrorKind,
+		"next_retry_at": shareCacheNextRetryAt(st),
+		"crawling":      progress.Crawling,
+		"folders_done":  progress.FoldersDone,
+		"entries_done":  progress.EntriesDone,
 	}
+}
+
+// shareCacheDisplayStatus is the one-line answer the manager shows. A partial
+// pass outranks a failure: rows were written and the user can continue them.
+func shareCacheDisplayStatus(st store.ShareCacheState, progress shareCacheProgress) string {
+	switch {
+	case progress.Crawling:
+		return "crawling"
+	case st.Truncated:
+		return "partial"
+	case st.Error != "":
+		return "failed"
+	case st.IndexedAt != "":
+		return "indexed"
+	}
+	return "never"
+}
+
+// shareCacheNextRetryAt is when the crawler will try a failed share again,
+// derived from the failure's cause. Empty when the last attempt succeeded.
+func shareCacheNextRetryAt(st store.ShareCacheState) string {
+	if st.Error == "" {
+		return ""
+	}
+	at, ok := shareCacheRetryAt(st)
+	if !ok {
+		return ""
+	}
+	return at.UTC().Format(time.RFC3339Nano)
+}
+
+// shareCacheUpdatedAt is when the cached rows were last touched. A truncated
+// walk did write rows up to the moment it stopped, so its attempted_at is the
+// update time; a complete walk is stamped by indexed_at. A failed or never-run
+// share keeps the last complete index, if any.
+func shareCacheUpdatedAt(st store.ShareCacheState) string {
+	if st.Truncated && st.AttemptedAt != "" {
+		return st.AttemptedAt
+	}
+	if st.IndexedAt != "" {
+		return st.IndexedAt
+	}
+	// A failed pass that wrote rows before giving up has data of its own, so
+	// the interruption time is the honest answer; one that wrote nothing has
+	// never been indexed and keeps the empty stamp.
+	if st.Error != "" && st.Dirs > 0 && st.AttemptedAt != "" {
+		return st.AttemptedAt
+	}
+	return ""
 }

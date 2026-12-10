@@ -323,6 +323,10 @@ type ShareCacheState struct {
 	Entries     int64
 	Truncated   bool
 	Error       string
+	// ErrorKind is the failure's category (auth, unavailable, rate_limited,
+	// network, server, other); empty when the last attempt did not fail. The
+	// retry time is derived from it, so the two can never drift apart.
+	ErrorKind string
 }
 
 // escapeShareCacheLike quotes the SQL LIKE metacharacters so a query searches
@@ -630,8 +634,8 @@ func (s *Store) FolderPath(ctx context.Context, uid int, shareID, folderID strin
 func (s *Store) PutShareCacheState(ctx context.Context, uid int, st ShareCacheState) error {
 	_, err := s.db.ExecContext(ctx, `
 INSERT INTO share_cache_state(uid, share_id, title, owner, indexed_at, attempted_at,
-  dirs, entries, truncated, error)
-VALUES(?,?,?,?,?,?,?,?,?,?)
+  dirs, entries, truncated, error, error_kind)
+VALUES(?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(uid, share_id) DO UPDATE SET
   title=excluded.title,
   owner=excluded.owner,
@@ -640,9 +644,10 @@ ON CONFLICT(uid, share_id) DO UPDATE SET
   dirs=excluded.dirs,
   entries=excluded.entries,
   truncated=excluded.truncated,
-  error=excluded.error`,
+  error=excluded.error,
+  error_kind=excluded.error_kind`,
 		uid, st.ShareID, st.Title, st.Owner, st.IndexedAt, st.AttemptedAt,
-		st.Dirs, st.Entries, cacheBool(st.Truncated), st.Error)
+		st.Dirs, st.Entries, cacheBool(st.Truncated), st.Error, st.ErrorKind)
 	return err
 }
 
@@ -652,7 +657,7 @@ func scanShareCacheState(row rowScanner) (ShareCacheState, error) {
 		truncated int64
 	)
 	if err := row.Scan(&st.ShareID, &st.Title, &st.Owner, &st.IndexedAt, &st.AttemptedAt,
-		&st.Dirs, &st.Entries, &truncated, &st.Error); err != nil {
+		&st.Dirs, &st.Entries, &truncated, &st.Error, &st.ErrorKind); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ShareCacheState{}, ErrNotFound
 		}
@@ -666,14 +671,16 @@ func scanShareCacheState(row rowScanner) (ShareCacheState, error) {
 // share has never been attempted.
 func (s *Store) GetShareCacheState(ctx context.Context, uid int, shareID string) (ShareCacheState, error) {
 	return scanShareCacheState(s.db.QueryRowContext(ctx, `
-SELECT share_id, title, owner, indexed_at, attempted_at, dirs, entries, truncated, error
+SELECT share_id, title, owner, indexed_at, attempted_at, dirs, entries, truncated, error,
+  error_kind
 FROM share_cache_state WHERE uid = ? AND share_id = ?`, uid, shareID))
 }
 
 // ListShareCacheStates returns every indexed share of the user, by share id.
 func (s *Store) ListShareCacheStates(ctx context.Context, uid int) ([]ShareCacheState, error) {
 	rows, err := s.db.QueryContext(ctx, `
-SELECT share_id, title, owner, indexed_at, attempted_at, dirs, entries, truncated, error
+SELECT share_id, title, owner, indexed_at, attempted_at, dirs, entries, truncated, error,
+  error_kind
 FROM share_cache_state WHERE uid = ? ORDER BY share_id`, uid)
 	if err != nil {
 		return nil, err

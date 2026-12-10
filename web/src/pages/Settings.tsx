@@ -24,6 +24,7 @@ import {
 } from '../settings'
 import { AccountSection } from '../components/AccountSection'
 import CacheManager from './CacheManager'
+import { reportCacheAlerts } from '../cacheAlerts'
 import { errorText, getLang, makeT } from '../i18n'
 import { notify, notifyError } from '../toast'
 
@@ -152,7 +153,12 @@ export default function Settings() {
     if (gotDiag.status === 'fulfilled') setDiag(gotDiag.value)
     // A failed status read must not break the page: the card reads as an
     // empty cache rather than keeping numbers that may no longer be true.
-    setCacheStatus(gotCache.status === 'fulfilled' ? gotCache.value : null)
+    if (gotCache.status === 'fulfilled') {
+      reportCacheAlerts(gotCache.value, makeT(getLang()))
+      setCacheStatus(gotCache.value)
+    } else {
+      setCacheStatus(null)
+    }
   }, [])
 
   useEffect(() => {
@@ -171,7 +177,10 @@ export default function Settings() {
     // The manager can refresh or clear shares while this summary is hidden
     // behind it, so the numbers are re-read on the way back.
     apiGetQuiet<CacheStatus>('share-cache/status')
-      .then(setCacheStatus)
+      .then((next) => {
+        reportCacheAlerts(next, makeT(getLang()))
+        setCacheStatus(next)
+      })
       .catch(() => {})
   }, [location.pathname])
 
@@ -407,6 +416,7 @@ export default function Settings() {
       apiGetQuiet<CacheStatus>('share-cache/status')
         .then((next) => {
           cachePollFails.current = 0
+          reportCacheAlerts(next, makeT(getLang()))
           setCacheStatus(next)
         })
         .catch(() => {

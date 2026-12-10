@@ -42,7 +42,8 @@ type APIError struct {
 	Kind        string
 	Description string
 
-	retryAfter time.Duration // -1 when absent
+	// RetryAfter is the server's own backoff hint; -1 when it sent none.
+	RetryAfter time.Duration
 }
 
 func (e *APIError) Error() string {
@@ -65,6 +66,22 @@ func (e *APIError) needsRefresh() bool {
 
 func (e *APIError) isReauth() bool {
 	return e.Code == 4126 || e.Kind == "invalid_grant"
+}
+
+// RateLimited reports whether PikPak throttled the request.
+func (e *APIError) RateLimited() bool {
+	return e.isRateLimited()
+}
+
+// Reauth reports whether the account has to authorize again before any
+// request can succeed.
+func (e *APIError) Reauth() bool {
+	return e.isReauth()
+}
+
+// HTTPStatus is the response status this error came from.
+func (e *APIError) HTTPStatus() int {
+	return e.Status
 }
 
 func (e *APIError) isRateLimited() bool {
@@ -373,8 +390,8 @@ func (c *Client) do(ctx context.Context, method, rawURL string, body, out any) e
 			}
 			retries++
 			delay := backoff
-			if apiErr.retryAfter >= 0 {
-				delay = apiErr.retryAfter
+			if apiErr.RetryAfter >= 0 {
+				delay = apiErr.RetryAfter
 			}
 			backoff *= 2
 			if backoff > 2*time.Second {
@@ -470,7 +487,7 @@ func parseAPIError(status int, raw []byte, header http.Header) *APIError {
 		Code:        env.ErrorCode,
 		Kind:        env.Error,
 		Description: env.ErrorDescription,
-		retryAfter:  -1,
+		RetryAfter:  -1,
 	}
 	if status >= http.StatusBadRequest && env.Error == "" {
 		e.Description = truncate(string(raw), 200)
@@ -478,7 +495,7 @@ func parseAPIError(status int, raw []byte, header http.Header) *APIError {
 	if header != nil {
 		if ra := header.Get("Retry-After"); ra != "" {
 			if secs, err := strconv.Atoi(ra); err == nil {
-				e.retryAfter = time.Duration(secs) * time.Second
+				e.RetryAfter = time.Duration(secs) * time.Second
 			}
 		}
 	}

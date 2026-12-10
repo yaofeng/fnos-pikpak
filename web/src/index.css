@@ -290,6 +290,12 @@ button.primary {
   color: var(--error);
 }
 
+/* A pass that stopped at the page or time limit: rows are real but the index
+   is not finished, so it reads as a warning rather than a failure. */
+.cache-partial {
+  color: var(--warn);
+}
+
 /* Files — toolbar layout follows fnOS 文件管理: a navigation row (back,
    refresh, breadcrumb box, search) above an action row (icon+label buttons,
    then filters and the view switch on the right). */

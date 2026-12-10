@@ -1,7 +1,9 @@
 import { describe, expect, test } from 'vitest'
 import {
   cacheShareIndexing,
+  cacheStatusKey,
   cacheSummary,
+  cacheUpdatedAt,
   changedSettings,
   globalSettingKeys,
   pickSettings,
@@ -60,10 +62,14 @@ function statusItem(overrides: Partial<CacheStatusItem>): CacheStatusItem {
     owner: '',
     indexed_at: '',
     attempted_at: '',
+    updated_at: '',
+    status: 'never',
     dirs: 0,
     entries: 0,
     truncated: false,
     error: '',
+    error_kind: '',
+    next_retry_at: '',
     crawling: false,
     folders_done: 0,
     entries_done: 0,
@@ -106,5 +112,55 @@ describe('cacheSummary', () => {
     expect(cacheSummary(undefined)).toEqual(zero)
     expect(cacheSummary(null)).toEqual(zero)
     expect(cacheSummary({ items: [], totals: { shares: 0, dirs: 0, entries: 0 } })).toEqual(zero)
+  })
+})
+
+describe('cacheStatusKey', () => {
+  // An older payload carries no status word, so the flags decide.
+  const base = {
+    share_id: 'S1',
+    favorited: true,
+    share_title: 'S1',
+    owner: '',
+    indexed_at: '',
+    attempted_at: '',
+    updated_at: '',
+    status: '',
+    dirs: 0,
+    entries: 0,
+    truncated: false,
+    error: '',
+    error_kind: '',
+    next_retry_at: '',
+    crawling: false,
+    folders_done: 0,
+    entries_done: 0,
+  } as const
+
+  test('a truncated pass reads as partial, not as never indexed', () => {
+    expect(cacheStatusKey({ ...base, truncated: true } as never)).toBe('cache.status_partial')
+  })
+
+  test('the server status wins when it is there', () => {
+    expect(cacheStatusKey({ ...base, status: 'partial' } as never)).toBe('cache.status_partial')
+    expect(cacheStatusKey({ ...base, status: 'failed', error: 'boom' } as never)).toBe('cache.status_error')
+    expect(cacheStatusKey({ ...base, status: 'indexed', indexed_at: 'T' } as never)).toBe('cache.status_indexed')
+    expect(cacheStatusKey({ ...base, status: 'crawling', crawling: true } as never)).toBe('cache.indexing')
+  })
+})
+
+describe('cacheUpdatedAt', () => {
+  const base = { attempted_at: 'T2', indexed_at: 'T1', truncated: false }
+
+  test('a partial pass is stamped when it stopped', () => {
+    expect(cacheUpdatedAt({ ...base, truncated: true } as never)).toBe('T2')
+  })
+
+  test('a complete index keeps its own stamp', () => {
+    expect(cacheUpdatedAt({ ...base } as never)).toBe('T1')
+  })
+
+  test('the server value is used when present', () => {
+    expect(cacheUpdatedAt({ ...base, updated_at: 'T3' } as never)).toBe('T3')
   })
 })

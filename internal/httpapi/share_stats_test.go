@@ -392,8 +392,8 @@ func TestOpeningAShareWithoutAPassCodeTokenStillCounts(t *testing.T) {
 }
 
 // A crawl that fails records attempted_at and leaves the totals alone; the
-// hour-long backoff keeps 分享收藏夹's polling from retrying a broken share on
-// every visit. Once the backoff has passed, the next open tries again.
+// backoff for its cause keeps 分享收藏夹's polling from retrying a broken share
+// on every visit. Once that window has passed, the next open tries again.
 func TestAFailedCrawlBacksOffBeforeRetrying(t *testing.T) {
 	up := newStatsUpstream(t)
 	up.detailStatus = http.StatusInternalServerError
@@ -426,7 +426,7 @@ func TestAFailedCrawlBacksOffBeforeRetrying(t *testing.T) {
 		t.Fatalf("a failed share was retried inside the hour: %d -> %d", walks, up.details())
 	}
 
-	// Age the attempt past the backoff and open again.
+	// Age the attempt past the backoff (a 5xx waits 30 minutes) and open again.
 	up.mu.Lock()
 	up.detailStatus = 0
 	up.mu.Unlock()

@@ -4,7 +4,8 @@ import { ApiError, apiDelete, apiGetQuiet, apiPost } from '../api'
 import { ChevronLeft, RefreshIcon, TrashIcon } from '../components/icons'
 import { dateText } from '../dates'
 import { getLang, makeT } from '../i18n'
-import type { CacheStatus, CacheStatusItem } from '../settings'
+import { reportCacheAlerts } from '../cacheAlerts'
+import { cacheStatusKey, cacheUpdatedAt, type CacheStatus, type CacheStatusItem } from '../settings'
 import { notify, notifyError } from '../toast'
 
 // CacheManager is the settings subpage at /settings/cache. It lists one row
@@ -34,7 +35,13 @@ export default function CacheManager() {
     inFlight.current = true
     try {
       const next = await apiGetQuiet<CacheStatus>('share-cache/status?all=1')
-      if (mine === latest.current) setStatus(next)
+      if (mine === latest.current) {
+        // A crawl that ended while this page was polling only changes a table
+        // cell; report it so the failure or interruption also reaches the
+        // message center.
+        reportCacheAlerts(next, makeT(getLang()))
+        setStatus(next)
+      }
     } catch {
       // Keep the rows already on screen: a failed poll must not blank the
       // table, and the next tick tries again while a crawl is running.
@@ -132,6 +139,7 @@ export default function CacheManager() {
           <tbody>
             {items.map((item) => {
               const name = item.share_title || item.share_id
+              const statusKey = cacheStatusKey(item)
               return (
                 <tr key={item.share_id}>
                   <td>
@@ -139,27 +147,33 @@ export default function CacheManager() {
                     {!item.favorited && <span className="cache-tag">{t('cache.not_favorited')}</span>}
                     {item.owner ? <div className="muted small">{item.owner}</div> : null}
                   </td>
-                  <td className="muted small">{item.indexed_at ? dateText(item.indexed_at) : t('cache.never')}</td>
+                  <td className="muted small">
+                    {cacheUpdatedAt(item) ? dateText(cacheUpdatedAt(item)) : t('cache.never')}
+                  </td>
                   <td className="mono">{item.dirs.toLocaleString()}</td>
                   <td className="mono">{item.entries.toLocaleString()}</td>
                   <td className="small">
-                    {item.crawling ? (
+                    {statusKey === 'cache.indexing' ? (
                       <span className="muted">
                         {t('cache.indexing')
                           .replace('{folders}', String(item.folders_done))
                           .replace('{entries}', String(item.entries_done))}
                       </span>
-                    ) : item.error ? (
-                      <span className="cache-error">
-                        {t('cache.status_error').replace('{error}', item.error)}
-                      </span>
-                    ) : item.indexed_at ? (
-                      <span className="muted">
-                        {t('cache.status_indexed')}
-                        {item.truncated ? ` · ${t('cache.status_truncated')}` : ''}
-                      </span>
+                    ) : statusKey === 'cache.status_error' ? (
+                      <>
+                        <span className="cache-error">
+                          {t('cache.status_error').replace('{error}', item.error)}
+                        </span>
+                        {item.next_retry_at ? (
+                          <div className="muted small">
+                            {t('cache.retry_at').replace('{time}', dateText(item.next_retry_at))}
+                          </div>
+                        ) : null}
+                      </>
+                    ) : statusKey === 'cache.status_partial' ? (
+                      <span className="cache-partial">{t('cache.status_partial')}</span>
                     ) : (
-                      <span className="muted">{t('cache.never')}</span>
+                      <span className="muted">{t(statusKey)}</span>
                     )}
                   </td>
                   <td>

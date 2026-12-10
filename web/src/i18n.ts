@@ -254,6 +254,24 @@ const messages: Record<string, Entry> = {
   'cache.empty': { 'zh-CN': '还没有可管理的分享缓存。', en: 'There is no share cache to manage yet.' },
   'cache.status_indexed': { 'zh-CN': '已索引', en: 'Indexed' },
   'cache.status_truncated': { 'zh-CN': '已截断', en: 'Truncated' },
+  'cache.status_partial': { 'zh-CN': '部分索引', en: 'Partially indexed' },
+  'cache.retry_at': { 'zh-CN': '将于 {time} 自动重试', en: 'Retrying automatically at {time}' },
+  'cache.alert_failed': {
+    'zh-CN': '「{name}」索引失败：{error}',
+    en: 'Indexing failed for {name}: {error}',
+  },
+  'cache.alert_retry_at': {
+    'zh-CN': '将于 {time} 自动重试；也可在缓存管理中立即刷新',
+    en: 'Retrying automatically at {time}; refresh it from cache management to try now',
+  },
+  'cache.alert_partial': {
+    'zh-CN': '「{name}」索引中断，已保存部分结果',
+    en: 'Indexing for {name} stopped early; partial results were saved',
+  },
+  'cache.alert_partial_detail': {
+    'zh-CN': '可在 设置 → 缓存管理 中刷新，选择「只补齐缺失」接着抓完',
+    en: 'Refresh it in Settings → Cache management and choose "Fill in what is missing" to finish',
+  },
   'cache.status_error': { 'zh-CN': '索引失败：{error}', en: 'Index failed: {error}' },
   'cache.exported': { 'zh-CN': '已导出 {name}', en: 'Exported {name}' },
   'cache.imported': {

@@ -253,4 +253,10 @@ DROP INDEX idx_share_cache_entries_parent;
 CREATE INDEX idx_share_cache_entries_parent
   ON share_cache_entries(uid, share_id, parent_id, name_lower, file_id);
 `,
+	`
+-- A failure now carries why it happened, so the retry window can follow the
+-- cause (throttle, dead share, re-login) instead of one fixed hour for
+-- everything. The retry time is derived from this, never stored beside it.
+ALTER TABLE share_cache_state ADD COLUMN error_kind TEXT NOT NULL DEFAULT '';
+`,
 }

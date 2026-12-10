@@ -169,7 +169,7 @@ CREATE TABLE share_cache_state (
 - 触发/到期规则（`share_cache_state.attempted_at` 记录最近一次尝试结束）：
   - 从未尝试 → 到期。
   - 上次成功且 `indexed_at` 超过 24h → 到期。
-  - 上次失败（含访问码错误、分享失效）且 `attempted_at` 超过 1h → 到期；1 小时退避避免列表轮询把坏分享无限重排。
+  - 上次失败 → 按 `error_kind` 决定退避窗口（见下），`attempted_at + 窗口` 之后才到期；退避避免列表轮询把坏分享无限重排。
   - 上次撞页数/时间上限（`truncated=1`）→ 按成功对待，24h 后再试，避免巨分享被立刻反复爬。
   - 正在爬 → 不重复入队。
 - 触发点：
@@ -182,7 +182,10 @@ CREATE TABLE share_cache_state (
   2. BFS：对每个目录，若已有新鲜且完整的缓存且不是 force，只把它已知的子目录入队，不请求上游；否则抓全部页、标注徽标、事务替换。force 爬取会重新抓每个目录，但不清表，靠目录事务替换。
   3. 累计文件数与总大小，结束时写 `share_favorites.file_count/total_size/stats_at`（沿用现有字段与展示）。
   4. 一次完整走完（未截断、未失败）后做修剪：以本次访问到的目录集合为准，删除未访问的 `share_cache_dirs` 行、`parent_id` 不在访问集合里的条目、以及不在访问集合里的目录条目。这样上游删掉/移走的子目录不会永久留在索引里。截断或失败的爬取不修剪。
-  5. 全部成功才写 `indexed_at`；无论成败都写 `attempted_at`；撞到页数上限写 `truncated=1`；失败写 `error` 并保留已写入目录，按上面的退避再试。
+  5. 全部成功才写 `indexed_at`；无论成败都写 `attempted_at`；撞到页数上限写 `truncated=1`；失败写 `error`、`error_kind` 并保留已写入目录，按下面的窗口退避再试。
+  6. 状态接口把状态收敛成 `crawling | partial | failed | indexed | never` 与 `updated_at`：撞限的爬取是 `partial`，且被中断的目录行确实已落库，所以 `updated_at` 取中断时刻（`attempted_at`）而不是空的 `indexed_at`；失败但有已写入行的分享同样以中断时刻为准，失败且一行没写才回到「尚未索引」。
+- 失败分类与重试窗口（`shareCacheFailurePolicy`）：`unavailable`（分享失效/取消/访问码错）24h、`auth`（授权失效，需用户重新登录）6h、`rate_limited` 10 分钟（服务端 `Retry-After` 更长则听它的）、`server`（5xx）30 分钟、`network` 15 分钟、其余 1h。只存 `error_kind`，重试时刻由它推导，避免两份时间戳漂移。
+- 反馈：设置页与缓存管理页轮询状态时比对快照，**新结束的一次尝试**才上报一次——失败进消息中心（错误级，附带下次重试时间），中断进消息中心（警告级，附「只补齐缺失」的续抓提示）。首次快照只作为基线，不回放历史失败。
 - 上限：单分享总页数 2000、单次最长 15 分钟；撞限即停并标记不完整。原来「分享太大就不计数」的 400 页语义由这套上限取代。
 - 取消：worker 每次写目录、写统计前检查该分享是否仍在收藏里、以及该用户的缓存代数是否变化；`DELETE /api/share-cache` 与删除收藏会推进代数/取消任务，正在跑的爬取不会把刚清掉的缓存又写回来。目录写入本身还有时间戳守卫，导入的较新数据不会被旧爬取覆盖。
 - 进度：`shareCacheCrawler` 维护 `crawling`、`folders_done`、`entries_done`；状态接口读取。
@@ -304,7 +307,7 @@ LIMIT ?;
 | GET | `/api/share` | 现有；收藏分享新鲜根缓存可直接响应（会话缺失先播种），`refresh=1` 强制走上游 |
 | GET | `/api/share/files` | 现有；缓存优先，`refresh=1` 强制刷新 |
 | GET | `/api/share-cache/search` | 全部分享 / 单分享子树搜索 |
-| GET | `/api/share-cache/status` | 每个收藏分享的索引时间、条目数、是否在爬、进度、错误 |
+| GET | `/api/share-cache/status` | 每个收藏分享的 `status`/`updated_at`、条目数、是否在爬、进度、`error`/`error_kind`/`next_retry_at` |
 | POST | `/api/share-cache/rebuild` | 立即重新排队索引（可选 `share_id`；`mode=full\|resume`） |
 | DELETE | `/api/share-cache` | 清空当前用户缓存 |
 | GET | `/api/share-cache/export` | 流式导出 JSON |
