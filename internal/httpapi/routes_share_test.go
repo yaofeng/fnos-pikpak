@@ -1022,7 +1022,6 @@ func TestShareCacheFilesFetchesEveryPage(t *testing.T) {
 // the first screen; the response is one 200-row page with a cursor and the
 // snapshot stays partial so the queue can finish it.
 func TestShareCacheFilesFillsFirstScreenOnly(t *testing.T) {
-	t.Setenv(shareCacheJobsEnv, "off")
 	up := newCacheUpstream(t, func(parent, page string) map[string]any {
 		files := make([]map[string]any, 0, 100)
 		for i := 0; i < 100; i++ {
@@ -1037,11 +1036,23 @@ func TestShareCacheFilesFillsFirstScreenOnly(t *testing.T) {
 	})
 	deps, st, _ := newShareCacheRouteDeps(t, up)
 	ctx := context.Background()
-	deps.ShareSessions.put(1000, testAccountID(1000), "share-cap", "tok-1", "", time.Now())
+	// A favourite with a recent failure: the queue is enabled (so the budget
+	// is three pages), but the failure backoff keeps the continuation job from
+	// starting and racing the assertions.
+	fav, err := st.AddShareFavorite(ctx, 1000, "share-cap", "大目录", "")
+	if err != nil {
+		t.Fatalf("seed favorite: %v", err)
+	}
+	if err := st.PutShareCacheState(ctx, 1000, store.ShareCacheState{
+		ShareID: fav.ShareID, AttemptedAt: time.Now().UTC().Format(time.RFC3339Nano), Error: "boom",
+	}); err != nil {
+		t.Fatalf("seed state: %v", err)
+	}
+	deps.ShareSessions.put(1000, testAccountID(1000), fav.ShareID, "tok-1", "", time.Now())
 	h := NewMux(deps)
 
 	_, beforeList := up.counts()
-	rec, body := getJSON(t, h, "/api/share/files?share_id=share-cap", "1000")
+	rec, body := getJSON(t, h, "/api/share/files?share_id="+fav.ShareID, "1000")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("browse: %d %v", rec.Code, body)
 	}
@@ -1057,7 +1068,7 @@ func TestShareCacheFilesFillsFirstScreenOnly(t *testing.T) {
 	if body["total"] != float64(shareDirFirstPages*100) || body["truncated"] != true {
 		t.Fatalf("first screen = total %v truncated %v", body["total"], body["truncated"])
 	}
-	dir, rows, err := st.GetShareCacheDir(ctx, 1000, "share-cap", "")
+	dir, rows, err := st.GetShareCacheDir(ctx, 1000, fav.ShareID, "")
 	if err != nil || dir.Complete || len(rows) != shareDirFirstPages*100 {
 		t.Fatalf("cached first screen = %+v rows=%d err=%v", dir, len(rows), err)
 	}

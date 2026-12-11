@@ -447,6 +447,17 @@ func (c *shareCacheCrawler) EnsureStale(deps Deps, uid int, shareID string) {
 // background queue. The returned job lets a caller that just fetched the
 // first pages seed them into the task, so the worker resumes after them.
 func (c *shareCacheCrawler) EnsureDir(deps Deps, uid int, shareID, folderID string, priority int) (job store.CacheJob, ok bool) {
+	return c.ensureDir(deps, uid, shareID, folderID, priority, nil, store.CacheJobCheckpoint{})
+}
+
+// EnsureDirSeeded is EnsureDir with the first pages a synchronous fetch
+// already paid for; the worker resumes after them. The seed and the job are
+// committed together, so there is no window where a claim skips the staging.
+func (c *shareCacheCrawler) EnsureDirSeeded(deps Deps, uid int, shareID, folderID string, priority int, entries []store.ShareCacheEntry, cp store.CacheJobCheckpoint) (job store.CacheJob, ok bool) {
+	return c.ensureDir(deps, uid, shareID, folderID, priority, entries, cp)
+}
+
+func (c *shareCacheCrawler) ensureDir(deps Deps, uid int, shareID, folderID string, priority int, entries []store.ShareCacheEntry, cp store.CacheJobCheckpoint) (job store.CacheJob, ok bool) {
 	if !shareCacheJobsEnabled(deps) {
 		return store.CacheJob{}, false
 	}
@@ -468,16 +479,25 @@ func (c *shareCacheCrawler) EnsureDir(deps Deps, uid int, shareID, folderID stri
 	if priority > 4 {
 		priority = 4
 	}
-	return c.enqueue(deps, store.CacheJob{
+	return c.enqueueSeeded(deps, store.CacheJob{
 		UID: uid, ShareID: shareID, FolderID: folderID,
 		Kind: store.CacheJobKindRefresh, Priority: priority,
-	})
+	}, entries, cp)
 }
 
 // EnsureLinkDir queues one directory of a share opened through a link (not a
 // favourite). Only the directory on screen is finished; the rest of the share
 // stays out of the cache, so browsing a public link does not become a crawl.
 func (c *shareCacheCrawler) EnsureLinkDir(deps Deps, uid int, shareID, folderID string) (job store.CacheJob, ok bool) {
+	return c.ensureLinkDir(deps, uid, shareID, folderID, nil, store.CacheJobCheckpoint{})
+}
+
+// EnsureLinkDirSeeded is EnsureLinkDir with the prefetched first pages.
+func (c *shareCacheCrawler) EnsureLinkDirSeeded(deps Deps, uid int, shareID, folderID string, entries []store.ShareCacheEntry, cp store.CacheJobCheckpoint) (job store.CacheJob, ok bool) {
+	return c.ensureLinkDir(deps, uid, shareID, folderID, entries, cp)
+}
+
+func (c *shareCacheCrawler) ensureLinkDir(deps Deps, uid int, shareID, folderID string, entries []store.ShareCacheEntry, cp store.CacheJobCheckpoint) (job store.CacheJob, ok bool) {
 	if !shareCacheJobsEnabled(deps) {
 		return store.CacheJob{}, false
 	}
@@ -490,10 +510,10 @@ func (c *shareCacheCrawler) EnsureLinkDir(deps Deps, uid int, shareID, folderID 
 	if !c.dirMayRun(deps, uid, shareID) {
 		return store.CacheJob{}, false
 	}
-	return c.enqueue(deps, store.CacheJob{
+	return c.enqueueSeeded(deps, store.CacheJob{
 		UID: uid, ShareID: shareID, FolderID: folderID,
 		Kind: store.CacheJobKindLink, Priority: shareCachePriorityInteractive,
-	})
+	}, entries, cp)
 }
 
 // EnsureChildren queues the immediate folder children of a directory that was
@@ -597,6 +617,13 @@ func (c *shareCacheCrawler) dirMayRun(deps Deps, uid int, shareID string) bool {
 }
 
 func (c *shareCacheCrawler) enqueue(deps Deps, job store.CacheJob) (store.CacheJob, bool) {
+	return c.enqueueSeeded(deps, job, nil, store.CacheJobCheckpoint{})
+}
+
+// enqueueSeeded queues a directory task and, when entries are given, seeds
+// them with the job in one transaction so a worker can never claim the task
+// before its checkpoint exists.
+func (c *shareCacheCrawler) enqueueSeeded(deps Deps, job store.CacheJob, entries []store.ShareCacheEntry, cp store.CacheJobCheckpoint) (store.CacheJob, bool) {
 	key := shareCacheKey(job.UID, job.ShareID)
 	c.mu.Lock()
 	if c.store == nil {
@@ -609,7 +636,7 @@ func (c *shareCacheCrawler) enqueue(deps Deps, job store.CacheJob) (store.CacheJ
 	}
 	c.mu.Unlock()
 
-	queued, err := deps.Store.EnqueueCacheJob(context.Background(), job)
+	queued, err := deps.Store.EnqueueCacheJobWithPages(context.Background(), job, entries, cp)
 	if err != nil {
 		logShareCacheIssue(deps, "share cache: enqueue directory job", err)
 		c.releaseShare(job.UID, job.ShareID)

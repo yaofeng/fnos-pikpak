@@ -291,3 +291,127 @@ func TestShareOpenReturnsFirstRootPageAndCursor(t *testing.T) {
 		t.Fatalf("root walk total=%d rows=%d pages=%d", total, len(ids), pages)
 	}
 }
+
+// With the durable queue switched off (either rollback switch) nothing will
+// finish the directory in the background, so the first request keeps the old
+// synchronous 20-page budget instead of returning only three pages.
+func TestShareFilesQueueOffKeepsSynchronousPageBudget(t *testing.T) {
+	for _, tc := range []struct{ name, env string }{
+		{"jobs_off", shareCacheJobsEnv},
+		{"cache_db_off", "PIKPAK_CACHE_DB"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(tc.env, "off")
+			up := newCacheUpstream(t, func(parent, page string) map[string]any {
+				files := make([]map[string]any, 0, 100)
+				for i := 0; i < 100; i++ {
+					files = append(files, map[string]any{
+						"id":   fmt.Sprintf("f-%s-%d", page, i),
+						"name": fmt.Sprintf("f-%s-%d.bin", page, i),
+						"kind": "drive#file",
+						"size": "1",
+					})
+				}
+				return map[string]any{"files": files, "next_page_token": page + "x"}
+			})
+			deps, st, _ := newShareCacheRouteDeps(t, up)
+			deps.ShareSessions.put(1000, testAccountID(1000), "share-off-cap", "tok-1", "", time.Now())
+			h := NewMux(deps)
+
+			_, beforeList := up.counts()
+			rec, body := getJSON(t, h, "/api/share/files?share_id=share-off-cap", "1000")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("browse: %d %v", rec.Code, body)
+			}
+			_, afterList := up.counts()
+			if afterList-beforeList != 20 {
+				t.Fatalf("queue-off fetch listed %d pages, want 20", afterList-beforeList)
+			}
+			items, _ := body["items"].([]any)
+			if len(items) != shareCachePageSize || body["total"] != float64(2000) || body["truncated"] != true {
+				t.Fatalf("queue-off first page = %d items total=%v truncated=%v", len(items), body["total"], body["truncated"])
+			}
+			dir, rows, err := st.GetShareCacheDir(context.Background(), 1000, "share-off-cap", "")
+			if err != nil || dir.Complete || len(rows) != 2000 {
+				t.Fatalf("queue-off cached dir = %+v rows=%d err=%v", dir, len(rows), err)
+			}
+		})
+	}
+}
+
+// Browsing a link caches one directory and stamps its state. Favouriting the
+// share afterwards must still queue the whole-share crawl (and count its
+// files), otherwise the favourite would be stuck with the link job's snapshot.
+func TestFavoritingALinkShareIndexesTheWholeShare(t *testing.T) {
+	up := newCacheUpstream(t, func(parent, page string) map[string]any {
+		switch {
+		case parent == "":
+			return map[string]any{"files": []map[string]any{
+				{"id": "dir", "name": "子目录", "kind": "drive#folder"},
+			}}
+		case parent == "dir" && page == "":
+			files := make([]map[string]any, 0, 100)
+			for i := 0; i < 100; i++ {
+				files = append(files, map[string]any{
+					"id": fmt.Sprintf("f-%03d", i), "name": fmt.Sprintf("f-%03d.bin", i),
+					"kind": "drive#file", "size": "1",
+				})
+			}
+			return map[string]any{"files": files, "next_page_token": "p2"}
+		case parent == "dir" && page != "":
+			idx := 1
+			if page != "p2" {
+				idx = 2
+			}
+			if page == "p4" {
+				idx = 3
+			}
+			files := make([]map[string]any, 0, 100)
+			for i := idx * 100; i < (idx+1)*100; i++ {
+				files = append(files, map[string]any{
+					"id": fmt.Sprintf("f-%03d", i), "name": fmt.Sprintf("f-%03d.bin", i),
+					"kind": "drive#file", "size": "1",
+				})
+			}
+			next := ""
+			switch page {
+			case "p2":
+				next = "p3"
+			case "p3":
+				next = "p4"
+			}
+			return map[string]any{"files": files, "next_page_token": next}
+		}
+		return map[string]any{"files": []map[string]any{}}
+	})
+	deps, st, _ := newShareCacheRouteDeps(t, up)
+	const shareID = "share-link-favourite"
+	deps.ShareSessions.put(1000, testAccountID(1000), shareID, "tok-1", "", time.Now())
+	h := NewMux(deps)
+	ctx := context.Background()
+
+	rec, body := getJSON(t, h, "/api/share/files?share_id="+shareID+"&parent_id=dir", "1000")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("browse: %d %v", rec.Code, body)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		meta, err := st.GetShareCacheDirMeta(ctx, 1000, shareID, "dir")
+		if err == nil && meta.Complete && meta.ItemCount == 400 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("link fill never completed: %+v err=%v", meta, err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	rec, body = postJSON(t, h, "/api/share-favorites", "1000", `{"share_id":"`+shareID+`","title":"资料合集"}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("favourite: %d %v", rec.Code, body)
+	}
+	got := waitForShareStats(t, st, 1000, int64(body["id"].(float64)), 400)
+	if got.TotalSize != 400 {
+		t.Fatalf("favourite totals = %d files / %d bytes, want 400/400", got.FileCount, got.TotalSize)
+	}
+}

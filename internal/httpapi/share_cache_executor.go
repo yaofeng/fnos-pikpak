@@ -152,7 +152,9 @@ func (c *shareCacheCrawler) runJob(ctx context.Context, shareCtx context.Context
 					logShareCacheIssue(deps, "share cache: count totals after root skip", err)
 				}
 			}
-			c.expandChildren(deps, job, entries)
+			if job.Kind != store.CacheJobKindLink {
+				c.expandChildren(deps, job, entries)
+			}
 			return nil
 		}
 	}

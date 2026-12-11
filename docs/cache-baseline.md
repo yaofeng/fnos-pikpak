@@ -163,13 +163,13 @@ make cache-bench
 新增代码不引入新的生产依赖，`go.mod` / `go.sum` 不变。
 ## 9. PR-4 更新：单目录 keyset 分页（2026-12-11）
 
-PR-4 把 `GET /api/share/files` 从「整目录读入内存再截断」改为 keyset 分页：游标 `(name_lower, file_id)` + 目录 `generation`，每次最多 200 行，`total` 直接读目录行 `item_count`。`dir_browse_*` 指标的含义随之变化：现在测的是**一次 200 行页读取**（`GetShareCacheDirPage`），不再是整目录物化；与 PR-1 的绝对值不是同一种工作量，列在一起只说明量级变化。
+PR-4 把 `GET /api/share/files` 从「整目录读入内存再截断」改为 keyset 分页：游标 `(name_lower, file_id)` + 目录 `generation`/`fetched_at`，每次最多 200 行，`total` 直接读目录行 `item_count`。`dir_browse_*` 指标的含义随之变化：现在测的是**一次 200 行页读取**（`GetShareCacheDirPage`），不再是整目录物化；与 PR-1 的绝对值不是同一种工作量，列在一起只说明量级变化。`dir_browse_50k` 使用目录中点处的生产游标（即「加载更多」实际发送的 token），不是只测第一页；SQL 用 row-value 比较 `(name_lower, file_id) > (?, ?)`，查询计划走 `idx_cache_entries_parent` 的范围 seek。
 
 | 指标 | PR-1 p50 / p95 | PR-4 p50 / p95 | 说明 |
 |---|---:|---:|---|
-| `dir_browse_regular` | 1.710 / 2.258 ms | 0.838 / 0.929 ms | ~224 条目录的一页（limit 200） |
-| `dir_browse_50k` | 384.857 / 407.815 ms | 0.885 / 1.356 ms | 50k 目录的一页；heap Δ ≈ 2.3 MB（改前约 10.5 MB/次） |
+| `dir_browse_regular` | 1.710 / 2.258 ms | 0.974 / 1.465 ms | ~224 条目录的一页（limit 200） |
+| `dir_browse_50k` | 384.857 / 407.815 ms | 0.998 / 1.405 ms | 50k 目录中点的一页；heap Δ ≈ 2.4 MB（改前约 10.5 MB/次） |
 
-- 命令：`make cache-bench`（500k 数据集，16 vCPU 开发容器，约 56 s）。
+- 命令：`make cache-bench`（500k 数据集，16 vCPU 开发容器，约 56 s，2026-12-11 复测）。
 - 「50k 条单目录翻到最后一页、条目无重无漏、每响应 ≤200」由 `TestShareCacheDirPageIterates50K`（store）与 `TestShareFilesPagesThroughCachedDirectory`（HTTP）覆盖；50 万条全量翻阅不在单测里，由 PPY-11 在 NAS 上统一验收。
-- 开发容器 p95 1.36 ms，远低于计划的 50 ms 门槛；NAS 绝对数仍需在 PPY-11 校准，不能把本表当 SLA。
+- 开发容器 p95 1.41 ms，远低于计划的 50 ms 门槛；NAS 绝对数仍需在 PPY-11 校准，不能把本表当 SLA。

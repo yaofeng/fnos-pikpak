@@ -197,3 +197,112 @@ func TestShareCacheDirPagePartialIsStale(t *testing.T) {
 		t.Fatalf("partial page: dir=%+v rows=%d next=%q total=%d stale=%v err=%v", dir, len(rows), next, total, stale, err)
 	}
 }
+
+// A cursor belongs to one directory; replaying it against another is a client
+// bug, not a page of that other directory's rows.
+func TestShareCacheDirPageRejectsCrossDirectoryCursor(t *testing.T) {
+	s, _ := newStore(t)
+	ctx := context.Background()
+	at := time.Now()
+	for _, folder := range []string{"a", "b"} {
+		if _, err := s.ReplaceShareCacheDir(ctx, 1000, "VOcross", folder, at, true, []ShareCacheEntry{
+			{ID: folder + "1", ParentID: folder, Name: "x.bin", Kind: "drive#file"},
+			{ID: folder + "2", ParentID: folder, Name: "y.bin", Kind: "drive#file"},
+			{ID: folder + "3", ParentID: folder, Name: "z.bin", Kind: "drive#file"},
+		}); err != nil {
+			t.Fatalf("seed %s: %v", folder, err)
+		}
+	}
+	_, _, next, _, _, err := s.GetShareCacheDirPage(ctx, 1000, "VOcross", "a", "", 2)
+	if err != nil || next == "" {
+		t.Fatalf("first page: next=%q err=%v", next, err)
+	}
+	if _, _, _, _, _, err := s.GetShareCacheDirPage(ctx, 1000, "VOcross", "b", next, 2); !errors.Is(err, ErrShareCachePageCursor) {
+		t.Fatalf("cross-directory cursor error = %v, want ErrShareCachePageCursor", err)
+	}
+}
+
+// A name may contain the separator the old cursor format used; the token must
+// still walk the directory.
+func TestShareCacheDirPageHandlesControlCharacters(t *testing.T) {
+	s, _ := newStore(t)
+	ctx := context.Background()
+	entries := []ShareCacheEntry{
+		{ID: "id1", ParentID: "dir", Name: "a\x1fb.bin", Kind: "drive#file"},
+		{ID: "id2", ParentID: "dir", Name: "a\x1fc.bin", Kind: "drive#file"},
+		{ID: "id3", ParentID: "dir", Name: "a\x1fd.bin", Kind: "drive#file"},
+		{ID: "id4", ParentID: "dir", Name: "a\x1fe.bin", Kind: "drive#file"},
+	}
+	if _, err := s.ReplaceShareCacheDir(ctx, 1000, "VOctl", "dir", time.Now(), true, entries); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	var ids []string
+	next := ""
+	for {
+		_, rows, tok, _, _, err := s.GetShareCacheDirPage(ctx, 1000, "VOctl", "dir", next, 2)
+		if err != nil {
+			t.Fatalf("page: %v", err)
+		}
+		for _, row := range rows {
+			ids = append(ids, row.ID)
+		}
+		if tok == "" {
+			break
+		}
+		next = tok
+	}
+	if len(ids) != len(entries) {
+		t.Fatalf("walked %d rows, want %d", len(ids), len(entries))
+	}
+	for i := 1; i < len(ids); i++ {
+		if ids[i] == ids[i-1] {
+			t.Fatalf("duplicate id %q", ids[i])
+		}
+	}
+}
+
+// Identical names are legal (file_id breaks the tie); a page boundary inside
+// that run must not lose or repeat a row.
+func TestShareCacheDirPageDuplicateNamesAcrossPages(t *testing.T) {
+	s, _ := newStore(t)
+	ctx := context.Background()
+	entries := make([]ShareCacheEntry, 0, 450)
+	for i := 0; i < 450; i++ {
+		entries = append(entries, ShareCacheEntry{
+			ID: fmt.Sprintf("dup-%04d", i), ParentID: "dir", Name: "same.bin",
+			Kind: "drive#file", Size: int64(i),
+		})
+	}
+	if _, err := s.ReplaceShareCacheDir(ctx, 1000, "VOdup", "dir", time.Now(), true, entries); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	seen := map[string]bool{}
+	next := ""
+	pages := 0
+	for {
+		_, rows, tok, total, _, err := s.GetShareCacheDirPage(ctx, 1000, "VOdup", "dir", next, 200)
+		if err != nil {
+			t.Fatalf("page %d: %v", pages, err)
+		}
+		if total != 450 {
+			t.Fatalf("total = %d", total)
+		}
+		for _, row := range rows {
+			if seen[row.ID] {
+				t.Fatalf("duplicate id %q", row.ID)
+			}
+			seen[row.ID] = true
+		}
+		pages++
+		if tok == "" {
+			break
+		}
+		next = tok
+	}
+	if len(seen) != 450 {
+		t.Fatalf("walked %d rows, want 450", len(seen))
+	}
+	if pages != 3 {
+		t.Fatalf("pages = %d, want 3", pages)
+	}
+}

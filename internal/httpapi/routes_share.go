@@ -198,7 +198,7 @@ func registerShareRoutes(mux *http.ServeMux, deps Deps) {
 			return
 		}
 		items, complete, nextUpstream, pagesFetched, err := fetchShareDirFirst(
-			r.Context(), client, shareID, folderID, token, "", shareDirFirstPages)
+			r.Context(), client, shareID, folderID, token, "", shareDirPageBudget(deps))
 		if err != nil {
 			writeUpstreamError(w, err)
 			return
@@ -411,6 +411,20 @@ func resolveShareTarget(w http.ResponseWriter, r *http.Request, deps Deps, uid i
 // pages (100 entries each) are enough to paint the first screen; the rest of a
 // large directory continues in a P0 directory task.
 const shareDirFirstPages = 3
+
+// shareDirSyncFallbackPages is the pre-PR-4 synchronous walk budget used when
+// the durable queue is disabled (PIKPAK_CACHE_JOBS=off, or the split cache is
+// off): no background task will fetch the rest, so the first request keeps the
+// old 20-page bound instead of stopping at 300 rows forever.
+const shareDirSyncFallbackPages = 20
+
+// shareDirPageBudget is how many upstream pages one synchronous fill may read.
+func shareDirPageBudget(deps Deps) int {
+	if shareCacheJobsEnabled(deps) {
+		return shareDirFirstPages
+	}
+	return shareDirSyncFallbackPages
+}
 
 // shareCachePageSize is the maximum rows one directory response carries.
 const shareCachePageSize = store.ShareCachePageSize
@@ -636,27 +650,18 @@ func queueShareDirRefresh(deps Deps, uid int, shareID, folderID string, isFav bo
 }
 
 // queueShareDirContinuation queues the rest of a directory whose first pages
-// were just fetched synchronously, then hands those pages to the job staging
-// so the worker resumes after them instead of fetching them twice.
+// were just fetched synchronously. The pages and checkpoint are committed with
+// the job in one transaction, so the first claim resumes after them instead of
+// fetching them twice (or racing a claim that saw an empty staging table).
 func queueShareDirContinuation(deps Deps, ctx context.Context, uid int, shareID, folderID string, isFav bool, entries []store.ShareCacheEntry, cp store.CacheJobCheckpoint) {
 	if deps.ShareCache == nil {
 		return
 	}
-	var (
-		job store.CacheJob
-		ok  bool
-	)
 	if isFav {
-		job, ok = deps.ShareCache.EnsureDir(deps, uid, shareID, folderID, shareCachePriorityInteractive)
-	} else {
-		job, ok = deps.ShareCache.EnsureLinkDir(deps, uid, shareID, folderID)
-	}
-	if !ok {
+		deps.ShareCache.EnsureDirSeeded(deps, uid, shareID, folderID, shareCachePriorityInteractive, entries, cp)
 		return
 	}
-	if err := deps.Store.SeedCacheJobStage(ctx, job, entries, cp); err != nil && !errors.Is(err, store.ErrCacheDisabled) {
-		logShareCacheIssue(deps, "share cache: seed first pages", err)
-	}
+	deps.ShareCache.EnsureLinkDirSeeded(deps, uid, shareID, folderID, entries, cp)
 }
 
 // shareDirPageFields is the directory payload every browse-shaped response
@@ -721,19 +726,20 @@ func syncShareRootAfterOpen(ctx context.Context, deps Deps, client *pikpak.Clien
 	complete := trusted
 	nextToken := info.NextPageToken
 	pages := 1
+	budget := shareDirPageBudget(deps)
 	switch {
 	case len(info.Files) == 0 && info.NextPageToken == "":
 		// Some PikPak responses omit the files array while still ending the
 		// page; read the listing rather than trusting an empty root.
 		entries = nil
 		pages = 0
-		if fetched, done, tok, n, err := fetchShareDirFirst(ctx, client, shareID, "", passToken, "", shareDirFirstPages); err != nil {
+		if fetched, done, tok, n, err := fetchShareDirFirst(ctx, client, shareID, "", passToken, "", budget); err != nil {
 			logShareCacheIssue(deps, "share cache: fetch opened root", err)
 		} else {
 			entries, complete, nextToken, pages = shareCacheEntriesFromFiles(ctx, deps, uid, shareID, "", fetched), done, tok, n
 		}
 	case !trusted:
-		if extra, done, tok, n, err := fetchShareDirFirst(ctx, client, shareID, "", passToken, info.NextPageToken, shareDirFirstPages-1); err != nil {
+		if extra, done, tok, n, err := fetchShareDirFirst(ctx, client, shareID, "", passToken, info.NextPageToken, budget-1); err != nil {
 			// Keep the open's own rows and let the queued task continue.
 			logShareCacheIssue(deps, "share cache: finish opened root", err)
 		} else {

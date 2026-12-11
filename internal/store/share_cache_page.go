@@ -4,9 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
-	"strconv"
 	"strings"
+	"time"
 )
 
 // ShareCachePageSize is the most rows one directory page ever returns. The
@@ -24,20 +25,34 @@ var (
 	ErrShareCachePageStale = errors.New("store: share cache page cursor no longer matches the directory snapshot")
 )
 
+const shareCachePageCursorVersion = 1
+
 // shareCachePageCursor is the decoded keyset position: the last row of the
-// previous page plus the directory generation that row belongs to. Generation
-// makes a concurrent refresh invalidate the cursor instead of mixing snapshots.
+// previous page plus the snapshot it belongs to. The uid/share/folder binding
+// stops a token from one directory being replayed against another; generation
+// (v2) and fetched_at (legacy too) invalidate the walk when the snapshot
+// changes.
 type shareCachePageCursor struct {
-	NameLower  string
-	FileID     string
-	Generation int64
+	Version    int       `json:"v"`
+	UID        int       `json:"u"`
+	ShareID    string    `json:"s"`
+	FolderID   string    `json:"f"`
+	NameLower  string    `json:"n"`
+	FileID     string    `json:"i"`
+	Generation int64     `json:"g"`
+	FetchedAt  time.Time `json:"t"`
 }
 
-// encodeShareCachePageCursor is the opaque next_page_token. base64url keeps it
-// safe in a URL query without escaping.
-func encodeShareCachePageCursor(nameLower, fileID string, generation int64) string {
-	raw := nameLower + "\x1f" + fileID + "\x1f" + strconv.FormatInt(generation, 10)
-	return base64.RawURLEncoding.EncodeToString([]byte(raw))
+// encodeShareCachePageCursor is the opaque next_page_token. JSON keeps names
+// with control characters (including the old \x1f delimiter) safe; base64url
+// keeps the result safe in a URL query without escaping.
+func encodeShareCachePageCursor(cur shareCachePageCursor) string {
+	cur.Version = shareCachePageCursorVersion
+	raw, err := json.Marshal(cur)
+	if err != nil {
+		return ""
+	}
+	return base64.RawURLEncoding.EncodeToString(raw)
 }
 
 func decodeShareCachePageCursor(cursor string) (shareCachePageCursor, error) {
@@ -45,15 +60,14 @@ func decodeShareCachePageCursor(cursor string) (shareCachePageCursor, error) {
 	if err != nil {
 		return shareCachePageCursor{}, ErrShareCachePageCursor
 	}
-	parts := strings.Split(string(raw), "\x1f")
-	if len(parts) != 3 || parts[0] == "" || parts[1] == "" {
+	var cur shareCachePageCursor
+	if err := json.Unmarshal(raw, &cur); err != nil {
 		return shareCachePageCursor{}, ErrShareCachePageCursor
 	}
-	generation, err := strconv.ParseInt(parts[2], 10, 64)
-	if err != nil {
+	if cur.Version != shareCachePageCursorVersion || cur.NameLower == "" || cur.FileID == "" || cur.UID <= 0 || cur.ShareID == "" {
 		return shareCachePageCursor{}, ErrShareCachePageCursor
 	}
-	return shareCachePageCursor{NameLower: parts[0], FileID: parts[1], Generation: generation}, nil
+	return cur, nil
 }
 
 func normalizeShareCachePageLimit(limit int) int {
@@ -80,6 +94,9 @@ func (s *Store) GetShareCacheDirPage(ctx context.Context, uid int, shareID, fold
 		decoded, err := decodeShareCachePageCursor(cursor)
 		if err != nil {
 			return ShareCacheDir{}, nil, "", 0, false, err
+		}
+		if decoded.UID != uid || decoded.ShareID != shareID || decoded.FolderID != folderID {
+			return ShareCacheDir{}, nil, "", 0, false, ErrShareCachePageCursor
 		}
 		cur = decoded
 	}
@@ -146,18 +163,21 @@ func (s *Store) getShareCacheDirPage(ctx context.Context, db *sql.DB, v2 bool, u
 	if err != nil {
 		return ShareCacheDir{}, nil, "", 0, false, err
 	}
-	if hasCursor && cur.Generation != dir.Generation {
+	if hasCursor && (cur.Generation != dir.Generation || !cur.FetchedAt.Equal(dir.FetchedAt)) {
 		return ShareCacheDir{}, nil, "", 0, false, ErrShareCachePageStale
 	}
 
+	// Row-value comparison is a real range seek on
+	// (uid, share_id, parent_id, name_lower, file_id); the OR form degrades to
+	// a scan of the directory from its first row on every page.
 	query := `SELECT file_id, parent_id, name, kind, size, category,
   mime_type, modified_time, phase, restored, favorited
 FROM share_cache_entries
 WHERE uid = ? AND share_id = ? AND parent_id = ?`
 	args := []any{uid, shareID, folderID}
 	if hasCursor {
-		query += ` AND (name_lower > ? OR (name_lower = ? AND file_id > ?))`
-		args = append(args, cur.NameLower, cur.NameLower, cur.FileID)
+		query += ` AND (name_lower, file_id) > (?, ?)`
+		args = append(args, cur.NameLower, cur.FileID)
 	}
 	query += ` ORDER BY name_lower, file_id LIMIT ?`
 	args = append(args, limit+1)
@@ -184,7 +204,12 @@ WHERE uid = ? AND share_id = ? AND parent_id = ?`
 		if len(out) == limit {
 			// The limit+1 row proves there is another page; the cursor names
 			// the last row actually returned, so the next page starts there.
-			next = encodeShareCachePageCursor(out[len(out)-1].pageNameLower(), out[len(out)-1].ID, dir.Generation)
+			last := out[len(out)-1]
+			next = encodeShareCachePageCursor(shareCachePageCursor{
+				UID: uid, ShareID: shareID, FolderID: folderID,
+				NameLower: strings.ToLower(last.Name), FileID: last.ID,
+				Generation: dir.Generation, FetchedAt: dir.FetchedAt,
+			})
 			break
 		}
 		out = append(out, e)
@@ -197,11 +222,6 @@ WHERE uid = ? AND share_id = ? AND parent_id = ?`
 	}
 	return dir, out, next, int(dir.ItemCount), !dir.Complete, nil
 }
-
-// pageNameLower recomputes the stored name_lower key for a returned entry.
-// The cursor must name the exact indexed key; entries are written with
-// strings.ToLower, so this is the same value the query ordered by.
-func (e ShareCacheEntry) pageNameLower() string { return strings.ToLower(e.Name) }
 
 // shareCacheDirMeta reads the directory row only. It never touches entries,
 // so a caller that just needs to know whether a complete snapshot exists does

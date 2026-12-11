@@ -76,6 +76,15 @@ ON CONFLICT(uid, share_id) DO UPDATE SET
 	if err := s.mirrorCacheFavorite(ctx, uid, shareID, fav.Title, fav.DisplayTitle, true); err != nil {
 		return ShareFavorite{}, err
 	}
+	// A link-opened share can already carry cache state stamped by its link
+	// job. Favouriting must put the share back on the crawl queue: the
+	// favourite needs the whole tree and remembered totals, not one browsed
+	// directory. Empty stamps are what shareCacheDue treats as "never tried".
+	if _, err := s.cacheWriter().ExecContext(ctx, `
+UPDATE share_cache_state SET attempted_at = '', indexed_at = ''
+WHERE uid = ? AND share_id = ?`, uid, shareID); err != nil {
+		return ShareFavorite{}, err
+	}
 	return fav, nil
 }
 
