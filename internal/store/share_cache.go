@@ -56,6 +56,14 @@ type ShareCacheDir struct {
 	// embeds it so a refresh invalidates the walk instead of mixing rows from
 	// two snapshots. The legacy table has no such column and reports 0.
 	Generation int64
+	// ErrorKind is the category of the last failed refresh of this directory
+	// (auth, unavailable, rate_limited, network, server, other). It is empty
+	// when the last attempt succeeded; the previous snapshot stays readable
+	// either way.
+	ErrorKind string
+	// NextAttemptAt is when the failed task may be tried again. It comes from
+	// the persisted backoff on cache_jobs, so a restart does not retry early.
+	NextAttemptAt time.Time
 }
 
 func cacheBool(v bool) int {
@@ -183,6 +191,10 @@ ON CONFLICT(uid, share_id, folder_id) DO UPDATE SET
   layer=excluded.layer,
   content_hash=excluded.content_hash,
   no_change_count=0,
+  -- A successful write is evidence the directory is healthy again; the last
+  -- failure's category and retry moment must not outlive it.
+  error_kind='',
+  next_attempt_at='',
   generation=share_cache_dirs.generation+1`,
 			uid, shareID, folderID, fetchedAt.UTC().Format(time.RFC3339Nano),
 			cacheBool(complete), int64(len(entries)),
@@ -282,12 +294,15 @@ WHERE uid = ? AND share_id = ? AND folder_id = ?`
 		var noChange int64
 		query = `
 SELECT folder_id, fetched_at, complete, item_count, checked_at, last_accessed_at,
-  next_refresh_at, layer, content_hash, no_change_count, generation
+  next_refresh_at, layer, content_hash, no_change_count, generation,
+  next_attempt_at, error_kind
 FROM share_cache_dirs
 WHERE uid = ? AND share_id = ? AND folder_id = ?`
+		var nextAttempt, errorKind string
 		err := db.QueryRowContext(ctx, query, uid, shareID, folderID).Scan(
 			&dir.FolderID, &fetched, &complete, &dir.ItemCount,
-			&checked, &accessed, &next, &layer, &hash, &noChange, &dir.Generation)
+			&checked, &accessed, &next, &layer, &hash, &noChange, &dir.Generation,
+			&nextAttempt, &errorKind)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ShareCacheDir{}, nil, ErrNotFound
 		}
@@ -300,6 +315,8 @@ WHERE uid = ? AND share_id = ? AND folder_id = ?`
 		dir.Layer = ShareCacheLayer(layer)
 		dir.ContentHash = hash
 		dir.NoChangeCount = int(noChange)
+		dir.NextAttemptAt = parseCacheTime(nextAttempt)
+		dir.ErrorKind = errorKind
 		dir.FetchedAt = parseCacheTime(fetched)
 		dir.Complete = complete != 0
 	} else {
@@ -1109,7 +1126,8 @@ WHERE uid = ? AND share_id = ? ORDER BY folder_id`
 	if v2 {
 		query = `
 SELECT folder_id, fetched_at, complete, item_count, checked_at, last_accessed_at,
-  next_refresh_at, layer, content_hash, no_change_count, generation
+  next_refresh_at, layer, content_hash, no_change_count, generation,
+  next_attempt_at, error_kind
 FROM share_cache_dirs
 WHERE uid = ? AND share_id = ? ORDER BY folder_id`
 	}
@@ -1128,10 +1146,12 @@ WHERE uid = ? AND share_id = ? ORDER BY folder_id`
 		if v2 {
 			var (
 				checked, accessed, next, layer, hash string
+				nextAttempt, errorKind               string
 				noChange                             int64
 			)
 			if err := rows.Scan(&dir.FolderID, &fetched, &complete, &dir.ItemCount,
-				&checked, &accessed, &next, &layer, &hash, &noChange, &dir.Generation); err != nil {
+				&checked, &accessed, &next, &layer, &hash, &noChange, &dir.Generation,
+				&nextAttempt, &errorKind); err != nil {
 				return nil, err
 			}
 			dir.CheckedAt = parseCacheTime(checked)
@@ -1140,6 +1160,8 @@ WHERE uid = ? AND share_id = ? ORDER BY folder_id`
 			dir.Layer = ShareCacheLayer(layer)
 			dir.ContentHash = hash
 			dir.NoChangeCount = int(noChange)
+			dir.NextAttemptAt = parseCacheTime(nextAttempt)
+			dir.ErrorKind = errorKind
 		} else if err := rows.Scan(&dir.FolderID, &fetched, &complete, &dir.ItemCount); err != nil {
 			return nil, err
 		}

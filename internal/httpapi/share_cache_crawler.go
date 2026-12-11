@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"strconv"
@@ -39,11 +40,23 @@ const (
 	shareCacheFailOther       shareCacheFailureKind = "other"
 )
 
+// shareCacheFailureJitter spreads one failure window by ±20%, so directories
+// that failed together (a network outage, an upstream restart) do not all come
+// back in the same second. The jittered wait is what gets persisted on the job
+// and the directory row. Tests replace the function to pin base windows.
+var shareCacheFailureJitter = func(d time.Duration) time.Duration {
+	if d <= 0 {
+		return d
+	}
+	return time.Duration(float64(d) * (0.8 + rand.Float64()*0.4))
+}
+
 // shareCacheFailurePolicy classifies one crawl failure and returns how long
-// the directory waits before its next attempt.
+// the directory waits before its next attempt. A server Retry-After is a hard
+// floor, never shortened by jitter.
 func shareCacheFailurePolicy(err error) (shareCacheFailureKind, time.Duration) {
 	kind := shareCacheFailureKindOf(err)
-	wait := shareCacheFailureWindow(kind)
+	wait := shareCacheFailureJitter(shareCacheFailureWindow(kind))
 	var apiErr *pikpak.APIError
 	if kind == shareCacheFailRateLimited && errors.As(err, &apiErr) && apiErr.RetryAfter > wait {
 		wait = apiErr.RetryAfter
