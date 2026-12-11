@@ -57,6 +57,12 @@ var cacheSchemaStatements = []string{
   ON share_cache_entries(uid, share_id, parent_id, name_lower, file_id)`,
 	`CREATE INDEX IF NOT EXISTS idx_cache_entries_name
   ON share_cache_entries(uid, name_lower)`,
+	// The layered TTL turns next_refresh_at into the browse path's staleness
+	// test and the audit sweep's work queue.
+	`CREATE INDEX IF NOT EXISTS idx_cache_dirs_refresh_user
+  ON share_cache_dirs(uid, next_refresh_at)`,
+	`CREATE INDEX IF NOT EXISTS idx_cache_dirs_refresh
+  ON share_cache_dirs(next_refresh_at)`,
 	`CREATE TABLE IF NOT EXISTS share_cache_state (
   uid              INTEGER NOT NULL,
   share_id         TEXT NOT NULL,

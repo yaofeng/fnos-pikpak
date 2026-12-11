@@ -25,13 +25,33 @@ type ShareCacheEntry struct {
 	Favorited    bool
 }
 
-// ShareCacheDir records when a folder was last fetched and whether the fetch
-// saw every page.
+// ShareCacheDir records when a folder was last fetched, when it was last
+// calibrated, and the layered refresh policy attached to it. The legacy table
+// has no policy columns: it reports zero values and the split cache is off.
 type ShareCacheDir struct {
-	FolderID  string
+	FolderID string
+	// FetchedAt is when the current snapshot rows were written.
 	FetchedAt time.Time
-	Complete  bool
-	ItemCount int64
+	// CheckedAt is when the directory was last verified against upstream,
+	// including a calibration that found no change and wrote no rows.
+	CheckedAt time.Time
+	// LastAccessedAt follows the last person-facing read of this directory;
+	// it decides the layer.
+	LastAccessedAt time.Time
+	// NextRefreshAt is when the directory should be calibrated again. Empty
+	// means "due immediately": a row written before the layered policy existed
+	// has not been checked under it yet.
+	NextRefreshAt time.Time
+	// Layer is the heat tier computed when the row was last accessed or
+	// calibrated.
+	Layer ShareCacheLayer
+	// ContentHash is the canonical hash of the last complete listing.
+	ContentHash string
+	// NoChangeCount counts consecutive calibrations that found the same
+	// content. Three of them double the base TTL.
+	NoChangeCount int
+	Complete      bool
+	ItemCount     int64
 	// Generation advances on every successful snapshot swap. A paging cursor
 	// embeds it so a refresh invalidates the walk instead of mixing rows from
 	// two snapshots. The legacy table has no such column and reports 0.
@@ -73,17 +93,32 @@ func (s *Store) replaceShareCacheDir(ctx context.Context, db *sql.DB, v2 bool, u
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var stored string
-	var oldCount int64
+	var (
+		stored     string
+		oldCount   int64
+		lastAccess time.Time
+	)
 	dirExisted := true
-	err = tx.QueryRowContext(ctx, `
+	query := `
 SELECT fetched_at, item_count FROM share_cache_dirs
-WHERE uid = ? AND share_id = ? AND folder_id = ?`, uid, shareID, folderID).Scan(&stored, &oldCount)
+WHERE uid = ? AND share_id = ? AND folder_id = ?`
+	if v2 {
+		query = `
+SELECT fetched_at, item_count, last_accessed_at FROM share_cache_dirs
+WHERE uid = ? AND share_id = ? AND folder_id = ?`
+	}
+	scanArgs := []any{&stored, &oldCount}
+	var lastAccessText string
+	if v2 {
+		scanArgs = append(scanArgs, &lastAccessText)
+	}
+	err = tx.QueryRowContext(ctx, query, uid, shareID, folderID).Scan(scanArgs...)
 	switch {
 	case err == nil:
 		if parseCacheTime(stored).After(fetchedAt) {
 			return false, nil
 		}
+		lastAccess = parseCacheTime(lastAccessText)
 	case errors.Is(err, sql.ErrNoRows):
 		dirExisted = false
 	default:
@@ -123,19 +158,37 @@ ON CONFLICT(uid, share_id, file_id) DO UPDATE SET
 	if v2 {
 		// generation increments on every successful snapshot swap; later PRs use
 		// it to invalidate an in-flight paging cursor. checked_at records the
-		// calibration time even when fetched_at is a duplicated snapshot.
+		// calibration time even when fetched_at is a duplicated snapshot. A
+		// partial first screen has no canonical hash: the full listing that the
+		// continuation job stages is what a later calibration compares against.
+		now := fetchedAt.UTC()
+		if now.IsZero() {
+			now = cacheNow().UTC()
+		}
+		layer := ShareCacheLayerFor(lastAccess, now)
+		contentHash := ""
+		if complete {
+			contentHash = CacheDirContentHash(entries)
+		}
 		if _, err := tx.ExecContext(ctx, `
-INSERT INTO share_cache_dirs(uid, share_id, folder_id, fetched_at, complete, item_count, checked_at, generation)
-VALUES(?,?,?,?,?,?,?,1)
+INSERT INTO share_cache_dirs(uid, share_id, folder_id, fetched_at, complete, item_count,
+  checked_at, next_refresh_at, layer, content_hash, no_change_count, generation)
+VALUES(?,?,?,?,?,?,?,?,?,?,0,1)
 ON CONFLICT(uid, share_id, folder_id) DO UPDATE SET
   fetched_at=excluded.fetched_at,
   complete=excluded.complete,
   item_count=excluded.item_count,
   checked_at=excluded.checked_at,
+  next_refresh_at=excluded.next_refresh_at,
+  layer=excluded.layer,
+  content_hash=excluded.content_hash,
+  no_change_count=0,
   generation=share_cache_dirs.generation+1`,
 			uid, shareID, folderID, fetchedAt.UTC().Format(time.RFC3339Nano),
 			cacheBool(complete), int64(len(entries)),
-			time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+			now.Format(time.RFC3339Nano),
+			cacheTimeText(ShareCacheNextRefreshAt(now, layer, 0)),
+			string(layer), contentHash); err != nil {
 			return false, err
 		}
 	} else if _, err := tx.ExecContext(ctx, `
@@ -184,16 +237,16 @@ WHERE uid = ? AND share_id = ?`,
 // assembled from a new directory row and old entries or vice versa.
 func (s *Store) GetShareCacheDir(ctx context.Context, uid int, shareID, folderID string) (ShareCacheDir, []ShareCacheEntry, error) {
 	if s.cache == nil {
-		return s.getShareCacheDir(ctx, s.db, uid, shareID, folderID)
+		return s.getShareCacheDir(ctx, s.db, false, uid, shareID, folderID)
 	}
-	dir, rows, err := s.getShareCacheDir(ctx, s.cache.read, uid, shareID, folderID)
+	dir, rows, err := s.getShareCacheDir(ctx, s.cache.read, true, uid, shareID, folderID)
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return ShareCacheDir{}, nil, err
 	}
 	if err == nil && dir.Complete {
 		return dir, rows, nil
 	}
-	legacyDir, legacyRows, legacyErr := s.getShareCacheDir(ctx, s.db, uid, shareID, folderID)
+	legacyDir, legacyRows, legacyErr := s.getShareCacheDir(ctx, s.db, false, uid, shareID, folderID)
 	if legacyErr != nil && !errors.Is(legacyErr, ErrNotFound) {
 		return ShareCacheDir{}, nil, legacyErr
 	}
@@ -212,24 +265,54 @@ func (s *Store) GetShareCacheDir(ctx context.Context, uid int, shareID, folderID
 	}
 }
 
-func (s *Store) getShareCacheDir(ctx context.Context, db *sql.DB, uid int, shareID, folderID string) (ShareCacheDir, []ShareCacheEntry, error) {
+func (s *Store) getShareCacheDir(ctx context.Context, db *sql.DB, v2 bool, uid int, shareID, folderID string) (ShareCacheDir, []ShareCacheEntry, error) {
 	var (
 		dir      ShareCacheDir
 		fetched  string
 		complete int64
 	)
-	err := db.QueryRowContext(ctx, `
+	query := `
 SELECT folder_id, fetched_at, complete, item_count FROM share_cache_dirs
-WHERE uid = ? AND share_id = ? AND folder_id = ?`, uid, shareID, folderID).
-		Scan(&dir.FolderID, &fetched, &complete, &dir.ItemCount)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ShareCacheDir{}, nil, ErrNotFound
+WHERE uid = ? AND share_id = ? AND folder_id = ?`
+	scan := func(row *sql.Row) error {
+		return row.Scan(&dir.FolderID, &fetched, &complete, &dir.ItemCount)
 	}
-	if err != nil {
-		return ShareCacheDir{}, nil, err
+	if v2 {
+		var checked, accessed, next, layer, hash string
+		var noChange int64
+		query = `
+SELECT folder_id, fetched_at, complete, item_count, checked_at, last_accessed_at,
+  next_refresh_at, layer, content_hash, no_change_count, generation
+FROM share_cache_dirs
+WHERE uid = ? AND share_id = ? AND folder_id = ?`
+		err := db.QueryRowContext(ctx, query, uid, shareID, folderID).Scan(
+			&dir.FolderID, &fetched, &complete, &dir.ItemCount,
+			&checked, &accessed, &next, &layer, &hash, &noChange, &dir.Generation)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ShareCacheDir{}, nil, ErrNotFound
+		}
+		if err != nil {
+			return ShareCacheDir{}, nil, err
+		}
+		dir.CheckedAt = parseCacheTime(checked)
+		dir.LastAccessedAt = parseCacheTime(accessed)
+		dir.NextRefreshAt = parseCacheTime(next)
+		dir.Layer = ShareCacheLayer(layer)
+		dir.ContentHash = hash
+		dir.NoChangeCount = int(noChange)
+		dir.FetchedAt = parseCacheTime(fetched)
+		dir.Complete = complete != 0
+	} else {
+		err := scan(db.QueryRowContext(ctx, query, uid, shareID, folderID))
+		if errors.Is(err, sql.ErrNoRows) {
+			return ShareCacheDir{}, nil, ErrNotFound
+		}
+		if err != nil {
+			return ShareCacheDir{}, nil, err
+		}
+		dir.FetchedAt = parseCacheTime(fetched)
+		dir.Complete = complete != 0
 	}
-	dir.FetchedAt = parseCacheTime(fetched)
-	dir.Complete = complete != 0
 
 	rows, err := db.QueryContext(ctx, `
 SELECT file_id, parent_id, name, kind, size, category, mime_type, modified_time, phase, restored, favorited
@@ -943,14 +1026,14 @@ SELECT DISTINCT share_id FROM share_cache_dirs WHERE uid = ? ORDER BY share_id`,
 // taken from the private one when its snapshot is complete, otherwise from the
 // legacy table while that snapshot is the complete one.
 func (s *Store) ListShareCacheDirs(ctx context.Context, uid int, shareID string) ([]ShareCacheDir, error) {
-	dirs, err := listShareCacheDirsFrom(ctx, s.cacheReader(), uid, shareID)
+	dirs, err := listShareCacheDirsFrom(ctx, s.cacheReader(), s.cache != nil, uid, shareID)
 	if err != nil {
 		return nil, err
 	}
 	if s.cache == nil {
 		return dirs, nil
 	}
-	legacy, err := listShareCacheDirsFrom(ctx, s.db, uid, shareID)
+	legacy, err := listShareCacheDirsFrom(ctx, s.db, false, uid, shareID)
 	if err != nil {
 		return nil, err
 	}
@@ -972,10 +1055,18 @@ func (s *Store) ListShareCacheDirs(ctx context.Context, uid int, shareID string)
 	return out, nil
 }
 
-func listShareCacheDirsFrom(ctx context.Context, db *sql.DB, uid int, shareID string) ([]ShareCacheDir, error) {
-	rows, err := db.QueryContext(ctx, `
+func listShareCacheDirsFrom(ctx context.Context, db *sql.DB, v2 bool, uid int, shareID string) ([]ShareCacheDir, error) {
+	query := `
 SELECT folder_id, fetched_at, complete, item_count FROM share_cache_dirs
-WHERE uid = ? AND share_id = ? ORDER BY folder_id`, uid, shareID)
+WHERE uid = ? AND share_id = ? ORDER BY folder_id`
+	if v2 {
+		query = `
+SELECT folder_id, fetched_at, complete, item_count, checked_at, last_accessed_at,
+  next_refresh_at, layer, content_hash, no_change_count, generation
+FROM share_cache_dirs
+WHERE uid = ? AND share_id = ? ORDER BY folder_id`
+	}
+	rows, err := db.QueryContext(ctx, query, uid, shareID)
 	if err != nil {
 		return nil, err
 	}
@@ -987,7 +1078,22 @@ WHERE uid = ? AND share_id = ? ORDER BY folder_id`, uid, shareID)
 			fetched  string
 			complete int64
 		)
-		if err := rows.Scan(&dir.FolderID, &fetched, &complete, &dir.ItemCount); err != nil {
+		if v2 {
+			var (
+				checked, accessed, next, layer, hash string
+				noChange                             int64
+			)
+			if err := rows.Scan(&dir.FolderID, &fetched, &complete, &dir.ItemCount,
+				&checked, &accessed, &next, &layer, &hash, &noChange, &dir.Generation); err != nil {
+				return nil, err
+			}
+			dir.CheckedAt = parseCacheTime(checked)
+			dir.LastAccessedAt = parseCacheTime(accessed)
+			dir.NextRefreshAt = parseCacheTime(next)
+			dir.Layer = ShareCacheLayer(layer)
+			dir.ContentHash = hash
+			dir.NoChangeCount = int(noChange)
+		} else if err := rows.Scan(&dir.FolderID, &fetched, &complete, &dir.ItemCount); err != nil {
 			return nil, err
 		}
 		dir.FetchedAt = parseCacheTime(fetched)

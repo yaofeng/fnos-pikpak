@@ -75,12 +75,16 @@ func (j CacheJob) Started() bool {
 	return j.Checkpoint.PagesDone > 0 || j.Checkpoint.PageToken != ""
 }
 
-// CacheDirSwap describes what one completed directory swap changed, so the
+// CacheDirSwap describes what one completed directory fetch changed, so the
 // caller can report progress without re-counting the cache.
 type CacheDirSwap struct {
 	FolderExisted bool
 	OldEntries    int64
 	NewEntries    int64
+	// Unchanged reports a calibration-only pass: the canonical hash matched,
+	// so no entry row, snapshot timestamp or generation changed. Entries stay
+	// zero and the caller skips favourite-total maintenance.
+	Unchanged bool
 	// File totals before and after the swap, so the executor can maintain the
 	// favourite's remembered file count and size without rescanning the share.
 	OldFiles int64
@@ -731,7 +735,7 @@ func (s *Store) CompleteCacheDirJob(ctx context.Context, job CacheJob, fetchedAt
 	if s.cache == nil {
 		return CacheDirSwap{}, ErrCacheDisabled
 	}
-	now := time.Now().UTC()
+	now := cacheNow().UTC()
 	tx, err := s.cache.write.BeginTx(ctx, nil)
 	if err != nil {
 		return CacheDirSwap{}, err
@@ -750,13 +754,19 @@ func (s *Store) CompleteCacheDirJob(ctx context.Context, job CacheJob, fetchedAt
 	}
 
 	var (
-		swap   CacheDirSwap
-		oldCnt int64
+		swap           CacheDirSwap
+		oldCnt         int64
+		storedComplete int64
+		storedNoChange int64
+		storedHash     string
+		lastAccessTxt  string
 	)
 	err = tx.QueryRowContext(ctx, `
-SELECT item_count FROM share_cache_dirs
+SELECT item_count, complete, content_hash, no_change_count, last_accessed_at
+FROM share_cache_dirs
 WHERE uid = ? AND share_id = ? AND folder_id = ?`,
-		job.UID, job.ShareID, job.FolderID).Scan(&oldCnt)
+		job.UID, job.ShareID, job.FolderID).
+		Scan(&oldCnt, &storedComplete, &storedHash, &storedNoChange, &lastAccessTxt)
 	switch {
 	case err == nil:
 		swap.FolderExisted = true
@@ -768,6 +778,42 @@ WHERE uid = ? AND share_id = ? AND folder_id = ?`,
 SELECT COUNT(*) FROM share_cache_stage WHERE job_id = ?`, job.ID).Scan(&swap.NewEntries); err != nil {
 		return CacheDirSwap{}, err
 	}
+
+	// A complete snapshot whose canonical hash still matches needs no row
+	// rewrite at all: only the calibration stamps move. This is what keeps a
+	// nightly recheck of 500k unchanged entries from rewriting the cache.
+	if contentHash != "" && storedComplete != 0 && storedHash == contentHash && oldCnt == swap.NewEntries {
+		layer := ShareCacheLayerFor(parseCacheTime(lastAccessTxt), now)
+		noChange := storedNoChange + 1
+		if _, err := tx.ExecContext(ctx, `
+UPDATE share_cache_dirs SET checked_at = ?, next_refresh_at = ?, layer = ?,
+  no_change_count = ?, error_kind = '', next_attempt_at = ''
+WHERE uid = ? AND share_id = ? AND folder_id = ?`,
+			cacheTimeText(now), cacheTimeText(ShareCacheNextRefreshAt(now, layer, int(noChange))),
+			string(layer), noChange, job.UID, job.ShareID, job.FolderID); err != nil {
+			return CacheDirSwap{}, err
+		}
+		if err := updateShareCacheStateAfterCalibration(ctx, tx, job, root, oldCnt, now); err != nil {
+			return CacheDirSwap{}, err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM share_cache_stage WHERE job_id = ?`, job.ID); err != nil {
+			return CacheDirSwap{}, err
+		}
+		if _, err := tx.ExecContext(ctx, `
+UPDATE cache_jobs SET state = 'done', lease_until = '', checkpoint = '', updated_at = ?
+WHERE id = ?`, cacheTimeText(now), job.ID); err != nil {
+			return CacheDirSwap{}, err
+		}
+		if err := insertCacheJobRun(ctx, tx, job, startedAt, now, pages, int(swap.NewEntries), "unchanged", "", ""); err != nil {
+			return CacheDirSwap{}, err
+		}
+		if err := tx.Commit(); err != nil {
+			return CacheDirSwap{}, err
+		}
+		swap.Unchanged = true
+		return swap, nil
+	}
+
 	if err := tx.QueryRowContext(ctx, `
 SELECT COUNT(*), COALESCE(SUM(size), 0) FROM share_cache_entries
 WHERE uid = ? AND share_id = ? AND parent_id = ? AND kind = 'drive#file'`,
@@ -806,22 +852,26 @@ WHERE uid = ? AND share_id = ? AND parent_id = ? AND kind = 'drive#file'`,
 		job.UID, job.ShareID, job.FolderID).Scan(&swap.NewFiles, &swap.NewSize); err != nil {
 		return CacheDirSwap{}, err
 	}
+	layer := ShareCacheLayerFor(parseCacheTime(lastAccessTxt), now)
 	if _, err := tx.ExecContext(ctx, `
 INSERT INTO share_cache_dirs(uid, share_id, folder_id, fetched_at, complete, item_count,
-  checked_at, content_hash, generation)
-VALUES(?,?,?,?,1,?,?,?,1)
+  checked_at, next_refresh_at, layer, content_hash, no_change_count, generation)
+VALUES(?,?,?,?,1,?,?,?,?,?,0,1)
 ON CONFLICT(uid, share_id, folder_id) DO UPDATE SET
   fetched_at=excluded.fetched_at,
   complete=1,
   item_count=excluded.item_count,
   checked_at=excluded.checked_at,
-  content_hash=CASE WHEN excluded.content_hash <> '' THEN excluded.content_hash
-                    ELSE share_cache_dirs.content_hash END,
+  next_refresh_at=excluded.next_refresh_at,
+  layer=excluded.layer,
+  content_hash=excluded.content_hash,
+  no_change_count=0,
   generation=share_cache_dirs.generation+1,
   error_kind='',
   next_attempt_at=''`,
 		job.UID, job.ShareID, job.FolderID, cacheTimeText(fetchedAt),
-		swap.NewEntries, cacheTimeText(now), contentHash); err != nil {
+		swap.NewEntries, cacheTimeText(now),
+		cacheTimeText(ShareCacheNextRefreshAt(now, layer, 0)), string(layer), contentHash); err != nil {
 		return CacheDirSwap{}, err
 	}
 
@@ -844,6 +894,32 @@ WHERE id = ?`, cacheTimeText(now), job.ID); err != nil {
 		return CacheDirSwap{}, err
 	}
 	return swap, nil
+}
+
+// updateShareCacheStateAfterCalibration keeps the share-level row honest after
+// a calibration-only pass. That pass changes no directory or entry totals, so
+// the state row only needs a write when it carries a failure to clear or when
+// the root's display timestamp moves. Skipping the common case keeps a
+// no-change calibration down to a handful of SQLite pages.
+func updateShareCacheStateAfterCalibration(ctx context.Context, tx *sql.Tx, job CacheJob, root bool, entries int64, now time.Time) error {
+	var stateError string
+	err := tx.QueryRowContext(ctx, `
+SELECT error FROM share_cache_state WHERE uid = ? AND share_id = ?`,
+		job.UID, job.ShareID).Scan(&stateError)
+	switch {
+	case err == nil:
+		if !root && stateError == "" {
+			return nil
+		}
+	case errors.Is(err, sql.ErrNoRows):
+		if !root {
+			return nil
+		}
+	default:
+		return err
+	}
+	return updateShareCacheStateAfterSwap(ctx, tx, job.UID, job.ShareID, "", "", root, true,
+		entries, entries, now)
 }
 
 func insertCacheJobRun(ctx context.Context, tx *sql.Tx, job CacheJob, startedAt, finishedAt time.Time, pages, entries int, outcome, kind, errText string) error {

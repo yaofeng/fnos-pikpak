@@ -15,9 +15,10 @@ import (
 )
 
 const (
-	// shareCacheDirTTL is how long a complete directory is trusted. PR-5
-	// replaces this single window with the layered TTL policy; until then the
-	// directory timestamp is still the unit the queue reasons about.
+	// shareCacheDirTTL survives as the trust window of a favourite's
+	// remembered totals (shareFavoriteStatsFresh). Directory freshness itself
+	// is the layered next_refresh_at policy in share_cache_ttl.go; the
+	// share-level due helpers below are kept only for the old callers' tests.
 	shareCacheDirTTL = 24 * time.Hour
 	// shareCacheFailureBackoff is the fallback wait for a failure whose cause
 	// says nothing more specific.

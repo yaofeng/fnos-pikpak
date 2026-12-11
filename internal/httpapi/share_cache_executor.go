@@ -135,11 +135,12 @@ func (c *shareCacheCrawler) runJob(ctx context.Context, shareCtx context.Context
 		}
 	}
 
-	// A complete, fresh directory needs no upstream call. Resume and refresh
-	// both honour this; a rebuild does not.
+	// A complete directory whose own next_refresh_at is still in the future
+	// needs no upstream call. Resume and refresh both honour this; a rebuild
+	// does not.
 	if job.Kind != store.CacheJobKindRebuild && !job.Started() {
 		dir, entries, dirErr := deps.Store.GetShareCacheDir(ctx, job.UID, job.ShareID, job.FolderID)
-		if dirErr == nil && dir.Complete && shareCacheDirFresh(dir.FetchedAt, time.Now()) {
+		if dirErr == nil && dir.Complete && !shareCacheDirDue(dir, time.Now()) {
 			if err := deps.Store.FinishCacheJobNoop(ctx, job, startedAt, "skipped"); err != nil {
 				return err
 			}
@@ -264,8 +265,15 @@ func (c *shareCacheCrawler) completeJob(ctx context.Context, shareCtx context.Co
 		c.abortJob(ctx, deps, job, cp, startedAt, pages, shareCtx)
 		return nil
 	}
-	swap, err := deps.Store.CompleteCacheDirJob(ctx, job, time.Now(), "", job.FolderID == "",
-		fav.Title, fav.OwnerName, startedAt, pages)
+	// The canonical hash of the staged listing is what turns a re-crawl that
+	// found nothing new into a stamps-only calibration instead of a full row
+	// rewrite. An empty listing hashes like any other snapshot.
+	staged, err := deps.Store.CacheJobStageEntries(ctx, job.ID)
+	if err != nil {
+		return c.failJob(deps, job, fmt.Errorf("read staged directory: %w", err), startedAt, cp, pages)
+	}
+	swap, err := deps.Store.CompleteCacheDirJob(ctx, job, time.Now(), dirContentHash(staged),
+		job.FolderID == "", fav.Title, fav.OwnerName, startedAt, pages)
 	if err != nil {
 		if errors.Is(err, store.ErrCacheJobCanceled) {
 			c.cancelJob(deps, job)
@@ -281,6 +289,12 @@ func (c *shareCacheCrawler) completeJob(ctx context.Context, shareCtx context.Co
 		// A link-opened directory is indexed for browsing, not as the root of a
 		// whole-share crawl: expanding children would cache a share the user
 		// never saved.
+		return nil
+	}
+	if swap.Unchanged {
+		// Nothing under this directory changed, so its child list, favourite
+		// totals and version are all still correct. The audit trail already
+		// records the calibration pass.
 		return nil
 	}
 	// Settle the favourite totals before expanding children: a child swap that
@@ -325,7 +339,7 @@ func (c *shareCacheCrawler) expandChildren(deps Deps, parent store.CacheJob, ent
 		// normal refresh stops at fresh subtrees to avoid a job flood.
 		if kind == store.CacheJobKindRefresh {
 			dir, _, err := deps.Store.GetShareCacheDir(context.Background(), parent.UID, parent.ShareID, entry.ID)
-			if err == nil && dir.Complete && shareCacheDirFresh(dir.FetchedAt, time.Now()) {
+			if err == nil && dir.Complete && !shareCacheDirDue(dir, time.Now()) {
 				continue
 			}
 		}

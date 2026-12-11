@@ -106,8 +106,10 @@ func registerShareRoutes(mux *http.ServeMux, deps Deps) {
 		}
 		if dir, rows, next, total, partial, err := deps.Store.GetShareCacheDirPage(
 			r.Context(), id.UID, shareID, "", "", shareCachePageSize); err == nil {
+			now := time.Now()
+			touchShareCacheDirAccess(r.Context(), deps, id.UID, shareID, "", now)
 			for k, v := range shareDirPageFields(dir, shareCacheItems(rows), next, total,
-				partial || !shareCacheDirFresh(dir.FetchedAt, time.Now())) {
+				partial || shareCacheDirDue(dir, now)) {
 				payload[k] = v
 			}
 		} else {
@@ -158,7 +160,8 @@ func registerShareRoutes(mux *http.ServeMux, deps Deps) {
 			switch {
 			case err == nil:
 				isFav := shareCacheIsFavorite(r.Context(), deps, id.UID, shareID)
-				stale := partial || !shareCacheDirFresh(dir.FetchedAt, now)
+				stale := partial || shareCacheDirDue(dir, now)
+				touchShareCacheDirAccess(r.Context(), deps, id.UID, shareID, folderID, now)
 				// A favourite serves stale rows while it refreshes behind the
 				// page. A link's stale snapshot is a miss on its first page, but
 				// a walk already in flight keeps its cursor: the generation
@@ -221,8 +224,9 @@ func registerShareRoutes(mux *http.ServeMux, deps Deps) {
 		// snapshot; a failed cache write degrades to the in-memory rows.
 		if dir, rows, next, total, partial, err := deps.Store.GetShareCacheDirPage(
 			r.Context(), id.UID, shareID, folderID, "", shareCachePageSize); err == nil {
+			touchShareCacheDirAccess(r.Context(), deps, id.UID, shareID, folderID, now)
 			writeShareDirPage(w, dir, shareCacheItems(rows), next, total,
-				partial || !shareCacheDirFresh(dir.FetchedAt, time.Now()))
+				partial || shareCacheDirDue(dir, now))
 			return
 		}
 		writeShareDirDegraded(w, entries, complete)
@@ -504,7 +508,8 @@ func serveCachedShareRoot(ctx context.Context, w http.ResponseWriter, deps Deps,
 	if err != nil {
 		return false
 	}
-	fresh := shareCacheDirFresh(dir.FetchedAt, now) && !partial
+	touchShareCacheDirAccess(ctx, deps, uid, fav.ShareID, "", now)
+	fresh := !shareCacheDirDue(dir, now) && !partial
 	state, _ := deps.Store.GetShareCacheState(ctx, uid, fav.ShareID)
 	title := shareCacheTitle(fav, state, fav.ShareID)
 	owner := strings.TrimSpace(state.Owner)
@@ -567,7 +572,7 @@ func serveCachedShareRoot(ctx context.Context, w http.ResponseWriter, deps Deps,
 		} else if nextDir, rows, n, tot, part, err := deps.Store.GetShareCacheDirPage(
 			ctx, uid, fav.ShareID, "", "", shareCachePageSize); err == nil {
 			dir, entries, next, total, partial = nextDir, rows, n, tot, part
-			fresh = shareCacheDirFresh(nextDir.FetchedAt, now) && !part
+			fresh = !shareCacheDirDue(nextDir, now) && !part
 		}
 	}
 	if strings.TrimSpace(owner) == "" {
