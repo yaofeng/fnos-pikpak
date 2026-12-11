@@ -10,6 +10,15 @@ import { filterFiles, isFolder, isVideo, previewMode, sortFiles, thumbPath, type
 import { openInitialPath, relativePathLabel, searchResultNote, searchShowsOnlyDescendants, stackFromInitialPath, type PathNode, type ShareSearchHit, type ShareSearchPayload } from '../shareSearch'
 import { appendSharePage, onlyFolderEntry, shareBadgeKind, type ShareDirPage } from '../shares'
 import { cacheShareIndexing, type CacheStatus } from '../settings'
+import {
+  shareCacheNotice,
+  shareRefreshPollIntervalMS,
+  shareRefreshStep,
+  startShareRefresh,
+  type ShareCacheState,
+  type ShareRefreshPlan,
+} from '../shareStale'
+import { dateText } from '../dates'
 import { getLang, makeT } from '../i18n'
 import { notify, notifyError } from '../toast'
 import { useFileSelection } from '../useFileSelection'
@@ -148,6 +157,14 @@ export default function ShareBrowser({
   } | null>(null)
   // dirTruncated says the last folder listing hit the server's row cap.
   const [dirTruncated, setDirTruncated] = useState(false)
+  // dirCache is the freshness/failure state of the directory on screen. It
+  // drives the "stale / refresh failed / last updated" note and decides
+  // whether a bounded silent refresh is worth starting.
+  const [dirCache, setDirCache] = useState<ShareCacheState>({})
+  // refreshInFlight is true while the bounded silent refresh is running. It
+  // keeps the "updating in the background" hint visible even before the next
+  // response reports the server-side task.
+  const [refreshInFlight, setRefreshInFlight] = useState(false)
   // indexIncomplete says this share is still crawling or was never fully
   // indexed, so a search may be missing rows.
   const [indexIncomplete, setIndexIncomplete] = useState(false)
@@ -177,6 +194,13 @@ export default function ShareBrowser({
   // reqId orphans listing requests a newer view superseded: their late
   // responses must never paint over the rows a newer view already chose.
   const reqId = useRef(0)
+  // viewRef names the directory the screen is showing; the silent refresh may
+  // only paint a response that still belongs to it.
+  const viewRef = useRef({ shareId: '', folderId: '' })
+  // loadedMoreRef says the walk left page one: replacing the rows with a fresh
+  // first page would throw away what the person already loaded.
+  const loadedMoreRef = useRef(false)
+  const pollCancelRef = useRef<(() => void) | null>(null)
 
   // The index status is a quiet read, not a poll: the browser only needs to
   // know whether a share's index is still filling when it opens or searches.
@@ -196,6 +220,7 @@ export default function ShareBrowser({
       // response cannot land after the refetch and paint subfolder rows over
       // the fresh root.
       reqId.current++
+      stopSilentRefresh()
       setOpening(true)
       try {
         const base = favoriteId
@@ -234,6 +259,13 @@ export default function ShareBrowser({
         setQ('')
         setHits(null)
         setSearchMeta(null)
+        loadedMoreRef.current = false
+        viewRef.current = {
+          shareId: info.share_id,
+          folderId: entry.length ? entry[entry.length - 1].id : '',
+        }
+        applyDirCache(info)
+        if (!entry.length) scheduleSilentRefresh(info, info.share_id, '')
         if (entry.length) void loadFolder(entry[entry.length - 1].id, info.share_id, { force: opts?.force })
         setNeedPass(false)
         setPassCode(code)
@@ -273,8 +305,105 @@ export default function ShareBrowser({
     void open(rememberedCode.current)
   }, [open, url, favoriteId])
 
+  // A poll must not outlive the mounted browser.
+  useEffect(() => () => stopSilentRefresh(), [])
+
+  // stopSilentRefresh cancels the pending check when the view changes or the
+  // browser unmounts.
+  function stopSilentRefresh() {
+    pollCancelRef.current?.()
+    pollCancelRef.current = null
+    setRefreshInFlight(false)
+  }
+
+  function applyDirCache(page: ShareDirPage) {
+    setDirCache({
+      stale: page.stale === true,
+      fetched_at: page.fetched_at ?? '',
+      error_kind: page.error_kind ?? '',
+      generation: page.generation ?? 0,
+      refreshing: page.refreshing === true,
+    })
+  }
+
+  // setDirRows paints a fresh snapshot over the rows on screen without a
+  // loading state: the silent refresh must not flash or clear a search.
+  function setDirRows(page: ShareDirPage) {
+    const rows = page.items ?? []
+    setItems(rows)
+    setPageToken(page.next_page_token ?? '')
+    setTotal(page.total ?? rows.length)
+    setDirTruncated(page.truncated === true && !(page.next_page_token ?? ''))
+  }
+
+  // scheduleSilentRefresh follows a stale directory while the server says its
+  // background task is in flight: at most three checks in sixty seconds, then
+  // it stops. A new generation (or a calibration that found no change)
+  // repaints the rows once; a failed or backed-off task stops the poll and
+  // leaves the notice in place.
+  function scheduleSilentRefresh(page: ShareDirPage, sid: string, folderId: string) {
+    stopSilentRefresh()
+    const initial = startShareRefresh(page, Date.now())
+    if (!initial) return
+    // A newer listing request (a manual refresh, another folder) invalidates
+    // this poll: its snapshot may be older than what that request painted.
+    const seq = reqId.current
+    let plan: ShareRefreshPlan = initial
+    let stopped = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const cancel = () => {
+      if (stopped) return
+      stopped = true
+      if (timer !== undefined) clearTimeout(timer)
+      if (pollCancelRef.current === cancel) pollCancelRef.current = null
+      setRefreshInFlight(false)
+    }
+    pollCancelRef.current = cancel
+    setRefreshInFlight(true)
+    const tick = () => {
+      timer = setTimeout(async () => {
+        if (stopped) return
+        let next: SharePage
+        try {
+          next = await apiGetQuiet<SharePage>(
+            `share/files?share_id=${encodeURIComponent(sid)}&parent_id=${encodeURIComponent(folderId)}`,
+          )
+        } catch {
+          // A quiet poll that fails is not worth a toast; stopping early is
+          // inside the budget.
+          cancel()
+          return
+        }
+        if (stopped) return
+        const step = shareRefreshStep(plan, next, Date.now())
+        plan = step.plan
+        if (seq !== reqId.current || viewRef.current.shareId !== sid || viewRef.current.folderId !== folderId) {
+          cancel()
+          return
+        }
+        applyDirCache(next)
+        if (step.action === 'apply') {
+          // Keep the pages already loaded: a refreshed first page would drop
+          // them, and the next walk restarts from the new snapshot anyway.
+          if (!loadedMoreRef.current) setDirRows(next)
+          cancel()
+          return
+        }
+        if (step.action === 'stop') {
+          cancel()
+          return
+        }
+        tick()
+      }, shareRefreshPollIntervalMS)
+    }
+    tick()
+  }
+
   async function loadFolder(parentId: string, sid = shareId, opts?: { force?: boolean }) {
     const id = ++reqId.current
+    stopSilentRefresh()
+    viewRef.current = { shareId: sid, folderId: parentId }
+    loadedMoreRef.current = false
     setLoading(true)
     setLoadingMore(false)
     try {
@@ -294,6 +423,8 @@ export default function ShareBrowser({
       setQ('')
       setHits(null)
       setSearchMeta(null)
+      applyDirCache(page)
+      scheduleSilentRefresh(page, sid, parentId)
     } catch (err) {
       if (id !== reqId.current) return
       if (err instanceof ApiError && err.code === 'share_session_missing') {
@@ -326,6 +457,8 @@ export default function ShareBrowser({
       setPageToken(page.next_page_token ?? '')
       setTotal((prev) => page.total ?? prev + (page.items?.length ?? 0))
       setDirTruncated(page.truncated === true && !(page.next_page_token ?? ''))
+      loadedMoreRef.current = true
+      applyDirCache(page)
     } catch (err) {
       if (id !== reqId.current) return
       if (err instanceof ApiError && err.code === 'share_cache_page_stale') {
@@ -478,6 +611,9 @@ export default function ShareBrowser({
   }
 
   const searched = q.trim() !== ''
+  // cacheNotice is the one line the page shows about its snapshot's age or its
+  // last refresh failure. It stays absent while the cache is fresh.
+  const cacheNotice = shareCacheNotice(dirCache)
   // A capped search page leaves matches out; the note says how many. And when
   // every hit came from a subfolder, "本层无匹配" is the missing context.
   const resultNote = searched && hits ? searchResultNote(searchMeta, hits.length) : null
@@ -766,6 +902,18 @@ export default function ShareBrowser({
               />
             </form>
           </div>
+
+          {cacheNotice && (
+            <p className="muted small fav-search-note">
+              {t(cacheNotice.textKey)}
+              {cacheNotice.updatedAt !== '' && (
+                <> · {t('share.cache_updated').replace('{time}', dateText(cacheNotice.updatedAt))}</>
+              )}
+              {dirCache.refreshing === true || refreshInFlight ? (
+                <> · {t('share.cache_refreshing')}</>
+              ) : null}
+            </p>
+          )}
 
           <div className="fm-actions">
             <button

@@ -768,6 +768,30 @@ const messages: Record<string, Entry> = {
     'zh-CN': '索引更新中，结果可能不完整。',
     en: 'Indexing is still running, so results may be incomplete.',
   },
+  'share.cache_stale': {
+    'zh-CN': '数据可能不是最新，正在显示上次缓存。',
+    en: 'This data may be out of date; showing the last cached copy.',
+  },
+  'share.cache_removed': {
+    'zh-CN': '上游已移除或暂时无法访问，正在显示上次缓存。',
+    en: 'The source is no longer available; showing the last cached copy.',
+  },
+  'share.cache_auth': {
+    'zh-CN': '账号认证失效，自动刷新已暂停；请检查账号后重试。',
+    en: 'Account authorization failed, so automatic refresh is paused. Check the account and try again.',
+  },
+  'share.cache_failed': {
+    'zh-CN': '上次刷新失败，正在显示上次缓存。',
+    en: 'The last refresh failed; showing the previous cached copy.',
+  },
+  'share.cache_updated': {
+    'zh-CN': '上次更新于 {time}',
+    en: 'Last updated {time}',
+  },
+  'share.cache_refreshing': {
+    'zh-CN': '正在后台更新…',
+    en: 'Refreshing in the background…',
+  },
   'share.dir_truncated': {
     'zh-CN': '该目录尚未完整索引，后台会继续补全；稍后刷新即可看到全部条目。',
     en: 'This folder is still being indexed in the background; refresh shortly to see every entry.',

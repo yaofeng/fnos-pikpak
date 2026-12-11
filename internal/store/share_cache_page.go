@@ -266,14 +266,17 @@ func shareCacheDirMeta(ctx context.Context, q cacheRowQueryer, v2 bool, uid int,
 	var err error
 	if v2 {
 		var checked, accessed, next, layer, hash string
+		var nextAttempt, errorKind string
 		var noChange int64
 		err = q.QueryRowContext(ctx, `
 SELECT folder_id, fetched_at, complete, item_count, checked_at, last_accessed_at,
-  next_refresh_at, layer, content_hash, no_change_count, generation
+  next_refresh_at, layer, content_hash, no_change_count, generation,
+  next_attempt_at, error_kind
 FROM share_cache_dirs
 WHERE uid = ? AND share_id = ? AND folder_id = ?`, uid, shareID, folderID).
 			Scan(&dir.FolderID, &fetched, &complete, &dir.ItemCount,
-				&checked, &accessed, &next, &layer, &hash, &noChange, &dir.Generation)
+				&checked, &accessed, &next, &layer, &hash, &noChange, &dir.Generation,
+				&nextAttempt, &errorKind)
 		if err == nil {
 			dir.CheckedAt = parseCacheTime(checked)
 			dir.LastAccessedAt = parseCacheTime(accessed)
@@ -281,6 +284,8 @@ WHERE uid = ? AND share_id = ? AND folder_id = ?`, uid, shareID, folderID).
 			dir.Layer = ShareCacheLayer(layer)
 			dir.ContentHash = hash
 			dir.NoChangeCount = int(noChange)
+			dir.NextAttemptAt = parseCacheTime(nextAttempt)
+			dir.ErrorKind = errorKind
 		}
 	} else {
 		// The legacy table has no generation column; 0 is its fixed generation.

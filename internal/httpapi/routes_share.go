@@ -109,7 +109,8 @@ func registerShareRoutes(mux *http.ServeMux, deps Deps) {
 			now := time.Now()
 			touchShareCacheDirAccess(r.Context(), deps, id.UID, shareID, "", now)
 			for k, v := range shareDirPageFields(dir, shareCacheItems(rows), next, total,
-				partial || shareCacheDirDue(dir, now)) {
+				partial || shareCacheDirDue(dir, now),
+				shareCacheDirRefreshing(r.Context(), deps, id.UID, shareID, "", now)) {
 				payload[k] = v
 			}
 		} else {
@@ -125,7 +126,10 @@ func registerShareRoutes(mux *http.ServeMux, deps Deps) {
 			payload["truncated"] = !complete || total > len(items)
 			payload["stale"] = false
 			payload["fetched_at"] = ""
+			payload["checked_at"] = ""
+			payload["error_kind"] = ""
 			payload["generation"] = 0
+			payload["refreshing"] = false
 		}
 		writeJSON(w, http.StatusOK, payload)
 	})
@@ -170,7 +174,8 @@ func registerShareRoutes(mux *http.ServeMux, deps Deps) {
 					if stale || !dir.Complete {
 						queueShareDirRefresh(deps, id.UID, shareID, folderID, isFav)
 					}
-					writeShareDirPage(w, dir, shareCacheItems(entries), next, total, stale)
+					writeShareDirPage(w, dir, shareCacheItems(entries), next, total, stale,
+						shareCacheDirRefreshing(r.Context(), deps, id.UID, shareID, folderID, now))
 					return
 				}
 			case errors.Is(err, store.ErrShareCachePageStale):
@@ -226,10 +231,12 @@ func registerShareRoutes(mux *http.ServeMux, deps Deps) {
 			r.Context(), id.UID, shareID, folderID, "", shareCachePageSize); err == nil {
 			touchShareCacheDirAccess(r.Context(), deps, id.UID, shareID, folderID, now)
 			writeShareDirPage(w, dir, shareCacheItems(rows), next, total,
-				partial || shareCacheDirDue(dir, now))
+				partial || shareCacheDirDue(dir, now),
+				shareCacheDirRefreshing(r.Context(), deps, id.UID, shareID, folderID, now))
 			return
 		}
-		writeShareDirDegraded(w, entries, complete)
+		writeShareDirDegraded(w, entries, complete,
+			shareCacheDirRefreshing(r.Context(), deps, id.UID, shareID, folderID, now))
 	})
 
 	mux.HandleFunc("GET /api/share/file", func(w http.ResponseWriter, r *http.Request) {
@@ -517,7 +524,8 @@ func serveCachedShareRoot(ctx context.Context, w http.ResponseWriter, deps Deps,
 		owner = strings.TrimSpace(fav.OwnerName)
 	}
 	write := func(owner string) {
-		payload := shareDirPageFields(dir, shareCacheItems(entries), next, total, !fresh)
+		payload := shareDirPageFields(dir, shareCacheItems(entries), next, total, !fresh,
+			shareCacheDirRefreshing(ctx, deps, uid, fav.ShareID, "", time.Now()))
 		payload["share_id"] = fav.ShareID
 		payload["title"] = title
 		payload["owner"] = owner
@@ -526,7 +534,8 @@ func serveCachedShareRoot(ctx context.Context, w http.ResponseWriter, deps Deps,
 	}
 
 	if _, _, ok := deps.ShareSessions.get(uid, acct.ID, fav.ShareID, now); ok {
-		write(owner)
+		// Queue before writing the payload so `refreshing` describes what the
+		// browser can actually poll for.
 		if fresh {
 			deps.ShareCache.Ensure(deps, uid, fav.ShareID, false)
 		} else {
@@ -534,6 +543,7 @@ func serveCachedShareRoot(ctx context.Context, w http.ResponseWriter, deps Deps,
 			// queued; the browser never waits for the refresh.
 			deps.ShareCache.EnsureDir(deps, uid, fav.ShareID, "", shareCachePriorityRoot)
 		}
+		write(owner)
 		return true
 	}
 
@@ -555,8 +565,8 @@ func serveCachedShareRoot(ctx context.Context, w http.ResponseWriter, deps Deps,
 		// The upstream is unavailable, but the cached rows are still a usable
 		// first screen; the queued refresh finishes when it recovers.
 		logShareCacheIssue(deps, "share cache: seed session for cached root", err)
-		write(owner)
 		deps.ShareCache.EnsureDir(deps, uid, fav.ShareID, "", shareCachePriorityRoot)
+		write(owner)
 		return true
 	}
 	deps.ShareSessions.put(uid, acct.ID, fav.ShareID, info.PassCodeToken, fav.PassCode, now)
@@ -578,11 +588,11 @@ func serveCachedShareRoot(ctx context.Context, w http.ResponseWriter, deps Deps,
 	if strings.TrimSpace(owner) == "" {
 		owner = strings.TrimSpace(info.Owner)
 	}
-	write(owner)
 	// Seeding the session says nothing about the rest of the directory (an
 	// open only carries the first page), so the root is queued as a directory
 	// task; the executor skips it when it is already complete and fresh.
 	deps.ShareCache.EnsureDir(deps, uid, fav.ShareID, "", shareCachePriorityRoot)
+	write(owner)
 	return true
 }
 
@@ -671,11 +681,19 @@ func queueShareDirContinuation(deps Deps, ctx context.Context, uid int, shareID,
 
 // shareDirPageFields is the directory payload every browse-shaped response
 // shares. truncated says this response is not the whole directory: a cursor
-// exists, or the cached snapshot itself is still filling.
-func shareDirPageFields(dir store.ShareCacheDir, items []map[string]any, next string, total int, stale bool) map[string]any {
+// exists, or the cached snapshot itself is still filling. stale says the
+// snapshot is past its calibration window or incomplete; error_kind names a
+// failed refresh that left the previous snapshot in place; refreshing says a
+// directory task is queued or running now, which is the only case the browser
+// may poll for.
+func shareDirPageFields(dir store.ShareCacheDir, items []map[string]any, next string, total int, stale, refreshing bool) map[string]any {
 	fetchedAt := ""
 	if !dir.FetchedAt.IsZero() {
 		fetchedAt = dir.FetchedAt.UTC().Format(time.RFC3339Nano)
+	}
+	checkedAt := ""
+	if !dir.CheckedAt.IsZero() {
+		checkedAt = dir.CheckedAt.UTC().Format(time.RFC3339Nano)
 	}
 	return map[string]any{
 		"items":           items,
@@ -684,18 +702,39 @@ func shareDirPageFields(dir store.ShareCacheDir, items []map[string]any, next st
 		"truncated":       next != "" || !dir.Complete,
 		"stale":           stale,
 		"fetched_at":      fetchedAt,
+		"checked_at":      checkedAt,
+		"error_kind":      dir.ErrorKind,
 		"generation":      dir.Generation,
+		"refreshing":      refreshing,
 	}
 }
 
+// shareCacheDirRefreshing reports whether a directory task is queued and due,
+// or already running. It is deliberately narrower than "stale": a directory
+// merely past its TTL does not justify polling, and a task serving its backoff
+// must not either. A disabled queue never refreshes, so it reports false.
+func shareCacheDirRefreshing(ctx context.Context, deps Deps, uid int, shareID, folderID string, now time.Time) bool {
+	if deps.Store == nil || deps.ShareCache == nil || !shareCacheJobsEnabled(deps) {
+		return false
+	}
+	job, ok, err := deps.Store.ActiveCacheJob(ctx, uid, shareID, folderID)
+	if err != nil || !ok {
+		return false
+	}
+	if job.State == store.CacheJobRunning {
+		return true
+	}
+	return job.NotBefore.IsZero() || !now.Before(job.NotBefore)
+}
+
 // writeShareDirPage answers one directory page.
-func writeShareDirPage(w http.ResponseWriter, dir store.ShareCacheDir, items []map[string]any, next string, total int, stale bool) {
-	writeJSON(w, http.StatusOK, shareDirPageFields(dir, items, next, total, stale))
+func writeShareDirPage(w http.ResponseWriter, dir store.ShareCacheDir, items []map[string]any, next string, total int, stale, refreshing bool) {
+	writeJSON(w, http.StatusOK, shareDirPageFields(dir, items, next, total, stale, refreshing))
 }
 
 // writeShareDirDegraded answers a browse whose cache write failed: the live
 // rows are still a valid first page, they just carry no useful cursor.
-func writeShareDirDegraded(w http.ResponseWriter, entries []store.ShareCacheEntry, complete bool) {
+func writeShareDirDegraded(w http.ResponseWriter, entries []store.ShareCacheEntry, complete, refreshing bool) {
 	items := shareCacheItems(entries)
 	total := len(items)
 	if len(items) > shareCachePageSize {
@@ -708,7 +747,10 @@ func writeShareDirDegraded(w http.ResponseWriter, entries []store.ShareCacheEntr
 		"truncated":       !complete || total > len(items),
 		"stale":           false,
 		"fetched_at":      "",
+		"checked_at":      "",
+		"error_kind":      "",
 		"generation":      0,
+		"refreshing":      refreshing,
 	})
 }
 

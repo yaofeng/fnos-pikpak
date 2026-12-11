@@ -4,6 +4,10 @@ import { getLang, makeT, type Lang } from './i18n'
 // ShareDirPage is one /api/share/files page. total is the directory's cached
 // row count; next_page_token walks the same snapshot; truncated says the cached
 // snapshot itself is still filling (not merely that another page exists).
+// stale says the snapshot is past its calibration window or incomplete;
+// error_kind names a failed refresh that left the previous rows in place;
+// refreshing says a directory task is queued or running now, which is the only
+// case the browser polls.
 export type ShareDirPage = {
   items: FileItem[]
   next_page_token: string
@@ -11,7 +15,10 @@ export type ShareDirPage = {
   truncated?: boolean
   stale?: boolean
   fetched_at?: string
+  checked_at?: string
+  error_kind?: string
   generation?: number
+  refreshing?: boolean
 }
 
 // onlyFolderEntry returns the folder a share browser should enter without

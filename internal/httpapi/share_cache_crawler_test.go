@@ -846,8 +846,12 @@ func TestCacheResumeFetchesOnlyMissingDirs(t *testing.T) {
 	}
 }
 
-// Failure policy windows are unchanged by the queue rewrite.
+// Failure policy windows are unchanged by the queue rewrite. Jitter is pinned
+// off here so the base windows stay exact; the jitter itself has its own test.
 func TestShareCacheFailurePolicy(t *testing.T) {
+	prevJitter := shareCacheFailureJitter
+	shareCacheFailureJitter = func(d time.Duration) time.Duration { return d }
+	t.Cleanup(func() { shareCacheFailureJitter = prevJitter })
 	unavailable := fmt.Errorf("%w: DELETED", pikpak.ErrShareUnavailable)
 	cases := []struct {
 		name    string
