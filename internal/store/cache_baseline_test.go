@@ -3,52 +3,51 @@ package store
 import (
 	"context"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
 
-// TestCountShareCacheIsFullScan characterises the cost behind the status
-// endpoint's totals: CountShareCache is three COUNT(*) subqueries, and each
-// one walks every row the user has cached. The query plans prove the count is
-// an index range scan over the user's rows rather than a maintained counter,
-// so a 2-second status poll pays O(cache size) every tick.
-//
-// This is a control test for cache v2 PR-1. When the counts move to maintained
-// aggregates (PR-3), this test must be replaced by one asserting the aggregate
-// is read instead.
-func TestCountShareCacheIsFullScan(t *testing.T) {
+// TestCountShareCacheReadsMaintainedAggregates is the PR-3 replacement for the
+// PR-1 full-scan control test. With the split cache enabled the status totals
+// come from share_cache_state.dirs/entries, maintained in the same transaction
+// as every swap. A row inserted behind the store's back proves the difference:
+// COUNT(*) would see it, the maintained aggregate does not.
+func TestCountShareCacheReadsMaintainedAggregates(t *testing.T) {
 	s, _ := newStore(t)
 	ctx := context.Background()
 
 	const (
-		uidA = 1000
-		uidB = 1001
+		uid  = 1000
 		dirs = 20
 		rows = 1000
 	)
-	for _, uid := range []int{uidA, uidB} {
-		for d := 0; d < dirs; d++ {
-			folderID := fmt.Sprintf("d-%02d", d)
-			entries := make([]ShareCacheEntry, 0, rows)
-			for i := 0; i < rows; i++ {
-				entries = append(entries, ShareCacheEntry{
-					ID:       fmt.Sprintf("f-%02d-%04d", d, i),
-					ParentID: folderID,
-					Name:     fmt.Sprintf("name-%04d.bin", i),
-					Kind:     "drive#file",
-					Size:     1,
-				})
-			}
-			if _, err := s.ReplaceShareCacheDir(ctx, uid, "S1", folderID, time.Now(), true, entries); err != nil {
-				t.Fatalf("seed uid %d dir %s: %v", uid, folderID, err)
-			}
+	if err := s.PutShareCacheState(ctx, uid, ShareCacheState{ShareID: "S1"}); err != nil {
+		t.Fatalf("seed state: %v", err)
+	}
+	for d := 0; d < dirs; d++ {
+		folderID := fmt.Sprintf("d-%02d", d)
+		entries := make([]ShareCacheEntry, 0, rows)
+		for i := 0; i < rows; i++ {
+			entries = append(entries, ShareCacheEntry{
+				ID:       fmt.Sprintf("f-%02d-%04d", d, i),
+				ParentID: folderID,
+				Name:     fmt.Sprintf("name-%04d.bin", i),
+				Kind:     "drive#file",
+			})
+		}
+		if _, err := s.ReplaceShareCacheDir(ctx, uid, "S1", folderID, time.Now(), true, entries); err != nil {
+			t.Fatalf("seed dir %s: %v", folderID, err)
 		}
 	}
+	if _, err := s.cache.write.ExecContext(ctx, `
+INSERT INTO share_cache_entries(uid, share_id, file_id, parent_id, name, name_lower, kind)
+VALUES(?, 'S1', 'ghost', 'd-00', 'ghost.bin', 'ghost.bin', 'drive#file')`, uid); err != nil {
+		t.Fatalf("insert ghost: %v", err)
+	}
 
-	shares, gotDirs, gotEntries, err := s.CountShareCache(ctx, uidA)
+	shares, gotDirs, gotEntries, err := s.CountShareCache(ctx, uid)
 	if err != nil {
 		t.Fatalf("count: %v", err)
 	}
@@ -56,67 +55,25 @@ func TestCountShareCacheIsFullScan(t *testing.T) {
 		t.Fatalf("count = shares %d dirs %d entries %d, want 0/%d/%d",
 			shares, gotDirs, gotEntries, dirs, dirs*rows)
 	}
-
-	// The three COUNT statements CountShareCache runs, in order.
-	counts := []struct {
-		table string
-		sql   string
-	}{
-		{
-			table: "share_cache_state",
-			sql:   `SELECT COUNT(*) FROM share_cache_state WHERE uid = ? AND indexed_at <> ''`,
-		},
-		{
-			table: "share_cache_dirs",
-			sql:   `SELECT COUNT(*) FROM share_cache_dirs WHERE uid = ?`,
-		},
-		{
-			table: "share_cache_entries",
-			sql:   `SELECT COUNT(*) FROM share_cache_entries WHERE uid = ?`,
-		},
+	// The query must not walk share_cache_entries; add a plan check so a later
+	// refactor cannot quietly reinstate the scan.
+	rowsPlan, err := s.cache.read.QueryContext(ctx, `EXPLAIN QUERY PLAN
+SELECT
+  (SELECT COUNT(*) FROM share_cache_state WHERE uid = ? AND indexed_at <> ''),
+  COALESCE((SELECT SUM(dirs) FROM share_cache_state WHERE uid = ?), 0),
+  COALESCE((SELECT SUM(entries) FROM share_cache_state WHERE uid = ?), 0)`, uid, uid, uid)
+	if err != nil {
+		t.Fatalf("plan: %v", err)
 	}
-	for _, c := range counts {
-		// The strings below are copies of CountShareCache's subqueries, so
-		// guard against drift: if the production SQL moves, this control test
-		// must move with it instead of asserting a plan for dead SQL.
-		src, err := os.ReadFile("share_cache.go")
-		if err != nil {
-			t.Fatalf("read share_cache.go: %v", err)
+	defer rowsPlan.Close()
+	for rowsPlan.Next() {
+		var id, parent, notused int
+		var detail string
+		if err := rowsPlan.Scan(&id, &parent, &notused, &detail); err != nil {
+			t.Fatalf("plan scan: %v", err)
 		}
-		compact := func(s string) string { return strings.Join(strings.Fields(s), " ") }
-		if !strings.Contains(compact(string(src)), compact(c.sql)) {
-			t.Fatalf("CountShareCache no longer contains %q; update this control test", c.sql)
-		}
-		rows, err := s.db.QueryContext(ctx, "EXPLAIN QUERY PLAN "+c.sql, uidA)
-		if err != nil {
-			t.Fatalf("%s query plan: %v", c.table, err)
-		}
-		var plan []string
-		for rows.Next() {
-			var id, parent, notused int
-			var detail string
-			if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
-				rows.Close()
-				t.Fatalf("%s plan scan: %v", c.table, err)
-			}
-			plan = append(plan, detail)
-		}
-		if err := rows.Close(); err != nil {
-			t.Fatalf("%s plan close: %v", c.table, err)
-		}
-		joined := strings.Join(plan, "\n")
-		if !strings.Contains(joined, c.table) {
-			t.Fatalf("%s plan does not name the table:\n%s", c.table, joined)
-		}
-		// The count must walk the user's rows through an index range scan. A
-		// covering index is the common case; share_cache_state additionally reads
-		// indexed_at, so its plan is a plain index scan. Either way this is O(rows),
-		// which is the cost the status poll pays.
-		if !strings.Contains(joined, "USING COVERING INDEX") && !strings.Contains(joined, "USING INDEX") {
-			t.Fatalf("%s count is not an index range scan:\n%s", c.table, joined)
-		}
-		if strings.Contains(joined, "USING INTEGER PRIMARY KEY") {
-			t.Fatalf("%s count is a point lookup, not a scan:\n%s", c.table, joined)
+		if strings.HasPrefix(detail, "SCAN share_cache_entries") {
+			t.Fatalf("status totals still scan the entry table:\n%s", detail)
 		}
 	}
 }
@@ -143,6 +100,9 @@ func BenchmarkCountShareCache(b *testing.B) {
 		dirs = 20
 		rows = 1000
 	)
+	if err := s.PutShareCacheState(ctx, uid, ShareCacheState{ShareID: "S1"}); err != nil {
+		b.Fatalf("seed state: %v", err)
+	}
 	for d := 0; d < dirs; d++ {
 		folderID := fmt.Sprintf("d-%02d", d)
 		entries := make([]ShareCacheEntry, 0, rows)

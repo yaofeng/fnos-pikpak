@@ -317,6 +317,77 @@ type ShareFavoriteMeta struct {
 
 // UpdateShareFavoriteMeta fills in what PikPak reported, keeping whatever was
 // stored for fields this response omits.
+// RecalculateShareFavoriteStats rebuilds the favourite's remembered totals
+// from what is actually cached for the share. It is called when the share root
+// completes, which is the point a crawl may have started from a different
+// snapshot (or a seeded total), and again at the end of a rebuild so a partial
+// old total cannot survive. The two databases are separate, so the count runs
+// on the cache reader and the update on the business writer.
+func (s *Store) RecalculateShareFavoriteStats(ctx context.Context, uid int, shareID string) error {
+	if s.cache == nil {
+		return nil
+	}
+	var files, size int64
+	if err := s.cache.read.QueryRowContext(ctx, `
+SELECT COUNT(*), COALESCE(SUM(size), 0) FROM share_cache_entries
+WHERE uid = ? AND share_id = ? AND kind = 'drive#file'`, uid, shareID).Scan(&files, &size); err != nil {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, `
+UPDATE share_favorites SET file_count = ?, total_size = ?, stats_at = ?
+WHERE uid = ? AND share_id = ?`,
+		files, size, time.Now().UTC().Format(time.RFC3339Nano), uid, shareID)
+	return err
+}
+
+// AddShareFavoriteStats applies one directory swap's delta to the favourite's
+// remembered file count and size. A directory task only knows its own folder,
+// so totals are maintained incrementally; a negative file_count is the "never
+// counted" sentinel and becomes the first delta.
+func (s *Store) AddShareFavoriteStats(ctx context.Context, uid int, shareID string, files, size int64) error {
+	if files == 0 && size == 0 {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var current int64
+	err = tx.QueryRowContext(ctx, `
+SELECT file_count FROM share_favorites WHERE uid = ? AND share_id = ?`, uid, shareID).Scan(&current)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	nextFiles := current + files
+	if current < 0 {
+		// -1 means "never counted": the first delta is the total, not a sum.
+		nextFiles = files
+	}
+	if nextFiles < 0 {
+		nextFiles = 0
+	}
+	if current < 0 {
+		_, err = tx.ExecContext(ctx, `
+UPDATE share_favorites SET file_count = ?, total_size = ?, stats_at = ?
+WHERE uid = ? AND share_id = ?`,
+			nextFiles, size, time.Now().UTC().Format(time.RFC3339Nano), uid, shareID)
+	} else {
+		_, err = tx.ExecContext(ctx, `
+UPDATE share_favorites SET file_count = ?, total_size = total_size + ?, stats_at = ?
+WHERE uid = ? AND share_id = ?`,
+			nextFiles, size, time.Now().UTC().Format(time.RFC3339Nano), uid, shareID)
+	}
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (s *Store) UpdateShareFavoriteMeta(ctx context.Context, uid int, id int64, m ShareFavoriteMeta) error {
 	res, err := s.db.ExecContext(ctx, `
 UPDATE share_favorites SET

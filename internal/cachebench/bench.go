@@ -118,6 +118,11 @@ func newFixture(dir string, ds *Dataset) (*Fixture, error) {
 func (f *Fixture) seed() error {
 	ctx := context.Background()
 	fetchedAt := time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)
+	// The production directory swap maintains share-level totals, so the
+	// fixture starts with the state row a real share would have.
+	if err := f.Store.PutShareCacheState(ctx, f.Dataset.UID, store.ShareCacheState{ShareID: f.Dataset.ShareID}); err != nil {
+		return fmt.Errorf("cachebench: seed state: %w", err)
+	}
 	for _, dir := range f.Dataset.Dirs {
 		entries := make([]store.ShareCacheEntry, 0, len(dir.Entries))
 		for _, e := range dir.Entries {
@@ -309,7 +314,7 @@ func Run(dir string, entries int, seed int64) (*Report, error) {
 		},
 		Measurement{
 			Name:                "first_full_index",
-			Description:         "Write every directory of the dataset through ReplaceShareCacheDir (one transaction per directory, one UPSERT per row).",
+			Description:         "Write every directory of the dataset through ReplaceShareCacheDir (one transaction per directory, one UPSERT per row) and maintain the share-level totals.",
 			Iterations:          1,
 			P50Ms:               millis(f.SeedDuration),
 			P95Ms:               millis(f.SeedDuration),
@@ -435,7 +440,7 @@ WHERE uid = ? AND share_id = ? AND parent_id = ?`, ds.UID, ds.ShareID, ds.BigDir
 		},
 		{
 			name:        "count_share_cache_status",
-			description: "Store.CountShareCache: the three-table COUNT the status endpoint runs on every poll (shares/dirs/entries).",
+			description: "Store.CountShareCache: the status endpoint now reads maintained share_cache_state aggregates (shares/dirs/entries), not the 500k entry table.",
 			warmup:      3,
 			iterations:  50,
 			fn: func(ctx context.Context) error {
@@ -658,36 +663,40 @@ func memTotalBytes() int64 {
 	return 0
 }
 
-// defects records the two current implementation limits this PR measures.
-// shareCacheMaxPages is a snapshot of internal/httpapi/share_cache_crawler.go;
-// the httpapi control tests fail if the constant moves.
+// defects records the implementation limits the PR-1 baseline was written
+// against. They are kept as the historical control: PR-3 removed the page cap
+// and made the status totals read maintained aggregates, so the current code
+// no longer exhibits either.
 func (f *Fixture) defects(entries int, metrics []Measurement) []Defect {
 	pagesRequired := (entries + PageSize - 1) / PageSize
 	statusP50 := metricValue(metrics, "count_share_cache_status")
 	return []Defect{
 		{
 			Name: "share_page_cap_cannot_cover_large_share",
-			Detail: "PikPak returns at most 100 entries per page, so a 500k-entry share needs at least 5,000 listing pages. " +
-				"The crawler stops a whole share at shareCacheMaxPages=2000 and records it truncated; a truncated share is trusted for 24h, " +
-				"after which the same cap is hit again. A large share is therefore permanently partial, and the directory being walked when the cap strikes is discarded (no page checkpoint).",
+			Detail: "PR-1 baseline defect, removed by PR-3 (durable directory tasks + page-level checkpoints). At baseline PikPak returns at most 100 entries per page, " +
+				"so a 500k-entry share needs at least 5,000 listing pages. The crawler stopped a whole share at shareCacheMaxPages=2000 and recorded it truncated; " +
+				"a truncated share was trusted for 24h, after which the same cap was hit again. A large share was therefore permanently partial, and the directory " +
+				"being walked when the cap struck was discarded (no page checkpoint).",
 			Evidence: map[string]any{
 				"entries":                    entries,
 				"page_size":                  PageSize,
 				"pages_required_lower_bound": pagesRequired,
 				"share_cache_max_pages":      2000,
 				"max_entries_indexable":      2000 * PageSize,
+				"removed_by":                 "PR-3",
 			},
 		},
 		{
 			Name: "status_poll_counts_three_tables",
-			Detail: "While a crawl runs, the cache manager and favourites page poll GET /api/share-cache/status every 2 seconds; each poll runs CountShareCache, " +
-				"three COUNT(*) scans over share_cache_state, share_cache_dirs and share_cache_entries, on the single connection the business " +
+			Detail: "PR-1 baseline defect, addressed by PR-2 (private cache database) and PR-3 (maintained dirs/entries aggregates). At baseline each GET /api/share-cache/status " +
+				"poll ran CountShareCache, three COUNT(*) scans over share_cache_state, share_cache_dirs and share_cache_entries, on the single connection the business " +
 				"database serialises behind SetMaxOpenConns(1).",
 			Evidence: map[string]any{
 				"poll_interval_seconds":    StatusPollInterval.Seconds(),
 				"status_handler":           "GET /api/share-cache/status",
 				"count_share_cache_p50_ms": statusP50,
 				"count_share_cache_metric": "count_share_cache_status",
+				"addressed_by":             "PR-2, PR-3",
 			},
 		},
 	}

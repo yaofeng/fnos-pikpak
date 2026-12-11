@@ -29,6 +29,9 @@ const maxShareFileIDs = 200
 func registerShareRoutes(mux *http.ServeMux, deps Deps) {
 	mux.HandleFunc("GET /api/share", func(w http.ResponseWriter, r *http.Request) {
 		id, _ := fnos.IdentityFrom(r.Context())
+		if deps.ShareCache != nil {
+			deps.ShareCache.NoteInteractive()
+		}
 		shareID, savedTitle, passCode, ok := resolveShareTarget(w, r, deps, id.UID)
 		if !ok {
 			return
@@ -86,6 +89,7 @@ func registerShareRoutes(mux *http.ServeMux, deps Deps) {
 		// it when the cached tree is missing or stale.
 		if _, err := deps.Store.ShareFavoriteByShareID(r.Context(), id.UID, shareID); err == nil {
 			deps.ShareCache.Ensure(deps, id.UID, shareID, false)
+			deps.ShareCache.EnsureChildren(deps, id.UID, shareID, entries, shareCachePriorityRecent)
 		}
 
 		title := info.Title
@@ -112,6 +116,9 @@ func registerShareRoutes(mux *http.ServeMux, deps Deps) {
 		if !ok {
 			return
 		}
+		if deps.ShareCache != nil {
+			deps.ShareCache.NoteInteractive()
+		}
 		if shareID == "" {
 			writeError(w, http.StatusBadRequest, "bad_share_link", "缺少分享编号")
 			return
@@ -120,10 +127,10 @@ func registerShareRoutes(mux *http.ServeMux, deps Deps) {
 		folderID := strings.TrimSpace(r.URL.Query().Get("parent_id"))
 
 		// Cache first: a complete fresh directory needs no pass-code token and
-		// no upstream call. A stale one still shows its rows and queues the
-		// background reindex; a fresh but partial one is completed below. A
-		// cache read failure is a miss, never an error: the live listing can
-		// still be fetched.
+		// no upstream call. A stale one still shows its rows and queues that
+		// directory's background task; a fresh but partial one is completed
+		// below. A cache read failure is a miss, never an error: the live
+		// listing can still be fetched.
 		if !refresh {
 			dir, entries, err := deps.Store.GetShareCacheDir(r.Context(), id.UID, shareID, folderID)
 			switch {
@@ -132,17 +139,14 @@ func registerShareRoutes(mux *http.ServeMux, deps Deps) {
 				writeShareDir(w, items, total, true)
 				return
 			case err == nil && !shareCacheDirFresh(dir.FetchedAt, time.Now()):
-				// A favourite serves its old rows and queues a crawler refresh
-				// even when the share-level index still looks fresh: the
-				// crawler is the only producer of fresh rows for a favourite,
-				// and the directory's own fetched_at is what the user is
-				// looking at. A link-opened share is never crawled, so stale
+				// A favourite serves its old rows and queues exactly this
+				// directory. A link-opened share is never crawled, so stale
 				// rows are a miss and are fetched synchronously instead of
 				// being served forever.
 				if _, favErr := deps.Store.ShareFavoriteByShareID(r.Context(), id.UID, shareID); favErr == nil {
 					items, total := capShareCacheItems(entries)
 					writeShareDir(w, items, total, dir.Complete)
-					deps.ShareCache.EnsureStale(deps, id.UID, shareID)
+					deps.ShareCache.EnsureDir(deps, id.UID, shareID, folderID, shareCachePriorityInteractive)
 					return
 				}
 			case err != nil && !errors.Is(err, store.ErrNotFound):
@@ -166,6 +170,7 @@ func registerShareRoutes(mux *http.ServeMux, deps Deps) {
 		}
 		if !refresh {
 			ensureShareCacheForFavorite(r.Context(), deps, id.UID, shareID)
+			deps.ShareCache.EnsureChildren(deps, id.UID, shareID, entries, shareCachePriorityRecent)
 		}
 		responseItems, total := capShareCacheItems(entries)
 		writeShareDir(w, responseItems, total, complete)
@@ -430,9 +435,10 @@ func shareCacheTitle(fav store.ShareFavorite, state store.ShareCacheState, share
 func serveCachedShareRoot(ctx context.Context, w http.ResponseWriter, deps Deps, uid int, client *pikpak.Client, acct store.PikPakAccount, fav store.ShareFavorite) bool {
 	now := time.Now()
 	dir, entries, err := deps.Store.GetShareCacheDir(ctx, uid, fav.ShareID, "")
-	if err != nil || !dir.Complete || !shareCacheDirFresh(dir.FetchedAt, now) {
+	if err != nil || !dir.Complete {
 		return false
 	}
+	fresh := shareCacheDirFresh(dir.FetchedAt, now)
 	state, _ := deps.Store.GetShareCacheState(ctx, uid, fav.ShareID)
 	title := shareCacheTitle(fav, state, fav.ShareID)
 	owner := strings.TrimSpace(state.Owner)
@@ -449,11 +455,19 @@ func serveCachedShareRoot(ctx context.Context, w http.ResponseWriter, deps Deps,
 			"items":           shareCacheItems(entries),
 			"next_page_token": "",
 		})
-		deps.ShareCache.Ensure(deps, uid, fav.ShareID, false)
+		if fresh {
+			deps.ShareCache.Ensure(deps, uid, fav.ShareID, false)
+		} else {
+			// The old root is served immediately and only this directory is
+			// queued; the browser never waits for the refresh.
+			deps.ShareCache.EnsureDir(deps, uid, fav.ShareID, "", shareCachePriorityRoot)
+		}
 		return true
 	}
 
 	// Seed the missing session with the one call the old handler always made.
+	// A stale root still needs this before the browser can walk into it, so
+	// the refresh hint is queued after the response either way.
 	info, err := client.GetShare(ctx, fav.ShareID, fav.PassCode)
 	switch {
 	case errors.Is(err, pikpak.ErrPassCodeRequired):
@@ -494,7 +508,10 @@ func serveCachedShareRoot(ctx context.Context, w http.ResponseWriter, deps Deps,
 		"items":           shareCacheItems(entries),
 		"next_page_token": "",
 	})
-	deps.ShareCache.Ensure(deps, uid, fav.ShareID, false)
+	// Seeding the session says nothing about the rest of the directory (an
+	// open only carries the first page), so the root is queued as a directory
+	// task; the executor skips it when it is already complete and fresh.
+	deps.ShareCache.EnsureDir(deps, uid, fav.ShareID, "", shareCachePriorityRoot)
 	return true
 }
 

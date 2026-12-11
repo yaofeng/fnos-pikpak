@@ -1,0 +1,686 @@
+package httpapi
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"os"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"fnos-pikpak/internal/store"
+)
+
+// PIKPAK_CACHE_JOBS=off stops the background queue while leaving the
+// synchronous browse path intact; it is the documented rollback switch.
+const shareCacheJobsEnv = "PIKPAK_CACHE_JOBS"
+
+// Directory task priorities. Lower runs first.
+const (
+	// P0: an explicit refresh or the directory the user is looking at.
+	shareCachePriorityInteractive = 0
+	// P1: favourite root, first screen, breadcrumb path.
+	shareCachePriorityRoot = 1
+	// P2: recently browsed directories and short-term retries.
+	shareCachePriorityRecent = 2
+	// P3: regular TTL revalidation.
+	shareCachePriorityTTL = 3
+	// P4: audits, cold resumes and background backfills.
+	shareCachePriorityAudit = 4
+)
+
+// The worker pool and per-claim budget are variables so tests can run the
+// same machinery with a tiny budget instead of waiting minutes.
+var (
+	shareCacheWorkers            = 2
+	shareCacheClaimPages         = 100
+	shareCacheClaimBudget        = 2 * time.Minute
+	shareCacheJobLease           = 5 * time.Minute
+	shareCacheWorkerIdle         = 250 * time.Millisecond
+	shareCacheBackgroundRate     = 6.0
+	shareCacheBackgroundBurst    = 6.0
+	shareCacheInteractiveQuiet   = 250 * time.Millisecond
+	shareCacheInteractiveMaxHold = 1500 * time.Millisecond
+	shareCacheAnnotationTTL      = 2 * time.Minute
+)
+
+// shareCacheRateLimiter is a small token bucket for background page requests.
+// The per-client PikPak limiter still enforces the account's own 10 req/s;
+// this leaves roughly 4 req/s of that budget for interactive browsing.
+type shareCacheRateLimiter struct {
+	mu     sync.Mutex
+	tokens float64
+	burst  float64
+	rate   float64
+	last   time.Time
+}
+
+func newShareCacheRateLimiter(rate, burst float64) *shareCacheRateLimiter {
+	if rate <= 0 {
+		return nil
+	}
+	if burst < 1 {
+		burst = 1
+	}
+	return &shareCacheRateLimiter{tokens: burst, burst: burst, rate: rate, last: time.Now()}
+}
+
+func (l *shareCacheRateLimiter) wait(ctx context.Context) error {
+	if l == nil {
+		return nil
+	}
+	for {
+		l.mu.Lock()
+		now := time.Now()
+		l.tokens += now.Sub(l.last).Seconds() * l.rate
+		if l.tokens > l.burst {
+			l.tokens = l.burst
+		}
+		l.last = now
+		if l.tokens >= 1 {
+			l.tokens--
+			l.mu.Unlock()
+			return nil
+		}
+		need := time.Duration((1 - l.tokens) / l.rate * float64(time.Second))
+		l.mu.Unlock()
+		if need < time.Millisecond {
+			need = time.Millisecond
+		}
+		select {
+		case <-time.After(need):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+type cachedShareAnnotations struct {
+	at  time.Time
+	ann shareAnnotations
+}
+
+// shareCacheCrawler is the process-side of the durable directory queue: it
+// owns the worker pool, fairness cursor, per-share cancellation, progress and
+// the background budget. All durable state lives in cache_jobs, so a restart
+// resumes where the queue stopped instead of losing work.
+type shareCacheCrawler struct {
+	mu          sync.Mutex
+	store       *store.Store
+	progress    map[string]shareCacheProgress
+	generations map[int]int64
+	// shareCtxs holds one cancellable context per share. A clear or a delete
+	// cancels it, and every executor working on that share stops at its next
+	// checkpoint. cancels mirrors the cancel half for the tests that observe
+	// cancellation directly.
+	shareCtxs map[string]context.Context
+	cancels   map[string]context.CancelFunc
+	// shareActive counts the executors currently running for a share, so the
+	// share context and progress row are only dropped when the last one ends.
+	shareActive map[string]int
+	// reruns remembers a stronger request that arrived while a job was
+	// running; it is honoured once the current claim ends.
+	reruns map[int64]string
+
+	started bool
+	root    context.Context
+	stop    context.CancelFunc
+	wg      sync.WaitGroup
+	notify  chan struct{}
+
+	claimMu   sync.Mutex
+	cursorUID int
+
+	rate      *shareCacheRateLimiter
+	slotsMu   sync.Mutex
+	pageSlots map[string]chan struct{}
+
+	interactive atomic.Int64
+
+	annMu       sync.Mutex
+	annotations map[string]cachedShareAnnotations
+}
+
+func newShareCacheCrawler() *shareCacheCrawler {
+	return &shareCacheCrawler{
+		progress:    map[string]shareCacheProgress{},
+		generations: map[int]int64{},
+		shareCtxs:   map[string]context.Context{},
+		cancels:     map[string]context.CancelFunc{},
+		shareActive: map[string]int{},
+		reruns:      map[int64]string{},
+		root:        context.Background(),
+		notify:      make(chan struct{}, 1),
+		pageSlots:   map[string]chan struct{}{},
+		annotations: map[string]cachedShareAnnotations{},
+	}
+}
+
+// NewShareCacheCrawler creates a scheduler for a caller that wants to own its
+// lifecycle (main builds one so shutdown can stop it before the store closes).
+func NewShareCacheCrawler() *shareCacheCrawler { return newShareCacheCrawler() }
+
+// shareCacheJobsEnabled reports whether the durable queue may run. It needs the
+// split cache database because cache_jobs lives there, and it honours the
+// rollback switch.
+func shareCacheJobsEnabled(deps Deps) bool {
+	if deps.Store == nil || !deps.Store.CacheEnabled() {
+		return false
+	}
+	return !strings.EqualFold(strings.TrimSpace(os.Getenv(shareCacheJobsEnv)), "off")
+}
+
+// Start launches the worker pool. It is idempotent and safe to call through
+// every Ensure path, which is what lets tests drive the queue without an HTTP
+// server.
+func (c *shareCacheCrawler) Start(deps Deps) {
+	if !shareCacheJobsEnabled(deps) {
+		return
+	}
+	c.mu.Lock()
+	if c.started {
+		c.mu.Unlock()
+		return
+	}
+	c.started = true
+	c.store = deps.Store
+	ctx, cancel := context.WithCancel(context.Background())
+	c.root = ctx
+	c.stop = cancel
+	workers := shareCacheWorkers
+	if workers < 1 {
+		workers = 1
+	}
+	if c.rate == nil {
+		c.rate = newShareCacheRateLimiter(shareCacheBackgroundRate, shareCacheBackgroundBurst)
+	}
+	c.mu.Unlock()
+
+	if _, err := deps.Store.RequeueExpiredCacheJobs(ctx, time.Now()); err != nil {
+		logShareCacheIssue(deps, "share cache: recover expired jobs", err)
+	}
+	for i := 0; i < workers; i++ {
+		c.wg.Add(1)
+		go c.worker(ctx, deps)
+	}
+}
+
+// Stop cancels every worker and waits for in-flight executor writes to end.
+// main calls it before closing the store.
+func (c *shareCacheCrawler) Stop() {
+	c.mu.Lock()
+	if c.stop != nil {
+		c.stop()
+	}
+	for key, cancel := range c.cancels {
+		cancel()
+		delete(c.cancels, key)
+		delete(c.shareCtxs, key)
+	}
+	c.started = false
+	c.stop = nil
+	c.mu.Unlock()
+	c.wg.Wait()
+}
+
+func (c *shareCacheCrawler) worker(ctx context.Context, deps Deps) {
+	defer c.wg.Done()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		default:
+		}
+		job, ok, err := c.claim(ctx, deps)
+		if err != nil {
+			// The store closing under a test (or during shutdown) must stop the
+			// worker instead of logging a claim failure every idle tick.
+			if isCacheStoreClosed(err) {
+				return
+			}
+			if !errors.Is(err, context.Canceled) {
+				logShareCacheIssue(deps, "share cache: claim job", err)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(shareCacheWorkerIdle):
+			}
+			continue
+		}
+		if !ok {
+			select {
+			case <-ctx.Done():
+				return
+			case <-c.notify:
+			case <-time.After(shareCacheWorkerIdle):
+			}
+			continue
+		}
+		c.executeJob(ctx, deps, job)
+	}
+}
+
+func (c *shareCacheCrawler) claim(ctx context.Context, deps Deps) (store.CacheJob, bool, error) {
+	c.claimMu.Lock()
+	defer c.claimMu.Unlock()
+	job, ok, err := deps.Store.ClaimCacheJob(ctx, c.cursorUID, time.Now(), shareCacheJobLease)
+	if err != nil || !ok {
+		return job, ok, err
+	}
+	c.cursorUID = job.UID
+	return job, true, nil
+}
+
+func isCacheStoreClosed(err error) bool {
+	if err == nil {
+		return false
+	}
+	text := err.Error()
+	return errors.Is(err, sql.ErrConnDone) || strings.Contains(text, "database is closed")
+}
+
+func (c *shareCacheCrawler) wake() {
+	select {
+	case c.notify <- struct{}{}:
+	default:
+	}
+}
+
+// NoteInteractive records that a user-facing request happened. P2 and lower
+// tasks yield at the next page boundary while the interaction is fresh, so a
+// background crawl does not compete with the page the person just opened.
+func (c *shareCacheCrawler) NoteInteractive() {
+	c.interactive.Store(time.Now().UnixNano())
+}
+
+func (c *shareCacheCrawler) waitForInteractive(ctx context.Context, priority int) error {
+	if priority < shareCachePriorityRecent || shareCacheInteractiveQuiet <= 0 {
+		return nil
+	}
+	deadline := time.Now().Add(shareCacheInteractiveMaxHold)
+	for {
+		last := time.Unix(0, c.interactive.Load())
+		quietFor := time.Since(last)
+		if quietFor >= shareCacheInteractiveQuiet || time.Now().After(deadline) {
+			return nil
+		}
+		wait := shareCacheInteractiveQuiet - quietFor
+		if wait > 50*time.Millisecond {
+			wait = 50 * time.Millisecond
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(wait):
+		}
+	}
+}
+
+func (c *shareCacheCrawler) acquirePageSlot(ctx context.Context, accountID string) (func(), error) {
+	c.slotsMu.Lock()
+	slot := c.pageSlots[accountID]
+	if slot == nil {
+		slot = make(chan struct{}, 2)
+		c.pageSlots[accountID] = slot
+	}
+	c.slotsMu.Unlock()
+	select {
+	case slot <- struct{}{}:
+		return func() { <-slot }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (c *shareCacheCrawler) shareContext(parent context.Context, uid int, shareID string) context.Context {
+	key := shareCacheKey(uid, shareID)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if ctx, ok := c.shareCtxs[key]; ok {
+		select {
+		case <-ctx.Done():
+			// A previous clear canceled this share; the new task deserves a
+			// fresh context or it would abort immediately.
+		default:
+			return ctx
+		}
+	}
+	ctx, cancel := context.WithCancel(parent)
+	c.shareCtxs[key] = ctx
+	c.cancels[key] = cancel
+	return ctx
+}
+
+func (c *shareCacheCrawler) releaseShare(uid int, shareID string) {
+	key := shareCacheKey(uid, shareID)
+	c.mu.Lock()
+	if c.shareActive[key] > 0 {
+		c.shareActive[key]--
+	}
+	remaining := c.shareActive[key]
+	store := c.store
+	c.mu.Unlock()
+	if remaining > 0 || store == nil {
+		return
+	}
+	// Progress is about work happening now: between two directory tasks the
+	// entry disappears until the next claim. Whether anything is still queued
+	// is a durable question (cache_jobs), not this map's.
+	c.mu.Lock()
+	delete(c.progress, key)
+	c.mu.Unlock()
+
+	if n, err := store.CountActiveCacheJobs(context.Background(), uid, shareID); err == nil && n > 0 {
+		return
+	}
+	c.mu.Lock()
+	if cancel, ok := c.cancels[key]; ok {
+		cancel()
+		delete(c.cancels, key)
+	}
+	delete(c.shareCtxs, key)
+	delete(c.shareActive, key)
+	c.mu.Unlock()
+}
+
+// Ensure queues the share root for a normal (or forced) refresh. It never
+// blocks on upstream work.
+func (c *shareCacheCrawler) Ensure(deps Deps, uid int, shareID string, force bool) {
+	if !shareCacheJobsEnabled(deps) {
+		return
+	}
+	shareID = strings.TrimSpace(shareID)
+	if shareID == "" {
+		return
+	}
+	if _, err := deps.Store.ShareFavoriteByShareID(context.Background(), uid, shareID); err != nil {
+		return
+	}
+	c.Start(deps)
+	kind := store.CacheJobKindRefresh
+	priority := shareCachePriorityTTL
+	if force {
+		kind = store.CacheJobKindRebuild
+		priority = shareCachePriorityInteractive
+	} else {
+		st, err := deps.Store.GetShareCacheState(context.Background(), uid, shareID)
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			priority = shareCachePriorityRoot
+		case err != nil:
+			return
+		case !shareCacheDue(st, time.Now()):
+			return
+		case st.IndexedAt == "":
+			priority = shareCachePriorityRoot
+		}
+	}
+	c.enqueue(deps, store.CacheJob{UID: uid, ShareID: shareID, Kind: kind, Priority: priority})
+}
+
+// EnsureStale keeps the old share-level entry point: it queues the root even
+// when the share-level index looks fresh, because a directory's own timestamp
+// is the sharper staleness signal.
+func (c *shareCacheCrawler) EnsureStale(deps Deps, uid int, shareID string) {
+	if !shareCacheJobsEnabled(deps) {
+		return
+	}
+	shareID = strings.TrimSpace(shareID)
+	if shareID == "" {
+		return
+	}
+	if _, err := deps.Store.ShareFavoriteByShareID(context.Background(), uid, shareID); err != nil {
+		return
+	}
+	c.Start(deps)
+	c.enqueue(deps, store.CacheJob{
+		UID: uid, ShareID: shareID, Kind: store.CacheJobKindRefresh,
+		Priority: shareCachePriorityRoot,
+	})
+}
+
+// EnsureDir queues exactly one directory. This is the browse path's entry
+// point: the page has already been served from cache, so this only hints the
+// background queue.
+func (c *shareCacheCrawler) EnsureDir(deps Deps, uid int, shareID, folderID string, priority int) {
+	if !shareCacheJobsEnabled(deps) {
+		return
+	}
+	shareID = strings.TrimSpace(shareID)
+	folderID = strings.TrimSpace(folderID)
+	if shareID == "" {
+		return
+	}
+	if _, err := deps.Store.ShareFavoriteByShareID(context.Background(), uid, shareID); err != nil {
+		return
+	}
+	c.Start(deps)
+	if !c.dirMayRun(deps, uid, shareID) {
+		return
+	}
+	if priority < 0 {
+		priority = 0
+	}
+	if priority > 4 {
+		priority = 4
+	}
+	c.enqueue(deps, store.CacheJob{
+		UID: uid, ShareID: shareID, FolderID: folderID,
+		Kind: store.CacheJobKindRefresh, Priority: priority,
+	})
+}
+
+// EnsureChildren queues the immediate folder children of a directory that was
+// just fetched synchronously. The synchronous request only proves that one
+// directory; its subfolders still need their own durable tasks.
+func (c *shareCacheCrawler) EnsureChildren(deps Deps, uid int, shareID string, entries []store.ShareCacheEntry, priority int) {
+	if !shareCacheJobsEnabled(deps) {
+		return
+	}
+	shareID = strings.TrimSpace(shareID)
+	if shareID == "" {
+		return
+	}
+	if _, err := deps.Store.ShareFavoriteByShareID(context.Background(), uid, shareID); err != nil {
+		return
+	}
+	c.Start(deps)
+	if priority < shareCachePriorityRecent {
+		priority = shareCachePriorityRecent
+	}
+	for _, entry := range entries {
+		if entry.Kind != "drive#folder" || entry.ID == "" {
+			continue
+		}
+		c.enqueue(deps, store.CacheJob{
+			UID: uid, ShareID: shareID, FolderID: entry.ID,
+			Kind: store.CacheJobKindRefresh, Priority: priority,
+		})
+	}
+}
+
+// Resume queues the share for "continue what never finished": complete, fresh
+// directories are skipped by the executor, and every skipped directory still
+// expands its child folders so missing descendants are discovered.
+func (c *shareCacheCrawler) Resume(deps Deps, uid int, shareID string) {
+	if !shareCacheJobsEnabled(deps) {
+		return
+	}
+	shareID = strings.TrimSpace(shareID)
+	if shareID == "" {
+		return
+	}
+	if _, err := deps.Store.ShareFavoriteByShareID(context.Background(), uid, shareID); err != nil {
+		return
+	}
+	c.Start(deps)
+	c.enqueue(deps, store.CacheJob{
+		UID: uid, ShareID: shareID, Kind: store.CacheJobKindResume,
+		Priority: shareCachePriorityRoot,
+	})
+}
+
+// EnsureDue queues every favourite whose index is due. It is what the
+// favourites page calls; the response is already written from the cache.
+func (c *shareCacheCrawler) EnsureDue(deps Deps, uid int) {
+	if !shareCacheJobsEnabled(deps) {
+		return
+	}
+	ctx := context.Background()
+	favs, err := deps.Store.ListShareFavorites(ctx, uid)
+	if err != nil {
+		return
+	}
+	states := map[string]store.ShareCacheState{}
+	if list, err := deps.Store.ListShareCacheStates(ctx, uid); err == nil {
+		for _, st := range list {
+			states[st.ShareID] = st
+		}
+	}
+	now := time.Now()
+	for _, fav := range favs {
+		if st, ok := states[fav.ShareID]; ok && !shareCacheDue(st, now) {
+			continue
+		}
+		c.Ensure(deps, uid, fav.ShareID, false)
+	}
+}
+
+// dirMayRun applies a share-level failure backoff to a stale-directory hint.
+// Only a share that has never indexed anything is gated this way: a failure
+// that happened before any directory existed is usually an open/auth problem
+// for the whole share. Once a share has an index, a failed directory keeps its
+// own job backoff and must not stop hints for other directories.
+func (c *shareCacheCrawler) dirMayRun(deps Deps, uid int, shareID string) bool {
+	st, err := deps.Store.GetShareCacheState(context.Background(), uid, shareID)
+	if err != nil {
+		return errors.Is(err, store.ErrNotFound)
+	}
+	if st.Error == "" || st.IndexedAt != "" {
+		return true
+	}
+	at, ok := shareCacheRetryAt(st)
+	return !ok || !time.Now().Before(at)
+}
+
+func (c *shareCacheCrawler) enqueue(deps Deps, job store.CacheJob) {
+	key := shareCacheKey(job.UID, job.ShareID)
+	c.mu.Lock()
+	if c.store == nil {
+		c.store = deps.Store
+	}
+	if _, ok := c.cancels[key]; !ok {
+		ctx, cancel := context.WithCancel(c.root)
+		c.shareCtxs[key] = ctx
+		c.cancels[key] = cancel
+	}
+	c.mu.Unlock()
+
+	queued, err := deps.Store.EnqueueCacheJob(context.Background(), job)
+	if err != nil {
+		logShareCacheIssue(deps, "share cache: enqueue directory job", err)
+		c.releaseShare(job.UID, job.ShareID)
+		return
+	}
+	// A running task upgraded by an explicit rebuild is re-run once with the
+	// stronger mode so the rebuild is not lost behind an in-flight refresh.
+	if queued.State == store.CacheJobRunning && job.Kind == store.CacheJobKindRebuild {
+		c.mu.Lock()
+		c.reruns[queued.ID] = job.Kind
+		c.mu.Unlock()
+	}
+	c.wake()
+}
+
+// CancelShare stops every running task of one share and retires its queued
+// ones. Writes already staged are discarded by the executor.
+func (c *shareCacheCrawler) CancelShare(uid int, shareID string) {
+	key := shareCacheKey(uid, shareID)
+	c.mu.Lock()
+	if cancel, ok := c.cancels[key]; ok {
+		cancel()
+	}
+	store := c.store
+	c.mu.Unlock()
+	if store != nil {
+		_, _ = store.CancelCacheJobs(context.Background(), uid, shareID)
+	}
+	c.mu.Lock()
+	delete(c.progress, key)
+	c.mu.Unlock()
+}
+
+// CancelUser stops every task of one user and advances the generation guard,
+// so a task that already passed its cancellation check still refuses to write
+// after a cache clear.
+func (c *shareCacheCrawler) CancelUser(uid int) {
+	c.mu.Lock()
+	c.generations[uid]++
+	prefix := shareCacheKey(uid, "")
+	store := c.store
+	for key, cancel := range c.cancels {
+		if strings.HasPrefix(key, prefix) {
+			cancel()
+			delete(c.cancels, key)
+			delete(c.shareCtxs, key)
+		}
+	}
+	for key := range c.progress {
+		if strings.HasPrefix(key, prefix) {
+			delete(c.progress, key)
+		}
+	}
+	c.mu.Unlock()
+	if store != nil {
+		_, _ = store.CancelCacheJobs(context.Background(), uid, "")
+	}
+}
+
+// Progress reports one share's live progress. The bool is false when no task
+// is running or queued.
+func (c *shareCacheCrawler) Progress(uid int, shareID string) (shareCacheProgress, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	p, ok := c.progress[shareCacheKey(uid, shareID)]
+	return p, ok
+}
+
+func (c *shareCacheCrawler) generationChanged(uid int, generation int64) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.generations[uid] != generation
+}
+
+func (c *shareCacheCrawler) currentGeneration(uid int) int64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.generations[uid]
+}
+
+func (c *shareCacheCrawler) setProgress(uid int, shareID string, fn func(*shareCacheProgress)) {
+	key := shareCacheKey(uid, shareID)
+	c.mu.Lock()
+	p := c.progress[key]
+	p.Crawling = true
+	fn(&p)
+	c.progress[key] = p
+	c.mu.Unlock()
+}
+
+func (c *shareCacheCrawler) annotationFor(ctx context.Context, deps Deps, uid int, shareID string) shareAnnotations {
+	key := shareCacheKey(uid, shareID)
+	c.annMu.Lock()
+	if cached, ok := c.annotations[key]; ok && time.Since(cached.at) < shareCacheAnnotationTTL {
+		c.annMu.Unlock()
+		return cached.ann
+	}
+	c.annMu.Unlock()
+	ann := loadShareAnnotations(ctx, deps, uid, shareID)
+	c.annMu.Lock()
+	c.annotations[key] = cachedShareAnnotations{at: time.Now(), ann: ann}
+	c.annMu.Unlock()
+	return ann
+}

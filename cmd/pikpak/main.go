@@ -117,6 +117,8 @@ func main() {
 		}
 	}()
 
+	scheduler := httpapi.NewShareCacheCrawler()
+	defer scheduler.Stop()
 	deps := httpapi.Deps{
 		Version: version.Version,
 		// Stream tokens get their own key derived from the master key, so a
@@ -129,6 +131,7 @@ func main() {
 		Store:      st,
 		Sessions:   sessions,
 		Queue:      queue,
+		ShareCache: scheduler,
 	}
 	deps.DirGuard = dirGuard
 	handler := httpapi.NewMux(deps)

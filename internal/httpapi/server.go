@@ -96,6 +96,12 @@ func NewMux(deps Deps) *http.ServeMux {
 	if deps.PathCache == nil {
 		deps.PathCache = newPathCache()
 	}
+	// The directory queue starts with the API surface; its workers own all
+	// background share refreshes. Start is idempotent and a no-op when the
+	// cache database or the queue is switched off.
+	if deps.Store != nil {
+		deps.ShareCache.Start(deps)
+	}
 	if len(deps.PlaySecret) == 0 {
 		secret := make([]byte, 32)
 		if _, err := crand.Read(secret); err != nil {
