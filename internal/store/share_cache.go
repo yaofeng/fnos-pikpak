@@ -32,6 +32,10 @@ type ShareCacheDir struct {
 	FetchedAt time.Time
 	Complete  bool
 	ItemCount int64
+	// Generation advances on every successful snapshot swap. A paging cursor
+	// embeds it so a refresh invalidates the walk instead of mixing rows from
+	// two snapshots. The legacy table has no such column and reports 0.
+	Generation int64
 }
 
 func cacheBool(v bool) int {
