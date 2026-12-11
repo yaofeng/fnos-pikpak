@@ -92,7 +92,15 @@ func (s *Store) migrateLegacyCache(ctx context.Context) error {
 		if err := setCacheMetaValue(s.cache.write, "legacy_migration_finished", "1"); err != nil {
 			return err
 		}
-		return setCacheMetaValue(s.cache.write, "legacy_migration_updated_at", time.Now().UTC().Format(time.RFC3339Nano))
+		if err := setCacheMetaValue(s.cache.write, "legacy_migration_updated_at", time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+			return err
+		}
+		// Snapshot what the legacy tables still occupy so the settings page can
+		// offer a cleanup without polling a COUNT/dbstat over the business
+		// database. Best effort: a failure only means the figure is computed on
+		// the first status read instead.
+		_, _, _ = s.legacyCacheFootprint(ctx)
+		return nil
 	}
 
 	for {

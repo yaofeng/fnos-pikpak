@@ -296,6 +296,24 @@ button.primary {
   color: var(--warn);
 }
 
+/* Settings → cache manager: the one-time cleanup of the pre-split tables.
+   Kept visually separate from the per-share table because it affects the
+   whole installation, not one row. */
+.cache-legacy {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin: 12px 0;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.cache-legacy p {
+  margin: 4px 0 0;
+}
+
 /* Files — toolbar layout follows fnOS 文件管理: a navigation row (back,
    refresh, breadcrumb box, search) above an action row (icon+label buttons,
    then filters and the view switch on the right). */

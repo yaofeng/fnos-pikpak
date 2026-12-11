@@ -45,6 +45,12 @@ type cacheStore struct {
 	currentUID     int
 	currentShareID string
 
+	// Legacy-cache cleanup runs in the background after the one-time copy.
+	cleanupMu      sync.Mutex
+	cleanupRunning bool
+	cleanupCancel  context.CancelFunc
+	cleanupWg      sync.WaitGroup
+
 	migrationHook func(done int64) error
 }
 
@@ -99,6 +105,16 @@ func (c *cacheStore) close() error {
 	}
 	c.mu.Unlock()
 	c.wg.Wait()
+
+	// A cleanup started from the settings page outlives its HTTP request;
+	// shutdown cancels it and waits before the database handles close.
+	c.cleanupMu.Lock()
+	if c.cleanupCancel != nil {
+		c.cleanupCancel()
+	}
+	c.cleanupMu.Unlock()
+	c.cleanupWg.Wait()
+
 	return errors.Join(c.read.Close(), c.write.Close())
 }
 

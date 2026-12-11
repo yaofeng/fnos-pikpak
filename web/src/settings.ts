@@ -62,9 +62,46 @@ export type CacheStatusItem = {
   entries_done: number
 }
 
+// LegacyCleanupStatus mirrors GET /api/share-cache/status's cache.legacy: the
+// one-time removal of the pre-split cache tables from pikpak.db. rows and
+// reclaimable_bytes are sampled once by the server; freed_bytes is filled in
+// after a successful cleanup.
+export type LegacyCleanupStatus = {
+  cleaned: boolean
+  running: boolean
+  rows: number
+  reclaimable_bytes: number
+  freed_bytes?: number
+  last_error: string
+}
+
 export type CacheStatus = {
   items: CacheStatusItem[]
   totals: { shares: number; dirs: number; entries: number }
+  cache?: {
+    enabled: boolean
+    migration?: { running: boolean; finished: boolean }
+    legacy?: LegacyCleanupStatus
+  }
+}
+
+// canCleanLegacyCache is the settings button's enabled state: the split must be
+// on, the one-time copy finished, and old rows must still exist. A running or
+// completed cleanup disables it too.
+export function canCleanLegacyCache(cache: CacheStatus['cache'] | undefined | null): boolean {
+  if (!cache?.enabled) return false
+  if (cache.migration && !cache.migration.finished) return false
+  const legacy = cache.legacy
+  if (!legacy || legacy.running || legacy.cleaned) return false
+  return legacy.rows > 0
+}
+
+// legacyCleanupBytes is what the button reports: the reclaimable space before
+// cleanup, the freed space after it.
+export function legacyCleanupBytes(legacy: LegacyCleanupStatus | undefined | null): number {
+  if (!legacy) return 0
+  if (legacy.cleaned) return legacy.freed_bytes ?? 0
+  return legacy.reclaimable_bytes
 }
 
 export type CacheSummary = {

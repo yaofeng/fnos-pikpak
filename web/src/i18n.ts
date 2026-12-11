@@ -251,6 +251,23 @@ const messages: Record<string, Entry> = {
     en: "Clear the cache for {name}? The share must be indexed again before it can be searched, and its favorite totals reset to pending.",
   },
   'cache.cleared_one': { 'zh-CN': '已清空「{name}」的缓存', en: 'Cleared the cache for {name}' },
+  'cache.legacy_title': { 'zh-CN': '旧缓存清理', en: 'Legacy cache cleanup' },
+  'cache.legacy_hint': {
+    'zh-CN': '拆分前的旧缓存表仍占用约 {size}（{rows} 行）。清理会删除这些旧行并回收磁盘空间。',
+    en: 'The pre-split cache tables still occupy about {size} ({rows} rows). Cleaning deletes those rows and reclaims the disk space.',
+  },
+  'cache.legacy_button': { 'zh-CN': '清理旧缓存', en: 'Clean legacy cache' },
+  'cache.legacy_running': { 'zh-CN': '清理中…', en: 'Cleaning…' },
+  'cache.legacy_none': { 'zh-CN': '没有需要清理的旧缓存。', en: 'No legacy cache to clean.' },
+  'cache.legacy_started': {
+    'zh-CN': '已开始清理旧缓存，完成后会提示释放的空间。',
+    en: 'Legacy cache cleanup started; the freed space is reported when it finishes.',
+  },
+  'cache.legacy_done': { 'zh-CN': '旧缓存已清理，释放 {size}。', en: 'Legacy cache cleaned, freed {size}.' },
+  'cache.legacy_confirm': {
+    'zh-CN': '将清空 pikpak.db 中的旧缓存表（约 {size}）并回收空间。清理后 PIKPAK_CACHE_DB=off 回退将没有旧缓存可读，缓存需要重新爬取。确定继续？',
+    en: 'This deletes the legacy cache tables in pikpak.db (about {size}) and reclaims the space. Afterward PIKPAK_CACHE_DB=off has no old cache to read and the cache must be crawled again. Continue?',
+  },
   'cache.empty': { 'zh-CN': '还没有可管理的分享缓存。', en: 'There is no share cache to manage yet.' },
   'cache.status_indexed': { 'zh-CN': '已索引', en: 'Indexed' },
   'cache.status_truncated': { 'zh-CN': '已截断', en: 'Truncated' },
