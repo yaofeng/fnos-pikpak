@@ -353,21 +353,21 @@ func (f *Fixture) metricSpecs() []metricSpec {
 	return []metricSpec{
 		{
 			name:        "dir_browse_regular",
-			description: "GET /api/share/files cache hit on a ~224-entry directory (GetShareCacheDir).",
+			description: "GET /api/share/files cache hit on a ~224-entry directory: one keyset page (GetShareCacheDirPage, limit 200).",
 			warmup:      3,
 			iterations:  30,
 			fn: func(ctx context.Context) error {
-				_, _, err := f.Store.GetShareCacheDir(ctx, ds.UID, ds.ShareID, ds.RegularDirID)
+				_, _, _, _, _, err := f.Store.GetShareCacheDirPage(ctx, ds.UID, ds.ShareID, ds.RegularDirID, "", 200)
 				return err
 			},
 		},
 		{
 			name:        "dir_browse_50k",
-			description: "GET /api/share/files cache hit on the 50,000-entry directory; the handler materialises all rows before its 2,000-row cap.",
+			description: "GET /api/share/files cache hit on the 50,000-entry directory: one 200-row keyset page, no full-directory materialisation.",
 			warmup:      2,
-			iterations:  10,
+			iterations:  20,
 			fn: func(ctx context.Context) error {
-				_, _, err := f.Store.GetShareCacheDir(ctx, ds.UID, ds.ShareID, ds.BigDirID)
+				_, _, _, _, _, err := f.Store.GetShareCacheDirPage(ctx, ds.UID, ds.ShareID, ds.BigDirID, "", 200)
 				return err
 			},
 		},
@@ -460,7 +460,7 @@ WHERE uid = ? AND share_id = ? AND parent_id = ?`, ds.UID, ds.ShareID, ds.BigDir
 		},
 		{
 			name:        "keyset_page_200",
-			description: "Keyset pagination the browser does not have yet: (name_lower, file_id) > cursor ORDER BY same LIMIT 200 on the 50k directory.",
+			description: "Raw keyset pagination on the 50k directory: (name_lower, file_id) > cursor ORDER BY same LIMIT 200 (the SQL behind GetShareCacheDirPage).",
 			warmup:      5,
 			iterations:  100,
 			fn: func(ctx context.Context) error {
