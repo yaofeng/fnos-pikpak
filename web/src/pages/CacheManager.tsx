@@ -9,11 +9,14 @@ import { reportCacheAlerts } from '../cacheAlerts'
 import {
   cacheStatusKey,
   cacheUpdatedAt,
+  cacheUsagePercent,
   canCleanLegacyCache,
   legacyCleanupBytes,
   showLegacyCleanup,
+  type CacheRetentionResult,
   type CacheStatus,
   type CacheStatusItem,
+  type CacheUsage,
 } from '../settings'
 import { notify, notifyError } from '../toast'
 
@@ -69,6 +72,7 @@ export default function CacheManager() {
   const items = status?.items ?? []
   const crawling = items.some((item) => item.crawling)
   const legacy = status?.cache?.legacy
+  const usage = status?.cache?.usage
   const legacyRunning = legacy?.running ?? false
   const canCleanLegacy = canCleanLegacyCache(status?.cache)
   const showLegacy = showLegacyCleanup(legacy)
@@ -129,6 +133,42 @@ export default function CacheManager() {
     }
   }
 
+  // cleanCold runs the retention pass: it archives and removes cache of shares
+// nobody favourited and nobody touched for 90 days, then evicts the coldest
+// unfavourited shares if the cache is over its size cap.
+  async function cleanCold(current: CacheUsage) {
+    if (
+      !window.confirm(
+        t('cache.retention_confirm')
+          .replace('{shares}', String(current.cold_shares))
+          .replace('{cold}', formatSize(current.cold_bytes)),
+      )
+    ) {
+      return
+    }
+    setBusy('retention')
+    try {
+      const result = await apiPost<CacheRetentionResult>('share-cache/retention', {})
+      if (!result || (result.deleted_shares ?? 0) === 0) {
+        notify(t('cache.retention_none'), 'info')
+      } else {
+        notify(
+          t('cache.retention_done')
+            .replace('{shares}', String(result.deleted_shares))
+            .replace('{entries}', String(result.deleted_entries))
+            .replace('{size}', formatSize(result.freed_bytes))
+            .replace('{files}', String(result.archived?.length ?? 0)),
+          'info',
+        )
+      }
+      await load(true)
+    } catch (e) {
+      if (!(e instanceof ApiError)) notifyError((e as Error).message)
+    } finally {
+      setBusy('')
+    }
+  }
+
   // cleanLegacy removes the pre-split tables from the business database. The
   // confirmation spells out that PIKPAK_CACHE_DB=off loses the old snapshot.
   async function cleanLegacy() {
@@ -174,6 +214,41 @@ export default function CacheManager() {
         </div>
       </div>
       <p className="muted">{t('cache.manage_hint')}</p>
+      {usage ? (
+        <div className="cache-legacy">
+          <div>
+            <strong>{t('cache.usage_title')}</strong>
+            <p className="muted small">
+              {t('cache.usage_hint')
+                .replace('{used}', formatSize(usage.bytes))
+                .replace('{limit}', formatSize(usage.limit_bytes))
+                .replace('{percent}', String(cacheUsagePercent(usage) ?? 0))
+                .replace('{cold}', formatSize(usage.cold_bytes))
+                .replace('{shares}', String(usage.cold_shares))}
+            </p>
+            {usage.last_result ? (
+              <p className="muted small">
+                {t('cache.retention_last')
+                  .replace('{time}', dateText(usage.last_result.ran_at))
+                  .replace('{shares}', String(usage.last_result.deleted_shares))
+                  .replace('{entries}', String(usage.last_result.deleted_entries))
+                  .replace('{size}', formatSize(usage.last_result.freed_bytes))}
+              </p>
+            ) : usage.last_retention_at ? (
+              <p className="muted small">
+                {t('cache.retention_last_time').replace('{time}', dateText(usage.last_retention_at))}
+              </p>
+            ) : null}
+          </div>
+          <button
+            type="button"
+            disabled={busy !== ''}
+            onClick={() => void cleanCold(usage)}
+          >
+            {busy === 'retention' ? t('cache.retention_running') : t('cache.retention_button')}
+          </button>
+        </div>
+      ) : null}
       {legacy && showLegacy ? (
         <div className="cache-legacy">
           <div>

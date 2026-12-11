@@ -1077,6 +1077,18 @@ WHERE uid = ? AND share_id = ? AND state IN ('pending', 'running')`, uid, shareI
 	return n, err
 }
 
+// CountAllActiveCacheJobs reports how many pending/running tasks exist across
+// every user. The idle maintenance loop uses it to wait for a quiet window.
+func (s *Store) CountAllActiveCacheJobs(ctx context.Context) (int, error) {
+	if s.cache == nil {
+		return 0, ErrCacheDisabled
+	}
+	var n int
+	err := s.cache.read.QueryRowContext(ctx, `
+SELECT COUNT(*) FROM cache_jobs WHERE state IN ('pending', 'running')`).Scan(&n)
+	return n, err
+}
+
 // CacheJobStageCount is the number of staged rows a job still holds.
 func (s *Store) CacheJobStageCount(ctx context.Context, jobID int64) (int64, error) {
 	if s.cache == nil {

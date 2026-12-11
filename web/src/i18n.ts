@@ -251,6 +251,29 @@ const messages: Record<string, Entry> = {
     en: "Clear the cache for {name}? The share must be indexed again before it can be searched, and its favorite totals reset to pending.",
   },
   'cache.cleared_one': { 'zh-CN': '已清空「{name}」的缓存', en: 'Cleared the cache for {name}' },
+  'cache.usage_title': { 'zh-CN': '缓存占用', en: 'Cache usage' },
+  'cache.usage_hint': {
+    'zh-CN':
+      '已占用 {used} / 上限 {limit}（{percent}%）。冷数据 {cold}，分布在 {shares} 个长期未访问的未收藏分享。',
+    en: 'Using {used} of a {limit} cap ({percent}%). Cold data: {cold} across {shares} unfavorited, long-unvisited shares.',
+  },
+  'cache.retention_button': { 'zh-CN': '清理冷数据', en: 'Clean cold data' },
+  'cache.retention_running': { 'zh-CN': '清理中…', en: 'Cleaning…' },
+  'cache.retention_confirm': {
+    'zh-CN':
+      '将归档并删除 {shares} 个长期未访问的未收藏分享缓存（约 {cold}），归档文件是可重新导入的 JSON。确定继续？',
+    en: 'Archive and delete the cache of {shares} unfavorited shares that have not been visited for a long time (about {cold}); the archive is a re-importable JSON file. Continue?',
+  },
+  'cache.retention_none': { 'zh-CN': '没有需要清理的冷数据。', en: 'There is no cold data to clean.' },
+  'cache.retention_done': {
+    'zh-CN': '已清理 {shares} 个分享、{entries} 条记录，释放约 {size}；归档 {files} 个文件。',
+    en: 'Cleaned {shares} shares and {entries} entries, freeing about {size}; archived {files} files.',
+  },
+  'cache.retention_last': {
+    'zh-CN': '上次清理：{time}，删除 {shares} 个分享 / {entries} 条记录，释放约 {size}。',
+    en: 'Last cleanup: {time}; removed {shares} shares / {entries} entries, freeing about {size}.',
+  },
+  'cache.retention_last_time': { 'zh-CN': '上次清理：{time}。', en: 'Last cleanup: {time}.' },
   'cache.legacy_title': { 'zh-CN': '旧缓存清理', en: 'Legacy cache cleanup' },
   'cache.legacy_hint': {
     'zh-CN': '拆分前的旧缓存表仍占用约 {size}（{rows} 行）。清理会删除这些旧行并回收磁盘空间。',

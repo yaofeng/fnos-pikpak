@@ -53,7 +53,18 @@ var (
 	// shareCacheEnsureDueLimit bounds how many due directories one favourites
 	// page load may queue; the audit sweep picks up the remainder.
 	shareCacheEnsureDueLimit = 128
+	// Cache upkeep runs on its own daily cadence. It waits for a quiet window
+	// before deleting or vacuuming: an open share page must never compete with
+	// retention, and VACUUM needs an otherwise idle writer.
+	shareCacheMaintenanceInterval     = 24 * time.Hour
+	shareCacheMaintenanceInitialDelay = 10 * time.Minute
+	shareCacheMaintenanceIdle         = 30 * time.Second
+	shareCacheMaintenancePoll         = time.Minute
+	shareCacheMaintenanceRetry        = 30 * time.Minute
+	shareCacheMaintenanceMaxWait      = 10 * time.Minute
 )
+
+var errShareCacheMaintenanceBusy = errors.New("share cache: no idle window for maintenance")
 
 // shareCacheRateLimiter is a small token bucket for background page requests.
 // The per-client PikPak limiter still enforces the account's own 10 req/s;
@@ -214,6 +225,14 @@ func (c *shareCacheCrawler) Start(deps Deps) {
 	c.wg.Add(1)
 	go c.ftsBackfillLoop(ctx, deps)
 
+	// Retention, the idle WAL/optimize pass and the controlled VACUUM also run
+	// independently of the crawl queue; PIKPAK_CACHE_MAINTENANCE=off is their
+	// rollback switch.
+	if store.ShareCacheMaintenanceEnabled() && deps.Store.CacheEnabled() {
+		c.wg.Add(1)
+		go c.maintenanceLoop(ctx, deps)
+	}
+
 	if !jobsEnabled {
 		return
 	}
@@ -294,6 +313,114 @@ func (c *shareCacheCrawler) ftsBackfillLoop(ctx context.Context, deps Deps) {
 		case <-time.After(shareCacheFTSBackfillPause):
 		}
 	}
+}
+
+// maintenanceLoop runs retention and database upkeep in the quietest window it
+// can find. A busy cache skips this cycle rather than competing with a person's
+// browse; the retry is short because the initial delay already waited for
+// startup.
+func (c *shareCacheCrawler) maintenanceLoop(ctx context.Context, deps Deps) {
+	defer c.wg.Done()
+	if delay := shareCacheMaintenanceInitialDelay; delay > 0 {
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+	}
+	for {
+		delay := shareCacheMaintenanceInterval
+		if !c.runMaintenanceCycle(ctx, deps) {
+			delay = shareCacheMaintenanceRetry
+		}
+		if delay <= 0 {
+			return
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+	}
+}
+
+// runMaintenanceCycle reports whether it found an idle window and ran.
+func (c *shareCacheCrawler) runMaintenanceCycle(ctx context.Context, deps Deps) bool {
+	if deps.Store == nil || !deps.Store.CacheEnabled() {
+		return false
+	}
+	// The one-time legacy copy owns the writer while it runs; VACUUM or
+	// retention must not interleave with the rows it is still producing.
+	if migration, ok := deps.Store.CacheMigrationStatus(); ok && !migration.Finished && migration.Error == "" {
+		return false
+	}
+	if err := c.waitForMaintenanceIdle(ctx, deps); err != nil {
+		if !errors.Is(err, context.Canceled) && !errors.Is(err, errShareCacheMaintenanceBusy) {
+			logShareCacheIssue(deps, "share cache: wait for maintenance", err)
+		}
+		return false
+	}
+	uids, err := deps.Store.ListCacheUIDs(ctx)
+	if err != nil {
+		logShareCacheIssue(deps, "share cache: list cache users", err)
+		return false
+	}
+	for _, uid := range uids {
+		if ctx.Err() != nil {
+			return false
+		}
+		if _, err := deps.Store.RunRetention(ctx, uid, store.RetentionOptions{Archive: true}); err != nil &&
+			!errors.Is(err, store.ErrCacheRetentionRunning) && !errors.Is(err, context.Canceled) {
+			logShareCacheIssue(deps, "share cache: retention", err)
+		}
+	}
+	if _, err := deps.Store.RunCacheMaintenance(ctx, store.CacheMaintenanceOptions{Vacuum: true}); err != nil {
+		if !errors.Is(err, store.ErrCacheMaintenanceRunning) && !errors.Is(err, context.Canceled) {
+			logShareCacheIssue(deps, "share cache: maintenance", err)
+		}
+		// A busy writer or a failed VACUUM is worth another try soon; the next
+		// daily slot may be too far away.
+		return false
+	}
+	return true
+}
+
+// waitForMaintenanceIdle waits for no interactive request during the quiet
+// window and no pending directory task. After MaxWait it gives up so a
+// perpetually busy cache does not hold the goroutine forever.
+func (c *shareCacheCrawler) waitForMaintenanceIdle(ctx context.Context, deps Deps) error {
+	deadline := time.Now().Add(shareCacheMaintenanceMaxWait)
+	for {
+		if c.interactiveQuietFor(shareCacheMaintenanceIdle) {
+			if n, err := deps.Store.CountAllActiveCacheJobs(ctx); err == nil && n == 0 {
+				return nil
+			}
+		}
+		if time.Now().After(deadline) {
+			return errShareCacheMaintenanceBusy
+		}
+		poll := shareCacheMaintenancePoll
+		if poll <= 0 {
+			poll = time.Millisecond
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(poll):
+		}
+	}
+}
+
+func (c *shareCacheCrawler) interactiveQuietFor(d time.Duration) bool {
+	if d <= 0 {
+		return true
+	}
+	last := time.Unix(0, c.interactive.Load())
+	return time.Since(last) >= d
 }
 
 // auditLoop is the rolling seven-day audit: it periodically queues every cached

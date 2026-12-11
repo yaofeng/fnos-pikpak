@@ -4,6 +4,7 @@ import {
   cacheStatusKey,
   cacheSummary,
   cacheUpdatedAt,
+  cacheUsagePercent,
   canCleanLegacyCache,
   changedSettings,
   diagDatabaseSize,
@@ -266,5 +267,28 @@ describe('showLegacyCleanup', () => {
   test('does not render without a legacy status', () => {
     expect(showLegacyCleanup(undefined)).toBe(false)
     expect(showLegacyCleanup(null)).toBe(false)
+  })
+})
+
+describe('cacheUsagePercent', () => {
+  const usage = (bytes: number, limit_bytes: number) => ({
+    enabled: true,
+    bytes,
+    limit_bytes,
+    cold_bytes: 0,
+    cold_shares: 0,
+    last_retention_at: '',
+  })
+
+  test('reports the rounded percentage and clamps an over-cap cache', () => {
+    expect(cacheUsagePercent(usage(512, 2048))).toBe(25)
+    expect(cacheUsagePercent(usage(3000, 2048))).toBe(100)
+    expect(cacheUsagePercent(usage(0, 2048))).toBe(0)
+  })
+
+  test('has no percentage without a usable cap', () => {
+    expect(cacheUsagePercent(usage(512, 0))).toBeNull()
+    expect(cacheUsagePercent(undefined)).toBeNull()
+    expect(cacheUsagePercent(null)).toBeNull()
   })
 })
