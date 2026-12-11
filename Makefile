@@ -13,7 +13,7 @@ else
 SIGN_ARGS := --key $(FN_KEY) --cert $(FN_CERT)
 endif
 
-.PHONY: build build-linux test genicon web dev set-version fpk release
+.PHONY: build build-linux test genicon web dev set-version fpk release cache-bench
 
 build:
 	$(GO) build -trimpath -ldflags "$(LDFLAGS)" -o dist/pikpak ./cmd/pikpak
@@ -24,6 +24,14 @@ build-linux:
 
 test:
 	$(GO) test ./...
+
+# Print the cache v2 baseline as JSON: a fixed 500k-entry dataset, the p50/p95
+# of the current cache read/write paths, DB/WAL bytes and peak memory. Also
+# writes dist/cache-bench.json. Benchmark-only: nothing here touches the
+# running app.
+cache-bench:
+	@mkdir -p dist
+	@$(GO) run ./tools/cachebench -out dist/cache-bench.json
 
 genicon:
 	$(GO) run ./tools/genicon
