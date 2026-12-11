@@ -518,15 +518,21 @@ export default function Files() {
         <div className="crumb-box">
           <Breadcrumb stack={stack} onNavigate={navigate} onDropOn={handleDrop} />
         </div>
-        <label className="fm-search">
+        {/* A <form> of its own: a bare input joins Chrome's implicit "unowned"
+            form, where the kept-alive Settings password field makes Chrome
+            offer saved logins. See Favorites.tsx. */}
+        <form className="fm-search" role="search" onSubmit={(e) => e.preventDefault()}>
           <SearchIcon />
           <input
             type="search"
+            name="files-filter"
+            autoComplete="off"
             placeholder={t('share.filter_placeholder')}
+            aria-label={t('share.filter_placeholder')}
             value={q}
             onChange={(e) => setQ(e.target.value)}
           />
-        </label>
+        </form>
       </div>
 
       <div className="fm-actions">
