@@ -139,10 +139,11 @@ export default function ShareBrowser({
   const [hits, setHits] = useState<ShareSearchHit[] | null>(null)
   // searchMeta carries the server's total/local_total/truncated for the page
   // on screen: the table says when rows were left out, and whether the matches
-  // are only in subfolders.
+  // are only in subfolders. total_at_least marks a 500+ short-word result.
   const [searchMeta, setSearchMeta] = useState<{
     total: number
     truncated: boolean
+    total_at_least?: boolean
     local_total?: number
   } | null>(null)
   // dirTruncated says the last folder listing hit the server's row cap.
@@ -372,6 +373,7 @@ export default function ShareBrowser({
           setSearchMeta({
             total: page.total ?? page.items?.length ?? 0,
             truncated: page.truncated === true,
+            total_at_least: page.total_at_least === true,
             local_total: page.local_total,
           })
         } catch (err) {
@@ -886,7 +888,7 @@ export default function ShareBrowser({
               )}
               {resultNote && (
                 <p className="muted small fav-search-note">
-                  {t('share.search_truncated')
+                  {t(resultNote.totalAtLeast ? 'share.search_truncated_at_least' : 'share.search_truncated')
                     .replace('{shown}', String(resultNote.shown))
                     .replace('{total}', String(resultNote.total))}
                 </p>

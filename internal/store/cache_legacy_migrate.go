@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -88,7 +89,35 @@ func (s *Store) migrateLegacyCache(ctx context.Context) error {
 		s.cache.mu.Unlock()
 	}()
 
+	// The one-time copy can write hundreds of thousands of rows. Indexing each
+	// one through the trigram triggers would dominate the upgrade, so suspend
+	// them and let the resumable P4 backfill index the result afterwards.
+	// Searches use the bounded LIKE path while fts_ready is 0.
+	ftsSuspended := false
+	if total > 0 {
+		if st, err := s.ShareCacheFTSStatus(); err == nil && st.Available {
+			if err := s.suspendShareCacheFTS(ctx); err != nil {
+				return err
+			}
+			ftsSuspended = true
+		}
+	}
+	defer func() {
+		if ftsSuspended {
+			// An interrupted copy must not leave indexing suspended for the rest
+			// of this process: re-enable the triggers. A crash is repaired by
+			// migrateCacheFTS on the next start.
+			_ = s.resumeShareCacheFTS(context.Background())
+		}
+	}()
+
 	finish := func() error {
+		if ftsSuspended {
+			if err := s.resumeShareCacheFTS(ctx); err != nil {
+				return err
+			}
+			ftsSuspended = false
+		}
 		if err := setCacheMetaValue(s.cache.write, "legacy_migration_finished", "1"); err != nil {
 			return err
 		}
@@ -281,15 +310,41 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		}
 	}
 
-	entryStmt, err := tx.PrepareContext(ctx, `
-INSERT OR IGNORE INTO share_cache_entries
-  (uid, share_id, file_id, parent_id, name, name_lower, kind, size, category, mime_type,
-   modified_time, phase, restored, favorited)
-VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-	if err != nil {
-		return err
+	// Copy the rows in multi-row INSERTs. With the FTS triggers attached (see
+	// cache_migrate.go), every inserted row also indexes a name; one statement
+	// per row makes that a Go-call per row, and the race detector alone turns a
+	// 500k-row upgrade into minutes. Batching keeps the trigger work in SQLite
+	// while cutting the statement overhead by two orders of magnitude.
+	const entryInsertBatch = 200
+	type legacyEntryRow struct {
+		fileID, parentID, name, nameLower, kind, category, mimeType, modifiedTime, phase string
+		size, restored, favorited                                                        int64
 	}
-	defer entryStmt.Close()
+	batch := make([]legacyEntryRow, 0, entryInsertBatch)
+	flushEntries := func() error {
+		if len(batch) == 0 {
+			return nil
+		}
+		var sqlText strings.Builder
+		sqlText.WriteString(`INSERT OR IGNORE INTO share_cache_entries
+  (uid, share_id, file_id, parent_id, name, name_lower, kind, size, category, mime_type,
+   modified_time, phase, restored, favorited) VALUES `)
+		args := make([]any, 0, len(batch)*14)
+		for i, e := range batch {
+			if i > 0 {
+				sqlText.WriteByte(',')
+			}
+			sqlText.WriteString(`(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+			args = append(args, key.uid, key.shareID, e.fileID, e.parentID, e.name, e.nameLower,
+				e.kind, e.size, e.category, e.mimeType, e.modifiedTime, e.phase, e.restored, e.favorited)
+		}
+		if _, err := tx.ExecContext(ctx, sqlText.String(), args...); err != nil {
+			return err
+		}
+		batch = batch[:0]
+		return nil
+	}
+
 	entryRows, err := legacy.QueryContext(ctx, `
 SELECT file_id, parent_id, name, name_lower, kind, size, category, mime_type,
        modified_time, phase, restored, favorited
@@ -298,27 +353,29 @@ FROM share_cache_entries WHERE uid = ? AND share_id = ?`, key.uid, key.shareID)
 		return err
 	}
 	for entryRows.Next() {
-		var (
-			fileID, parentID, name, nameLower, kind, category, mimeType, modifiedTime, phase string
-			size, restored, favorited                                                        int64
-		)
-		if err := entryRows.Scan(&fileID, &parentID, &name, &nameLower, &kind, &size,
-			&category, &mimeType, &modifiedTime, &phase, &restored, &favorited); err != nil {
+		var e legacyEntryRow
+		if err := entryRows.Scan(&e.fileID, &e.parentID, &e.name, &e.nameLower, &e.kind, &e.size,
+			&e.category, &e.mimeType, &e.modifiedTime, &e.phase, &e.restored, &e.favorited); err != nil {
 			entryRows.Close()
 			return err
 		}
-		if existing[parentID] {
+		if existing[e.parentID] {
 			continue
 		}
-		if _, err := entryStmt.ExecContext(ctx, key.uid, key.shareID, fileID, parentID, name,
-			nameLower, kind, size, category, mimeType, modifiedTime, phase, restored, favorited); err != nil {
-			entryRows.Close()
-			return err
+		batch = append(batch, e)
+		if len(batch) == entryInsertBatch {
+			if err := flushEntries(); err != nil {
+				entryRows.Close()
+				return err
+			}
 		}
 	}
 	err = entryRows.Err()
 	entryRows.Close()
 	if err != nil {
+		return err
+	}
+	if err := flushEntries(); err != nil {
 		return err
 	}
 

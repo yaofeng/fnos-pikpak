@@ -603,6 +603,10 @@ const messages: Record<string, Entry> = {
     'zh-CN': '显示前 {shown} 条，共 {total} 条。',
     en: 'Showing first {shown} of {total}.',
   },
+  'favorites.search_truncated_at_least': {
+    'zh-CN': '显示前 {shown} 条，至少共 {total} 条。',
+    en: 'Showing first {shown} of at least {total}.',
+  },
   'favorites.add': { 'zh-CN': '新增收藏', en: 'Add share' },
   'favorites.go_search': { 'zh-CN': '去全网搜索', en: 'Find shares' },
   'favorites.open_location': { 'zh-CN': '打开所在位置', en: 'Open location' },
@@ -755,6 +759,10 @@ const messages: Record<string, Entry> = {
   'share.search_truncated': {
     'zh-CN': '显示前 {shown} 条，共 {total} 条。',
     en: 'Showing first {shown} of {total}.',
+  },
+  'share.search_truncated_at_least': {
+    'zh-CN': '显示前 {shown} 条，至少共 {total} 条。',
+    en: 'Showing first {shown} of at least {total}.',
   },
   'share.search_indexing': {
     'zh-CN': '索引更新中，结果可能不完整。',

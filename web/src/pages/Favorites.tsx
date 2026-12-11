@@ -153,8 +153,13 @@ export default function Favorites() {
   // the debounced request has not answered yet).
   const [hits, setHits] = useState<ShareSearchHit[] | null>(null)
   // searchMeta carries the server's total/truncated for the page on screen, so
-  // a capped search can say how many matches it left out.
-  const [searchMeta, setSearchMeta] = useState<{ total: number; truncated: boolean } | null>(null)
+  // a capped search can say how many matches it left out. total_at_least marks
+  // a bounded short-word result whose total is a floor ("500+").
+  const [searchMeta, setSearchMeta] = useState<{
+    total: number
+    truncated: boolean
+    total_at_least?: boolean
+  } | null>(null)
   // searchFailed separates a failed request from a real "no matches".
   const [searchFailed, setSearchFailed] = useState(false)
   // status is the per-favourite indexing state the progress line and the
@@ -256,7 +261,11 @@ export default function Favorites() {
           )
           if (seq !== searchSeq.current) return
           setHits((page.items ?? []).map((hit) => ({ ...hit, id: hit.file_id })))
-          setSearchMeta({ total: page.total ?? page.items?.length ?? 0, truncated: page.truncated === true })
+          setSearchMeta({
+            total: page.total ?? page.items?.length ?? 0,
+            truncated: page.truncated === true,
+            total_at_least: page.total_at_least === true,
+          })
         } catch (err) {
           if (seq !== searchSeq.current) return
           setHits([])
@@ -767,7 +776,7 @@ export default function Favorites() {
             )}
             {resultNote && (
               <p className="muted small fav-search-note">
-                {t('favorites.search_truncated')
+                {t(resultNote.totalAtLeast ? 'favorites.search_truncated_at_least' : 'favorites.search_truncated')
                   .replace('{shown}', String(resultNote.shown))
                   .replace('{total}', String(resultNote.total))}
               </p>

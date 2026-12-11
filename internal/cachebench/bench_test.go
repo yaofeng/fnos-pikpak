@@ -91,6 +91,20 @@ func BenchmarkSearchLikeEndToEnd(b *testing.B) {
 	}
 }
 
+// BenchmarkSearchFTSEndToEnd is the >=3-character path the PR-6 acceptance
+// threshold covers (p95 <=100ms after NAS calibration, dev measured single
+// digit milliseconds).
+func BenchmarkSearchFTSEndToEnd(b *testing.B) {
+	f := benchFixture(b)
+	ctx := context.Background()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, _, _, _, err := f.Store.SearchShareCache(ctx, f.Dataset.UID, "", "", "复仇者", 200); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
 func BenchmarkCountAllEntries(b *testing.B) {
 	f := benchFixture(b)
 	ctx := context.Background()
@@ -244,6 +258,7 @@ func TestRunProducesReport(t *testing.T) {
 		"search_like_count":        true,
 		"search_like_fetch_200":    true,
 		"search_like_end_to_end":   true,
+		"search_fts_end_to_end":    true,
 		"count_all_entries":        true,
 		"count_dir_entries":        true,
 		"count_share_cache_status": true,

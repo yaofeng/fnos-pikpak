@@ -43,26 +43,30 @@ export function openInitialPath(hit: ShareSearchHit, isFolder: boolean): PathNod
 }
 
 // ShareSearchPayload is one /api/share-cache/search page. total counts every
-// match; truncated says the limit cut the rows short. local_total (single-share
-// searches only) counts the matches directly in the searched folder.
+// match; truncated says the limit cut the rows short. total_at_least marks a
+// bounded short-word search, where the server stops at 500 and total is a
+// lower bound ("500+"), not an exact count. local_total (single-share searches
+// only) counts the matches directly in the searched folder.
 export type ShareSearchPayload = {
   items: ShareSearchHit[]
   total: number
   truncated: boolean
+  total_at_least?: boolean
   local_total?: number
 }
 
 // searchResultNote returns the counts for the "showing first X of N" line when
 // a search page was capped. A complete page that returned every match needs no
-// note, so null means there is nothing to add.
+// note, so null means there is nothing to add. totalAtLeast says the server's
+// bounded short-word search stopped at its cap, so the total is a floor.
 export function searchResultNote(
-  page: { total?: number; truncated?: boolean } | null,
+  page: { total?: number; truncated?: boolean; total_at_least?: boolean } | null,
   shown: number,
-): { shown: number; total: number } | null {
+): { shown: number; total: number; totalAtLeast: boolean } | null {
   if (!page) return null
   const total = page.total ?? shown
   if (!page.truncated && shown >= total) return null
-  return { shown, total }
+  return { shown, total, totalAtLeast: page.total_at_least === true }
 }
 
 // searchShowsOnlyDescendants reports that the current folder itself has no

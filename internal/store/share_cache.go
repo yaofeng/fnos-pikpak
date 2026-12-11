@@ -554,20 +554,7 @@ func escapeShareCacheLike(s string) string {
 // LIKE-escaped; empty terms (including a query of only operators) produce no
 // groups. The returned bool is false when there is nothing to search for.
 func shareCacheSearchClause(query string) (string, []any, bool) {
-	groups := make([][]string, 0, 1)
-	for _, group := range strings.Split(query, "|") {
-		terms := make([]string, 0, 1)
-		for _, term := range strings.Split(group, "&") {
-			term = strings.ToLower(strings.TrimSpace(term))
-			if term == "" {
-				continue
-			}
-			terms = append(terms, term)
-		}
-		if len(terms) > 0 {
-			groups = append(groups, terms)
-		}
-	}
+	groups := shareCacheSearchTerms(query)
 	if len(groups) == 0 {
 		return "", nil, false
 	}
@@ -614,13 +601,40 @@ func (s *Store) shareCacheSearchScope() (join, leftJoin, title string) {
 // SearchShareCache searches cached names under one share or across the user's
 // favourited shares. With shareID set, folderID scopes the search to that
 // folder and every descendant ("" is the share root). With shareID empty,
-// folderID is ignored and only favourited shares are searched. total counts
-// every match; localTotal counts the matches directly inside folderID (the
-// whole result set when searching across shares); truncated reports that limit
-// cut the hits short.
+// folderID is ignored and only favourited shares are searched. localTotal
+// counts the matches directly inside folderID (the whole result set when
+// searching across shares); truncated reports that limit cut the hits short.
+//
+// A query whose every word is at least three Unicode characters uses the
+// trigram index; any shorter word goes through the bounded LIKE fallback. Both
+// paths stop their count at ShareCacheSearchLikeCap matches: total is a lower
+// bound (at most ShareCacheSearchLikeCap) when more matches exist, and
+// truncated says the result may hold more rows than total.
 func (s *Store) SearchShareCache(ctx context.Context, uid int, shareID, folderID, query string, limit int) (hits []ShareCacheHit, total, localTotal int, truncated bool, err error) {
 	if limit <= 0 {
 		limit = 200
+	}
+	mode, ftsQuery, _, ok := prepareCacheSearch(query)
+	if !ok {
+		return []ShareCacheHit{}, 0, 0, false, nil
+	}
+	if mode == SearchModeFTS && s.cacheFTSReady(ctx) {
+		hits, total, localTotal, truncated, err := s.searchShareCacheFTS(ctx, uid, shareID, folderID, ftsQuery, limit)
+		if err == nil {
+			return hits, total, localTotal, truncated, nil
+		}
+		// A damaged, dropped or half-built index must never fail a search: the
+		// bounded LIKE path is the documented compatibility answer.
+	}
+	return s.searchShareCacheLike(ctx, uid, shareID, folderID, query, limit)
+}
+
+// searchShareCacheLike answers a query without the trigram index. It never
+// runs an exact COUNT: the row fetch stops at ShareCacheSearchLikeCap+1, which
+// keeps a one- or two-character query over 500k rows in bounded time.
+func (s *Store) searchShareCacheLike(ctx context.Context, uid int, shareID, folderID, query string, limit int) (hits []ShareCacheHit, total, localTotal int, truncated bool, err error) {
+	if limit > ShareCacheSearchLikeCap {
+		limit = ShareCacheSearchLikeCap
 	}
 	nameSQL, nameArgs, ok := shareCacheSearchClause(query)
 	if !ok {
@@ -630,28 +644,47 @@ func (s *Store) SearchShareCache(ctx context.Context, uid int, shareID, folderID
 	db := s.cacheReader()
 	favoriteJoin, favoriteLeftJoin, titleExpr := s.shareCacheSearchScope()
 	hitColumns := shareCacheHitColumns(titleExpr)
+	fetchLimit := ShareCacheSearchLikeCap + 1
 
-	var rows *sql.Rows
+	var (
+		rows           *sql.Rows
+		localCheckSQL  string
+		localCheckArgs []any
+	)
 	if shareID == "" {
 		scope := `
 FROM share_cache_entries e
 ` + favoriteJoin + `
 WHERE e.uid = ? AND `
-		countArgs := make([]any, 0, 1+len(nameArgs))
-		countArgs = append(countArgs, uid)
-		countArgs = append(countArgs, nameArgs...)
-		if err = db.QueryRowContext(ctx, `SELECT COUNT(*)`+scope+nameSQL, countArgs...).Scan(&total); err != nil {
-			return nil, 0, 0, false, err
-		}
-		// A favourite-wide search has no "current folder", so every match is
-		// local to the only scope it has.
-		localTotal = total
-		rowArgs := make([]any, 0, len(countArgs)+1)
-		rowArgs = append(rowArgs, countArgs...)
-		rowArgs = append(rowArgs, limit+1)
+		rowArgs := make([]any, 0, 1+len(nameArgs)+1)
+		rowArgs = append(rowArgs, uid)
+		rowArgs = append(rowArgs, nameArgs...)
+		rowArgs = append(rowArgs, fetchLimit)
 		rows, err = db.QueryContext(ctx, `SELECT `+hitColumns+scope+nameSQL+`
 ORDER BY e.name_lower, e.file_id
 LIMIT ?`, rowArgs...)
+	} else if folderID == "" {
+		// A whole-share search covers every cached row of the share; only a
+		// real subtree needs the recursive walk below. This is the same scope
+		// the FTS path uses, so switching index modes never changes results.
+		const where = `
+WHERE e.uid = ? AND e.share_id = ? AND `
+		rowArgs := make([]any, 0, 3+len(nameArgs))
+		rowArgs = append(rowArgs, uid, shareID)
+		rowArgs = append(rowArgs, nameArgs...)
+		rowArgs = append(rowArgs, fetchLimit)
+		rows, err = db.QueryContext(ctx, `SELECT `+hitColumns+`
+FROM share_cache_entries e
+`+favoriteLeftJoin+where+nameSQL+`
+ORDER BY e.name_lower, e.file_id
+LIMIT ?`, rowArgs...)
+		localCheckSQL = `
+SELECT 1 FROM share_cache_entries e
+WHERE e.uid = ? AND e.share_id = ? AND e.parent_id = ? AND ` + nameSQL + `
+LIMIT 1`
+		localCheckArgs = make([]any, 0, 3+len(nameArgs))
+		localCheckArgs = append(localCheckArgs, uid, shareID, folderID)
+		localCheckArgs = append(localCheckArgs, nameArgs...)
 	} else {
 		const cte = `WITH RECURSIVE sub(id) AS (
   SELECT ?
@@ -661,50 +694,64 @@ LIMIT ?`, rowArgs...)
 )`
 		const where = `
 WHERE e.uid = ? AND e.share_id = ? AND `
-		countArgs := make([]any, 0, 5+len(nameArgs))
-		countArgs = append(countArgs, folderID, uid, shareID, uid, shareID)
-		countArgs = append(countArgs, nameArgs...)
-		if err = db.QueryRowContext(ctx, cte+`
-SELECT COUNT(*) FROM share_cache_entries e JOIN sub s ON e.parent_id = s.id`+where+nameSQL,
-			countArgs...).Scan(&total); err != nil {
-			return nil, 0, 0, false, err
-		}
-		// localTotal separates "nothing in this folder" from "nothing in this
-		// folder or below": the UI needs to know whether every hit came from a
-		// descendant.
-		const localWhere = `
-WHERE e.uid = ? AND e.share_id = ? AND e.parent_id = ? AND `
-		localArgs := make([]any, 0, 6+len(nameArgs))
-		localArgs = append(localArgs, folderID, uid, shareID, uid, shareID, folderID)
-		localArgs = append(localArgs, nameArgs...)
-		if err = db.QueryRowContext(ctx, cte+`
-SELECT COUNT(*) FROM share_cache_entries e JOIN sub s ON e.parent_id = s.id`+localWhere+nameSQL,
-			localArgs...).Scan(&localTotal); err != nil {
-			return nil, 0, 0, false, err
-		}
 		rowArgs := make([]any, 0, 6+len(nameArgs))
 		rowArgs = append(rowArgs, folderID, uid, shareID, uid, shareID)
 		rowArgs = append(rowArgs, nameArgs...)
-		rowArgs = append(rowArgs, limit+1)
+		rowArgs = append(rowArgs, fetchLimit)
 		rows, err = db.QueryContext(ctx, cte+`
 SELECT `+hitColumns+`
 FROM share_cache_entries e
 `+favoriteLeftJoin+`
 JOIN sub s ON e.parent_id = s.id`+where+nameSQL+`
 ORDER BY e.name_lower, e.file_id
-LIMIT ?`,
-			rowArgs...)
+LIMIT ?`, rowArgs...)
+		// If the cap hides every local match, one indexed probe still answers
+		// "is this folder itself empty?" without a COUNT over the subtree.
+		localCheckSQL = cte + `
+SELECT 1 FROM share_cache_entries e JOIN sub s ON e.parent_id = s.id
+WHERE e.uid = ? AND e.share_id = ? AND e.parent_id = ? AND ` + nameSQL + `
+LIMIT 1`
+		localCheckArgs = make([]any, 0, 6+len(nameArgs))
+		localCheckArgs = append(localCheckArgs, folderID, uid, shareID, uid, shareID, folderID)
+		localCheckArgs = append(localCheckArgs, nameArgs...)
 	}
 	if err != nil {
 		return nil, 0, 0, false, err
 	}
 
-	hits, err = collectShareCacheHits(rows)
+	all, err := collectShareCacheHits(rows)
 	if err != nil {
 		return nil, 0, 0, false, err
 	}
-	truncated = len(hits) > limit
-	if truncated {
+	capped := len(all) > ShareCacheSearchLikeCap
+	total = len(all)
+	if capped {
+		total = ShareCacheSearchLikeCap
+	}
+	truncated = len(all) > limit
+	if shareID == "" {
+		localTotal = total
+	} else {
+		for _, h := range all {
+			if h.ParentID == folderID {
+				localTotal++
+			}
+		}
+		if localTotal > total {
+			localTotal = total
+		}
+		if localTotal == 0 && total > 0 {
+			var one int
+			switch err := db.QueryRowContext(ctx, localCheckSQL, localCheckArgs...).Scan(&one); {
+			case err == nil:
+				localTotal = 1
+			case !errors.Is(err, sql.ErrNoRows):
+				return nil, 0, 0, false, err
+			}
+		}
+	}
+	hits = all
+	if len(hits) > limit {
 		hits = hits[:limit]
 	}
 	if err := s.attachShareCachePaths(ctx, uid, hits); err != nil {

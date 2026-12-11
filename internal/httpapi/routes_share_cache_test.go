@@ -200,10 +200,10 @@ func TestShareCacheSearchLimitClampAndOperators(t *testing.T) {
 		t.Fatalf("replace: %v", err)
 	}
 
-	// limit is capped at 500, and limit+1 still reports the truncation.
+	// limit is capped at 500, and the bounded total reports the floor.
 	rec, body := getJSON(t, h, "/api/share-cache/search?share_id=VO1&q=clamp&limit=1000", "1000")
 	items, _ := body["items"].([]any)
-	if rec.Code != http.StatusOK || len(items) != 500 || body["total"] != float64(501) || body["truncated"] != true {
+	if rec.Code != http.StatusOK || len(items) != 500 || body["total"] != float64(500) || body["truncated"] != true {
 		t.Fatalf("clamped search = %d items=%d body=%v", rec.Code, len(items), body)
 	}
 
