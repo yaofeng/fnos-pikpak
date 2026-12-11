@@ -521,6 +521,17 @@ func TestShareCacheListsAndCounts(t *testing.T) {
 	ctx := context.Background()
 	at := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 
+	// Counts are maintained on state rows; create the rows first so the
+	// direct directory writes below can move them.
+	for _, row := range []struct {
+		uid     int
+		shareID string
+	}{{1000, "VO1"}, {1000, "VO2"}, {1001, "VO1"}} {
+		if err := s.PutShareCacheState(ctx, row.uid, ShareCacheState{ShareID: row.shareID}); err != nil {
+			t.Fatalf("seed state %d/%s: %v", row.uid, row.shareID, err)
+		}
+	}
+
 	if _, err := s.ReplaceShareCacheDir(ctx, 1000, "VO1", "", at, true, []ShareCacheEntry{
 		{ID: "d1", ParentID: "", Name: "Sub", Kind: "drive#folder"},
 	}); err != nil {

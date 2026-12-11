@@ -219,7 +219,6 @@ func TestShareCacheStatusReportsProgressAndTotals(t *testing.T) {
 	deps, st, crawler := newShareCacheRouteDeps(t, newCacheUpstream(t, cacheTreeAnswer))
 	h := NewMux(deps)
 	ctx := context.Background()
-	at := time.Now()
 
 	renamed, err := st.AddShareFavorite(ctx, 1000, "VO1", "原始标题", "")
 	if err != nil {
@@ -249,17 +248,6 @@ func TestShareCacheStatusReportsProgressAndTotals(t *testing.T) {
 		ShareID: "VO3", Title: "索引标题", AttemptedAt: stamp,
 	}); err != nil {
 		t.Fatalf("put state 3: %v", err)
-	}
-	if _, err := st.ReplaceShareCacheDir(ctx, 1000, "VO1", "", at, true, []store.ShareCacheEntry{
-		{ID: "d1", Name: "Sub", Kind: "drive#folder"},
-		{ID: "f1", Name: "a.txt", Kind: "drive#file"},
-	}); err != nil {
-		t.Fatalf("replace root: %v", err)
-	}
-	if _, err := st.ReplaceShareCacheDir(ctx, 1000, "VO1", "d1", at, true, []store.ShareCacheEntry{
-		{ID: "f2", ParentID: "d1", Name: "b.txt", Kind: "drive#file"},
-	}); err != nil {
-		t.Fatalf("replace subtree: %v", err)
 	}
 
 	crawler.mu.Lock()
@@ -314,8 +302,8 @@ func TestShareCacheStatusReportsProgressAndTotals(t *testing.T) {
 	}
 
 	totals, _ := body["totals"].(map[string]any)
-	if totals["shares"] != float64(1) || totals["dirs"] != float64(2) || totals["entries"] != float64(3) {
-		t.Fatalf("totals = %v, want indexed shares only", totals)
+	if totals["shares"] != float64(1) || totals["dirs"] != float64(3) || totals["entries"] != float64(9) {
+		t.Fatalf("totals = %v, want the maintained aggregate of indexed shares only", totals)
 	}
 }
 
@@ -331,16 +319,16 @@ func TestShareCacheStatusAllIncludesCachedNonFavorite(t *testing.T) {
 	if _, err := st.AddShareFavorite(ctx, 1000, "VO1", "收藏分享", ""); err != nil {
 		t.Fatalf("add favorite: %v", err)
 	}
+	if _, err := st.ReplaceShareCacheDir(ctx, 1000, "VO2", "", at, true, []store.ShareCacheEntry{
+		{ID: "f2", Name: "imported.txt", Kind: "drive#file"},
+	}); err != nil {
+		t.Fatalf("replace imported root: %v", err)
+	}
 	if err := st.PutShareCacheState(ctx, 1000, store.ShareCacheState{
 		ShareID: "VO2", Title: "导入分享", IndexedAt: at.Format(time.RFC3339Nano),
 		Dirs: 1, Entries: 1,
 	}); err != nil {
 		t.Fatalf("put imported state: %v", err)
-	}
-	if _, err := st.ReplaceShareCacheDir(ctx, 1000, "VO2", "", at, true, []store.ShareCacheEntry{
-		{ID: "f2", Name: "imported.txt", Kind: "drive#file"},
-	}); err != nil {
-		t.Fatalf("replace imported root: %v", err)
 	}
 	// An attempt that never indexed anything is not a cache and must not be
 	// listed as one.
@@ -479,12 +467,20 @@ func TestShareCacheClearOneShareKeepsOthers(t *testing.T) {
 // a job can never be missed between the POST response and this poll.
 func waitForShareCacheIdle(t *testing.T, crawler *shareCacheCrawler, uid int, shareIDs ...string) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for {
 		busy := false
 		for _, shareID := range shareIDs {
 			if _, ok := crawler.Progress(uid, shareID); ok {
 				busy = true
+			}
+			crawler.mu.Lock()
+			st := crawler.store
+			crawler.mu.Unlock()
+			if st != nil {
+				if n, err := st.CountActiveCacheJobs(context.Background(), uid, shareID); err == nil && n > 0 {
+					busy = true
+				}
 			}
 		}
 		if !busy {
@@ -1191,14 +1187,10 @@ func TestShareCacheRebuildRejectsUnknownMode(t *testing.T) {
 	}
 }
 
-// A crawl that stops at the page limit has written real rows, so the status
-// row must report a partial index stamped with the moment it stopped — not
-// "never indexed", which is what the old indexed_at-only contract produced.
+// A legacy truncated state (written before the directory queue) still renders
+// as partial: the row carries rows that were written before the interruption,
+// so "never indexed" would be wrong.
 func TestShareCacheStatusReportsPartialIndex(t *testing.T) {
-	old := shareCacheMaxPages
-	shareCacheMaxPages = 3 // root (2 pages) and A fit; C trips the limit
-	t.Cleanup(func() { shareCacheMaxPages = old })
-
 	up := newCacheUpstream(t, cacheTreeAnswer)
 	deps, st, _ := newShareCacheRouteDeps(t, up)
 	h := NewMux(deps)
@@ -1206,18 +1198,11 @@ func TestShareCacheStatusReportsPartialIndex(t *testing.T) {
 	if _, err := st.AddShareFavorite(ctx, 1000, "VO1", "Share One", ""); err != nil {
 		t.Fatalf("add favorite: %v", err)
 	}
-	if err := crawlShareCache(ctx, deps, 1000, "VO1", false, nil); err != nil {
-		t.Fatalf("crawl: %v", err)
-	}
-	state, err := st.GetShareCacheState(ctx, 1000, "VO1")
-	if err != nil {
-		t.Fatalf("state: %v", err)
-	}
-	if !state.Truncated || state.IndexedAt != "" {
-		t.Fatalf("seed state = %+v, want a truncated crawl with no complete index", state)
-	}
-	if state.Dirs == 0 {
-		t.Fatalf("seed state crawled nothing: %+v", state)
+	stamp := time.Now().UTC().Format(time.RFC3339Nano)
+	if err := st.PutShareCacheState(ctx, 1000, store.ShareCacheState{
+		ShareID: "VO1", AttemptedAt: stamp, Truncated: true, Dirs: 2, Entries: 5,
+	}); err != nil {
+		t.Fatalf("put state: %v", err)
 	}
 
 	rec, body := getJSON(t, h, "/api/share-cache/status", "1000")
@@ -1232,8 +1217,8 @@ func TestShareCacheStatusReportsPartialIndex(t *testing.T) {
 	if item["status"] != "partial" {
 		t.Fatalf("status = %v, want partial (row %v)", item["status"], item)
 	}
-	if item["updated_at"] != state.AttemptedAt {
-		t.Fatalf("updated_at = %v, want the interruption time %q", item["updated_at"], state.AttemptedAt)
+	if item["updated_at"] != stamp {
+		t.Fatalf("updated_at = %v, want the interruption time %q", item["updated_at"], stamp)
 	}
 	if item["truncated"] != true {
 		t.Fatalf("truncated = %v", item["truncated"])

@@ -434,6 +434,11 @@ func TestAFailedCrawlBacksOffBeforeRetrying(t *testing.T) {
 	if err := deps.Store.PutShareCacheState(context.Background(), 1000, state); err != nil {
 		t.Fatalf("age state: %v", err)
 	}
+	// The durable queue keeps its own next_attempt_at; age that too, the same
+	// way the backoff window would expire in production.
+	if _, err := deps.Store.ResetCacheJobBackoff(context.Background(), 1000, "share-retry"); err != nil {
+		t.Fatalf("age job backoff: %v", err)
+	}
 	if rec, body := getJSON(t, h, "/api/share?favorite_id="+strconv.FormatInt(fav.ID, 10), "1000"); rec.Code != http.StatusOK {
 		t.Fatalf("reopen after backoff: %d %v", rec.Code, body)
 	}

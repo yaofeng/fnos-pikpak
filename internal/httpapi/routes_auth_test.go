@@ -18,6 +18,11 @@ import (
 
 func newAuthTestDeps(t *testing.T, pikpakURL string) (Deps, *store.Store) {
 	t.Helper()
+	// Tests run the directory queue inline; the production budgets (6 req/s,
+	// 250ms interactive quiet) would only add wall-clock without exercising
+	// different logic. The limiter itself has a dedicated test.
+	shareCacheBackgroundRate = 0
+	shareCacheInteractiveQuiet = 0
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "pikpak.db"), filepath.Join(dir, "secret.key"))
 	if err != nil {

@@ -87,6 +87,78 @@ var cacheSchemaStatements = []string{
   updated_at       TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (uid, share_id)
 )`,
+	// cache_jobs is the durable directory refresh queue. One row is one
+	// directory; the partial unique index is what turns concurrent triggers
+	// into a single active task instead of one crawl per request.
+	`CREATE TABLE IF NOT EXISTS cache_jobs (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  uid             INTEGER NOT NULL,
+  share_id        TEXT NOT NULL,
+  folder_id       TEXT NOT NULL DEFAULT '',
+  kind            TEXT NOT NULL DEFAULT 'refresh',
+  priority        INTEGER NOT NULL DEFAULT 3,
+  state           TEXT NOT NULL DEFAULT 'pending',
+  attempts        INTEGER NOT NULL DEFAULT 0,
+  not_before      TEXT NOT NULL DEFAULT '',
+  lease_until     TEXT NOT NULL DEFAULT '',
+  checkpoint      TEXT NOT NULL DEFAULT '',
+  last_error      TEXT NOT NULL DEFAULT '',
+  last_error_kind TEXT NOT NULL DEFAULT '',
+  created_at      TEXT NOT NULL,
+  updated_at      TEXT NOT NULL
+)`,
+	`CREATE UNIQUE INDEX IF NOT EXISTS idx_cache_jobs_active
+  ON cache_jobs(uid, share_id, folder_id, kind)
+  WHERE state IN ('pending', 'running')`,
+	`CREATE INDEX IF NOT EXISTS idx_cache_jobs_due
+  ON cache_jobs(state, not_before, uid, priority)`,
+	`CREATE INDEX IF NOT EXISTS idx_cache_jobs_share
+  ON cache_jobs(uid, share_id, state)`,
+	// cache_job_runs is the audit trail: one row per claim that ended, so a
+	// directory's retries and yields are explainable after the fact.
+	`CREATE TABLE IF NOT EXISTS cache_job_runs (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  job_id      INTEGER NOT NULL,
+  uid         INTEGER NOT NULL,
+  share_id    TEXT NOT NULL,
+  folder_id   TEXT NOT NULL DEFAULT '',
+  kind        TEXT NOT NULL DEFAULT '',
+  started_at  TEXT NOT NULL DEFAULT '',
+  finished_at TEXT NOT NULL DEFAULT '',
+  pages       INTEGER NOT NULL DEFAULT 0,
+  entries     INTEGER NOT NULL DEFAULT 0,
+  outcome     TEXT NOT NULL DEFAULT '',
+  error_kind  TEXT NOT NULL DEFAULT '',
+  error       TEXT NOT NULL DEFAULT ''
+)`,
+	`CREATE INDEX IF NOT EXISTS idx_cache_job_runs_job
+  ON cache_job_runs(job_id, id)`,
+	`CREATE INDEX IF NOT EXISTS idx_cache_job_runs_share
+  ON cache_job_runs(uid, share_id, id)`,
+	// share_cache_stage holds every page a directory fetch has seen since its
+	// last completed swap. A page and its checkpoint are committed together,
+	// so a restart resumes exactly where the last page ended.
+	`CREATE TABLE IF NOT EXISTS share_cache_stage (
+  job_id        INTEGER NOT NULL,
+  uid           INTEGER NOT NULL,
+  share_id      TEXT NOT NULL,
+  folder_id     TEXT NOT NULL DEFAULT '',
+  file_id       TEXT NOT NULL,
+  parent_id     TEXT NOT NULL,
+  name          TEXT NOT NULL,
+  name_lower    TEXT NOT NULL,
+  kind          TEXT NOT NULL,
+  size          INTEGER NOT NULL DEFAULT 0,
+  category      TEXT NOT NULL DEFAULT '',
+  mime_type     TEXT NOT NULL DEFAULT '',
+  modified_time TEXT NOT NULL DEFAULT '',
+  phase         TEXT NOT NULL DEFAULT '',
+  restored      INTEGER NOT NULL DEFAULT 0,
+  favorited     INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (job_id, file_id)
+)`,
+	`CREATE INDEX IF NOT EXISTS idx_cache_stage_folder
+  ON share_cache_stage(job_id, parent_id, file_id)`,
 }
 
 // migrateCacheSchema creates or verifies the cache database. It only reads a

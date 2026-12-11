@@ -1,0 +1,379 @@
+package httpapi
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"fnos-pikpak/internal/pikpak"
+	"fnos-pikpak/internal/store"
+)
+
+// executeJob runs one claimed directory task to completion, a budget yield, a
+// failure or a cancellation. It never panics the worker: every outcome is
+// recorded on the job itself.
+func (c *shareCacheCrawler) executeJob(ctx context.Context, deps Deps, job store.CacheJob) {
+	startedAt := time.Now()
+	key := shareCacheKey(job.UID, job.ShareID)
+
+	c.mu.Lock()
+	c.shareActive[key]++
+	if p, ok := c.progress[key]; ok {
+		p.Crawling = true
+		c.progress[key] = p
+	} else {
+		c.progress[key] = shareCacheProgress{Crawling: true}
+	}
+	c.mu.Unlock()
+	defer c.releaseShare(job.UID, job.ShareID)
+
+	shareCtx := c.shareContext(ctx, job.UID, job.ShareID)
+	runCtx, cancel := context.WithCancel(shareCtx)
+	defer cancel()
+	gen := c.currentGeneration(job.UID)
+	runCtx = context.WithValue(runCtx, shareCacheGenerationKey{}, func() bool {
+		return c.generationChanged(job.UID, gen)
+	})
+
+	if err := c.runJob(runCtx, shareCtx, deps, job, startedAt); err != nil {
+		logShareCacheIssue(deps, "share cache: execute "+cacheJobLogName(job), err)
+	}
+
+	// A rebuild that arrived while this task was running gets one fresh run.
+	c.mu.Lock()
+	rerun, ok := c.reruns[job.ID]
+	delete(c.reruns, job.ID)
+	c.mu.Unlock()
+	if ok && shareCtx.Err() == nil {
+		c.enqueue(deps, store.CacheJob{
+			UID: job.UID, ShareID: job.ShareID, FolderID: job.FolderID,
+			Kind: rerun, Priority: shareCachePriorityInteractive,
+		})
+	}
+}
+
+func cacheJobLogName(job store.CacheJob) string {
+	return fmt.Sprintf("job %d (%s/%s/%s)", job.ID, job.ShareID, job.FolderID, job.Kind)
+}
+
+// runJob is the directory executor. Its durable contract: a page is staged
+// and its checkpoint committed together; the directory is replaced in one
+// transaction only after the last page; failures and cancellations remove the
+// staged copy and leave the previous snapshot readable.
+func (c *shareCacheCrawler) runJob(ctx context.Context, shareCtx context.Context, deps Deps, job store.CacheJob, startedAt time.Time) error {
+	if err := shareCacheCheck(ctx); err != nil {
+		c.abortJob(ctx, deps, job, job.Checkpoint, startedAt, 0, shareCtx)
+		return nil
+	}
+
+	fav, err := deps.Store.ShareFavoriteByShareID(ctx, job.UID, job.ShareID)
+	if errors.Is(err, store.ErrNotFound) {
+		// The favourite was deleted while the task waited; no late write may
+		// repopulate its cache.
+		c.cancelJob(deps, job)
+		return nil
+	}
+	if err != nil {
+		return c.failJob(deps, job, err, startedAt, job.Checkpoint, 0)
+	}
+
+	client, err := deps.Sessions.ClientForAccount(ctx, job.UID, "")
+	if err != nil {
+		return c.failJob(deps, job, err, startedAt, job.Checkpoint, 0)
+	}
+	acctID := defaultAccountID(ctx, deps, job.UID)
+
+	token, cached := "", false
+	if deps.ShareSessions != nil {
+		token, _, cached = deps.ShareSessions.get(job.UID, acctID, job.ShareID, time.Now())
+	}
+	var opened *pikpak.ShareInfo
+	if !cached {
+		code := fav.PassCode
+		if code == "" {
+			if saved, err := deps.Store.SharePassCode(ctx, job.UID, job.ShareID); err == nil {
+				code = saved
+			}
+		}
+		info, openErr := client.GetShare(ctx, job.ShareID, code)
+		if openErr != nil {
+			return c.failJob(deps, job, openErr, startedAt, job.Checkpoint, 0)
+		}
+		token = info.PassCodeToken
+		if deps.ShareSessions != nil {
+			deps.ShareSessions.put(job.UID, acctID, job.ShareID, token, code, time.Now())
+		}
+		opened = &info
+		if info.Title != "" {
+			fav.Title = info.Title
+		}
+		if info.Owner != "" {
+			fav.OwnerName = info.Owner
+		}
+		_ = deps.Store.UpdateShareFavoriteMeta(ctx, job.UID, fav.ID, store.ShareFavoriteMeta{
+			OwnerName:      info.Owner,
+			OwnerAvatar:    info.Avatar,
+			ShareCreatedAt: info.CreatedAt,
+			ExpireAt:       info.ExpireAt,
+			// -1 means "leave the remembered totals alone": opening a share
+			// must not reset a previous crawl's count to zero.
+			FileCount: -1,
+			TotalSize: -1,
+		})
+	}
+
+	// A complete, fresh directory needs no upstream call. Resume and refresh
+	// both honour this; a rebuild does not.
+	if job.Kind != store.CacheJobKindRebuild && !job.Started() {
+		dir, entries, dirErr := deps.Store.GetShareCacheDir(ctx, job.UID, job.ShareID, job.FolderID)
+		if dirErr == nil && dir.Complete && shareCacheDirFresh(dir.FetchedAt, time.Now()) {
+			if err := deps.Store.FinishCacheJobNoop(ctx, job, startedAt, "skipped"); err != nil {
+				return err
+			}
+			c.expandChildren(deps, job, entries)
+			return nil
+		}
+	}
+
+	cp := job.Checkpoint
+	if cp.PagesDone == 0 && cp.PageToken == "" {
+		// Staging without a checkpoint must never happen (they commit
+		// together); if it does, trust the checkpoint and clear the orphans.
+		if n, err := deps.Store.CacheJobStageCount(ctx, job.ID); err == nil && n > 0 {
+			if err := deps.Store.ResetCacheJobStage(ctx, job.ID, store.CacheJobCheckpoint{}); err != nil {
+				return c.failJob(deps, job, err, startedAt, cp, 0)
+			}
+		}
+	}
+
+	annotations := c.annotationFor(ctx, deps, job.UID, job.ShareID)
+	claimPages := 0
+	claimStart := time.Now()
+
+	// The open response is the root's first page when it can be trusted; using
+	// it saves a listing call and seeds title/owner at the same time.
+	if opened != nil && job.FolderID == "" && cp.PagesDone == 0 && cp.PageToken == "" && shareOpenComplete(*opened) {
+		entries := shareAnnotationEntries(job.FolderID, opened.Files, annotations)
+		cp.PageToken = opened.NextPageToken
+		cp.PagesDone = 1
+		cp.EntriesDone = len(entries)
+		claimPages++
+		if err := deps.Store.StageCacheJobPage(ctx, job, entries, cp); err != nil {
+			if errors.Is(err, store.ErrCacheJobCanceled) {
+				c.cancelJob(deps, job)
+				return nil
+			}
+			return c.failJob(deps, job, fmt.Errorf("stage open page: %w", err), startedAt, cp, claimPages)
+		}
+		c.reportProgress(job, cp)
+		if opened.NextPageToken == "" {
+			return c.completeJob(ctx, shareCtx, deps, job, fav, cp, startedAt, claimPages)
+		}
+	}
+
+	for {
+		if err := shareCacheCheck(ctx); err != nil {
+			c.abortJob(ctx, deps, job, cp, startedAt, claimPages, shareCtx)
+			return nil
+		}
+		if claimPages >= shareCacheClaimPages || time.Since(claimStart) >= shareCacheClaimBudget {
+			return c.yieldJob(deps, job, cp, startedAt, claimPages)
+		}
+		if err := c.waitForInteractive(ctx, job.Priority); err != nil {
+			c.abortJob(ctx, deps, job, cp, startedAt, claimPages, shareCtx)
+			return nil
+		}
+		if c.rate != nil {
+			if err := c.rate.wait(ctx); err != nil {
+				c.abortJob(ctx, deps, job, cp, startedAt, claimPages, shareCtx)
+				return nil
+			}
+		}
+		release, err := c.acquirePageSlot(ctx, acctID)
+		if err != nil {
+			c.abortJob(ctx, deps, job, cp, startedAt, claimPages, shareCtx)
+			return nil
+		}
+		page, listErr := client.ListShareFiles(ctx, job.ShareID, job.FolderID, token, cp.PageToken)
+		release()
+		if listErr != nil {
+			// A clear/delete cancels the request context; that must retire the
+			// task, not record an upstream failure.
+			if err := shareCacheCheck(ctx); err != nil {
+				c.abortJob(ctx, deps, job, cp, startedAt, claimPages, shareCtx)
+				return nil
+			}
+			if cp.PageToken != "" && !cp.Restarted && isStalePageTokenError(listErr) {
+				// The upstream forgot the cursor; the directory has to be
+				// walked again from its first page. Once per task.
+				cp = store.CacheJobCheckpoint{Restarted: true}
+				if err := deps.Store.ResetCacheJobStage(ctx, job.ID, cp); err != nil {
+					return c.failJob(deps, job, err, startedAt, cp, claimPages)
+				}
+				claimPages = 0
+				continue
+			}
+			return c.failJob(deps, job, listErr, startedAt, cp, claimPages)
+		}
+
+		entries := shareAnnotationEntries(job.FolderID, page.Items, annotations)
+		cp.PageToken = page.NextPageToken
+		cp.PagesDone++
+		cp.EntriesDone += len(entries)
+		claimPages++
+		if err := deps.Store.StageCacheJobPage(ctx, job, entries, cp); err != nil {
+			if errors.Is(err, store.ErrCacheJobCanceled) {
+				c.cancelJob(deps, job)
+				return nil
+			}
+			return c.failJob(deps, job, fmt.Errorf("stage page: %w", err), startedAt, cp, claimPages)
+		}
+		c.reportProgress(job, cp)
+		if page.NextPageToken == "" {
+			return c.completeJob(ctx, shareCtx, deps, job, fav, cp, startedAt, claimPages)
+		}
+	}
+}
+
+func (c *shareCacheCrawler) completeJob(ctx context.Context, shareCtx context.Context, deps Deps, job store.CacheJob, fav store.ShareFavorite, cp store.CacheJobCheckpoint, startedAt time.Time, pages int) error {
+	if err := shareCacheCheck(ctx); err != nil {
+		c.abortJob(ctx, deps, job, cp, startedAt, pages, shareCtx)
+		return nil
+	}
+	swap, err := deps.Store.CompleteCacheDirJob(ctx, job, time.Now(), "", job.FolderID == "",
+		fav.Title, fav.OwnerName, startedAt, pages)
+	if err != nil {
+		if errors.Is(err, store.ErrCacheJobCanceled) {
+			c.cancelJob(deps, job)
+			return nil
+		}
+		return c.failJob(deps, job, err, startedAt, cp, pages)
+	}
+	c.setProgress(job.UID, job.ShareID, func(p *shareCacheProgress) {
+		p.FoldersDone++
+		p.EntriesDone = int64(cp.EntriesDone)
+	})
+	// Read the just-swapped rows from the store rather than only the current
+	// page: after a resume this job never saw the pages staged before it.
+	if _, entries, err := deps.Store.GetShareCacheDir(context.Background(), job.UID, job.ShareID, job.FolderID); err == nil {
+		c.expandChildren(deps, job, entries)
+	}
+	if job.FolderID == "" {
+		// The root is where a crawl starts, so its completion is the point to
+		// rebuild the remembered total from the cache rather than trust a
+		// delta against an older snapshot.
+		if err := deps.Store.RecalculateShareFavoriteStats(context.Background(), job.UID, job.ShareID); err != nil {
+			logShareCacheIssue(deps, "share cache: recalculate favourite totals", err)
+		}
+	} else if err := deps.Store.AddShareFavoriteStats(context.Background(), job.UID, job.ShareID,
+		swap.NewFiles-swap.OldFiles, swap.NewSize-swap.OldSize); err != nil {
+		logShareCacheIssue(deps, "share cache: update favourite totals", err)
+	}
+	return nil
+}
+
+// expandChildren queues the folder entries of a completed (or freshly skipped)
+// directory. Each child is its own directory task, which is what removes the
+// whole-share BFS: a depth-first crawl becomes a durable frontier.
+func (c *shareCacheCrawler) expandChildren(deps Deps, parent store.CacheJob, entries []store.ShareCacheEntry) {
+	kind := parent.Kind
+	if kind != store.CacheJobKindRebuild {
+		kind = store.CacheJobKindRefresh
+	}
+	if parent.Kind == store.CacheJobKindResume {
+		kind = store.CacheJobKindResume
+	}
+	priority := shareCacheChildPriority(parent.Priority)
+	for _, entry := range entries {
+		if entry.Kind != "drive#folder" || entry.ID == "" || entry.ID == parent.FolderID {
+			continue
+		}
+		// A resume must walk through fresh directories to discover missing
+		// descendants; each skipped directory expands its own children. A
+		// normal refresh stops at fresh subtrees to avoid a job flood.
+		if kind == store.CacheJobKindRefresh {
+			dir, _, err := deps.Store.GetShareCacheDir(context.Background(), parent.UID, parent.ShareID, entry.ID)
+			if err == nil && dir.Complete && shareCacheDirFresh(dir.FetchedAt, time.Now()) {
+				continue
+			}
+		}
+		c.enqueue(deps, store.CacheJob{
+			UID: parent.UID, ShareID: parent.ShareID, FolderID: entry.ID,
+			Kind: kind, Priority: priority,
+		})
+	}
+}
+
+func shareCacheChildPriority(parent int) int {
+	switch {
+	case parent <= shareCachePriorityInteractive:
+		return shareCachePriorityRoot
+	case parent >= shareCachePriorityTTL:
+		return shareCachePriorityTTL
+	default:
+		return parent + 1
+	}
+}
+
+func (c *shareCacheCrawler) reportProgress(job store.CacheJob, cp store.CacheJobCheckpoint) {
+	c.setProgress(job.UID, job.ShareID, func(p *shareCacheProgress) {
+		if int64(cp.EntriesDone) > p.EntriesDone {
+			p.EntriesDone = int64(cp.EntriesDone)
+		}
+	})
+}
+
+// abortJob decides between a user cancellation (retire the task, discard the
+// staging) and a worker shutdown (return it to the queue with its checkpoint
+// so the next process resumes it).
+func (c *shareCacheCrawler) abortJob(ctx context.Context, deps Deps, job store.CacheJob, cp store.CacheJobCheckpoint, startedAt time.Time, pages int, shareCtx context.Context) {
+	if shareCtx.Err() != nil {
+		c.cancelJob(deps, job)
+		return
+	}
+	if err := c.releaseJob(deps, job, cp, startedAt, pages, "stopped"); err != nil {
+		logShareCacheIssue(deps, "share cache: release interrupted job", err)
+	}
+}
+
+func (c *shareCacheCrawler) yieldJob(deps Deps, job store.CacheJob, cp store.CacheJobCheckpoint, startedAt time.Time, pages int) error {
+	return c.releaseJob(deps, job, cp, startedAt, pages, "yielded")
+}
+
+func (c *shareCacheCrawler) releaseJob(deps Deps, job store.CacheJob, cp store.CacheJobCheckpoint, startedAt time.Time, pages int, outcome string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return deps.Store.ReleaseCacheJob(ctx, job, cp, startedAt, pages, cp.EntriesDone, outcome)
+}
+
+func (c *shareCacheCrawler) failJob(deps Deps, job store.CacheJob, cause error, startedAt time.Time, cp store.CacheJobCheckpoint, pages int) error {
+	kind, wait := shareCacheFailurePolicy(cause)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := deps.Store.FailCacheDirJob(ctx, job, string(kind), shareCacheErrText(cause),
+		time.Now().Add(wait), startedAt, pages, cp.EntriesDone); err != nil {
+		return fmt.Errorf("record failure: %w", err)
+	}
+	return nil
+}
+
+func (c *shareCacheCrawler) cancelJob(deps Deps, job store.CacheJob) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = deps.Store.CancelCacheJob(ctx, job.ID)
+}
+
+// isStalePageTokenError recognises an expired continuation cursor. Any 400 or
+// 404 on a page beyond the first is treated as one: the safe response is to
+// restart that directory once, which the caller bounds with Restarted.
+func isStalePageTokenError(err error) bool {
+	var apiErr *pikpak.APIError
+	if errors.As(err, &apiErr) {
+		if apiErr.HTTPStatus() == 400 || apiErr.HTTPStatus() == 404 {
+			return true
+		}
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "page_token")
+}

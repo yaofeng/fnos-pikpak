@@ -70,15 +70,19 @@ func (s *Store) replaceShareCacheDir(ctx context.Context, db *sql.DB, v2 bool, u
 	defer func() { _ = tx.Rollback() }()
 
 	var stored string
+	var oldCount int64
+	dirExisted := true
 	err = tx.QueryRowContext(ctx, `
-SELECT fetched_at FROM share_cache_dirs
-WHERE uid = ? AND share_id = ? AND folder_id = ?`, uid, shareID, folderID).Scan(&stored)
+SELECT fetched_at, item_count FROM share_cache_dirs
+WHERE uid = ? AND share_id = ? AND folder_id = ?`, uid, shareID, folderID).Scan(&stored, &oldCount)
 	switch {
 	case err == nil:
 		if parseCacheTime(stored).After(fetchedAt) {
 			return false, nil
 		}
-	case !errors.Is(err, sql.ErrNoRows):
+	case errors.Is(err, sql.ErrNoRows):
+		dirExisted = false
+	default:
 		return false, err
 	}
 
@@ -140,6 +144,24 @@ ON CONFLICT(uid, share_id, folder_id) DO UPDATE SET
 		uid, shareID, folderID, fetchedAt.UTC().Format(time.RFC3339Nano),
 		cacheBool(complete), int64(len(entries))); err != nil {
 		return false, err
+	}
+
+	if v2 {
+		// A direct refresh (a synchronous browse, an import, a rebuild) writes
+		// the same rows a staged swap would, so an existing share row's totals
+		// must move too. No state row is created here: only the queue knows
+		// whether a share was actually attempted, and an empty partial browse
+		// must not look like a fresh crawl.
+		dirsDelta := int64(0)
+		if !dirExisted {
+			dirsDelta = 1
+		}
+		if _, err := tx.ExecContext(ctx, `
+UPDATE share_cache_state SET dirs = dirs + ?, entries = entries + ?
+WHERE uid = ? AND share_id = ?`,
+			dirsDelta, int64(len(entries))-oldCount, uid, shareID); err != nil {
+			return false, err
+		}
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -765,8 +787,8 @@ ON CONFLICT(uid, share_id) DO UPDATE SET
   owner=excluded.owner,
   indexed_at=excluded.indexed_at,
   attempted_at=excluded.attempted_at,
-  dirs=excluded.dirs,
-  entries=excluded.entries,
+  dirs=CASE WHEN excluded.dirs > 0 THEN excluded.dirs ELSE share_cache_state.dirs END,
+  entries=CASE WHEN excluded.entries > 0 THEN excluded.entries ELSE share_cache_state.entries END,
   truncated=excluded.truncated,
   error=excluded.error,
   error_kind=excluded.error_kind`,
@@ -1028,19 +1050,42 @@ WHERE uid = ? AND share_id = ? AND kind = 'drive#folder'
 			return err
 		}
 	}
+	if s.cache != nil {
+		// A prune is the one share-wide delete that can remove many rows at
+		// once; recomputing this share's counters here keeps the status page
+		// honest without paying for it on every poll.
+		if _, err := tx.ExecContext(ctx, `
+UPDATE share_cache_state SET
+  dirs = (SELECT COUNT(*) FROM share_cache_dirs WHERE uid = ? AND share_id = ?),
+  entries = (SELECT COUNT(*) FROM share_cache_entries WHERE uid = ? AND share_id = ?)
+WHERE uid = ? AND share_id = ?`,
+			uid, shareID, uid, shareID, uid, shareID); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
 }
 
 // CountShareCache reports indexed shares, cached directories and cached
-// entries for one user, for the settings totals. A share counts as indexed
-// only once a complete crawl stamped indexed_at; an attempt that failed or is
-// still running has no index to browse.
+// entries for one user, for the settings totals. With the split cache the
+// numbers come from the aggregates maintained by every directory swap, so a
+// two-second status poll reads one row per share instead of walking the whole
+// cache. The legacy rollback path keeps the original COUNT queries.
 func (s *Store) CountShareCache(ctx context.Context, uid int) (shares, dirs, entries int64, err error) {
-	err = s.cacheReader().QueryRowContext(ctx, `
+	if s.cache == nil {
+		err = s.db.QueryRowContext(ctx, `
 SELECT
   (SELECT COUNT(*) FROM share_cache_state WHERE uid = ? AND indexed_at <> ''),
   (SELECT COUNT(*) FROM share_cache_dirs WHERE uid = ?),
   (SELECT COUNT(*) FROM share_cache_entries WHERE uid = ?)`,
+			uid, uid, uid).Scan(&shares, &dirs, &entries)
+		return shares, dirs, entries, err
+	}
+	err = s.cache.read.QueryRowContext(ctx, `
+SELECT
+  (SELECT COUNT(*) FROM share_cache_state WHERE uid = ? AND indexed_at <> ''),
+  COALESCE((SELECT SUM(dirs) FROM share_cache_state WHERE uid = ?), 0),
+  COALESCE((SELECT SUM(entries) FROM share_cache_state WHERE uid = ?), 0)`,
 		uid, uid, uid).Scan(&shares, &dirs, &entries)
 	return shares, dirs, entries, err
 }

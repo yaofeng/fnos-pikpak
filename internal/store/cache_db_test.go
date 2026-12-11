@@ -62,6 +62,7 @@ func TestCacheDBCreatesSchemaV2(t *testing.T) {
 	db := cacheDBForTest(t, s)
 	for _, table := range []string{
 		"share_cache_dirs", "share_cache_entries", "share_cache_state", "cache_meta", "cache_favorites",
+		"cache_jobs", "cache_job_runs", "share_cache_stage",
 	} {
 		var n int
 		if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?`, table).Scan(&n); err != nil {
