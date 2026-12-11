@@ -200,14 +200,20 @@ func registerShareCacheRoutes(mux *http.ServeMux, deps Deps) {
 			writeError(w, http.StatusInternalServerError, "internal", "无法读取分享缓存统计")
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{
+		cacheStatus, cacheEnabled := deps.Store.CacheMigrationStatus()
+		out := map[string]any{
 			"items": items,
 			"totals": map[string]any{
 				"shares":  shares,
 				"dirs":    dirs,
 				"entries": entries,
 			},
-		})
+			"cache": map[string]any{"enabled": cacheEnabled},
+		}
+		if cacheEnabled {
+			out["cache"].(map[string]any)["migration"] = cacheStatus
+		}
+		writeJSON(w, http.StatusOK, out)
 	})
 
 	mux.HandleFunc("POST /api/share-cache/rebuild", func(w http.ResponseWriter, r *http.Request) {

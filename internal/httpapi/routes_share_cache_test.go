@@ -1314,3 +1314,31 @@ func TestShareCacheStatusStampsFailedPassWithRows(t *testing.T) {
 		t.Fatalf("updated_at = %v, want the interruption time %q", item["updated_at"], stamp)
 	}
 }
+
+// The cache management page needs to see the split itself and the one-time
+// legacy copy's progress, not just the per-share index states.
+func TestShareCacheStatusReportsCacheDatabase(t *testing.T) {
+	deps, st, _ := newShareCacheRouteDeps(t, newCacheUpstream(t, cacheTreeAnswer))
+	h := NewMux(deps)
+	if _, err := st.AddShareFavorite(context.Background(), 1000, "VO1", "Share One", ""); err != nil {
+		t.Fatalf("add favorite: %v", err)
+	}
+
+	rec, body := getJSON(t, h, "/api/share-cache/status", "1000")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d %v", rec.Code, body)
+	}
+	cache, _ := body["cache"].(map[string]any)
+	if cache == nil || cache["enabled"] != true {
+		t.Fatalf("cache = %v, want enabled", body["cache"])
+	}
+	migration, _ := cache["migration"].(map[string]any)
+	if migration == nil {
+		t.Fatalf("cache.migration missing: %v", cache)
+	}
+	for _, key := range []string{"running", "finished", "done", "total"} {
+		if _, ok := migration[key]; !ok {
+			t.Fatalf("cache.migration missing %q: %v", key, migration)
+		}
+	}
+}

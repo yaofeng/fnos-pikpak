@@ -69,7 +69,14 @@ ON CONFLICT(uid, share_id) DO UPDATE SET
 	if err != nil {
 		return ShareFavorite{}, err
 	}
-	return s.shareFavoriteByShareID(ctx, uid, shareID)
+	fav, err := s.shareFavoriteByShareID(ctx, uid, shareID)
+	if err != nil {
+		return ShareFavorite{}, err
+	}
+	if err := s.mirrorCacheFavorite(ctx, uid, shareID, fav.Title, fav.DisplayTitle, true); err != nil {
+		return ShareFavorite{}, err
+	}
+	return fav, nil
 }
 
 func (s *Store) shareFavoriteByShareID(ctx context.Context, uid int, shareID string) (ShareFavorite, error) {
@@ -167,10 +174,22 @@ FROM share_favorites WHERE uid = ? AND id = ?`, uid, id)
 		return ShareFavorite{}, err
 	}
 	fav.PassCode = ""
+	if err := s.mirrorCacheFavorite(ctx, uid, fav.ShareID, fav.Title, fav.DisplayTitle, true); err != nil {
+		return ShareFavorite{}, err
+	}
 	return fav, nil
 }
 
 func (s *Store) DeleteShareFavorite(ctx context.Context, uid int, id int64) error {
+	var shareID string
+	err := s.db.QueryRowContext(ctx,
+		`SELECT share_id FROM share_favorites WHERE uid = ? AND id = ?`, uid, id).Scan(&shareID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
 	res, err := s.db.ExecContext(ctx, `DELETE FROM share_favorites WHERE uid = ? AND id = ?`, uid, id)
 	if err != nil {
 		return err
@@ -182,7 +201,7 @@ func (s *Store) DeleteShareFavorite(ctx context.Context, uid int, id int64) erro
 	if n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	return s.mirrorCacheFavorite(ctx, uid, shareID, "", "", false)
 }
 
 type rowScanner interface {
@@ -224,6 +243,16 @@ func (s *Store) MoveShareFavoriteShare(ctx context.Context, uid int, id int64, s
 	// is what keeps a transient write failure from deleting the favorite: only
 	// a real duplicate is dropped, every other error comes back with the row
 	// untouched.
+	var oldShareID string
+	err = s.db.QueryRowContext(ctx,
+		`SELECT share_id FROM share_favorites WHERE uid = ? AND id = ?`, uid, id).Scan(&oldShareID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ShareFavorite{}, ErrNotFound
+	}
+	if err != nil {
+		return ShareFavorite{}, err
+	}
+
 	var taken int
 	err = s.db.QueryRowContext(ctx,
 		`SELECT 1 FROM share_favorites WHERE uid = ? AND share_id = ? AND id <> ?`,
@@ -233,6 +262,11 @@ func (s *Store) MoveShareFavoriteShare(ctx context.Context, uid int, id int64, s
 		if _, delErr := s.db.ExecContext(ctx,
 			`DELETE FROM share_favorites WHERE uid = ? AND id = ?`, uid, id); delErr != nil {
 			return ShareFavorite{}, delErr
+		}
+		if oldShareID != shareID {
+			if err := s.mirrorCacheFavorite(ctx, uid, oldShareID, "", "", false); err != nil {
+				return ShareFavorite{}, err
+			}
 		}
 		return ShareFavorite{}, ErrNotFound
 	case !errors.Is(err, sql.ErrNoRows):
@@ -252,7 +286,19 @@ WHERE uid = ? AND id = ?`, shareID, title, enc, enc, uid, id)
 	if n == 0 {
 		return ShareFavorite{}, ErrNotFound
 	}
-	return s.shareFavoriteByShareID(ctx, uid, shareID)
+	fav, err := s.shareFavoriteByShareID(ctx, uid, shareID)
+	if err != nil {
+		return ShareFavorite{}, err
+	}
+	if oldShareID != shareID {
+		if err := s.mirrorCacheFavorite(ctx, uid, oldShareID, "", "", false); err != nil {
+			return ShareFavorite{}, err
+		}
+	}
+	if err := s.mirrorCacheFavorite(ctx, uid, shareID, fav.Title, fav.DisplayTitle, true); err != nil {
+		return ShareFavorite{}, err
+	}
+	return fav, nil
 }
 
 // ShareFavoriteMeta is what opening a share taught us: who shared it, when,
