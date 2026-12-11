@@ -367,6 +367,9 @@ button.primary {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  /* The box is a <form> now (see Favorites/Files/ShareBrowser): keep the UA's
+     form margin out of the toolbar's spacing. */
+  margin: 0;
   height: 32px;
   padding: 0 10px;
   border: 1px solid var(--border);

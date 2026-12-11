@@ -594,15 +594,24 @@ export default function Favorites() {
         <div className="crumb-box">
           <span className="fm-title">{t('favorites.title')}</span>
         </div>
-        <label className="fm-search">
+        {/* The box is a <form> of its own, not a bare input. Chrome groups every
+            form-less field into the page's implicit "unowned" form, and the
+            kept-alive Settings page leaves a type="password" field (the search
+            API key) in that same group — which made Chrome read this box as the
+            username of a login form and offer saved passwords. The web-search
+            box never did: it already sits in its own <form>. */}
+        <form className="fm-search" role="search" onSubmit={(e) => e.preventDefault()}>
           <SearchIcon />
           <input
             type="search"
+            name="favorites-file-search"
+            autoComplete="off"
             placeholder={t('favorites.search_placeholder')}
+            aria-label={t('favorites.search_placeholder')}
             value={q}
             onChange={(e) => changeQuery(e.target.value)}
           />
-        </label>
+        </form>
       </div>
 
       <div className="fm-actions">
