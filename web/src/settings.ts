@@ -74,21 +74,22 @@ export type CacheSummary = {
   indexedAt: string
 }
 
-// DiagDatabaseSize is one row of the About card's storage line. GET /api/diag
-// always reports the business database as db_bytes; cache_db_bytes exists only
-// when pikpak-cache.db is enabled and present, so PIKPAK_CACHE_DB=off or a
-// missing file leaves just the business row.
-export type DiagDatabaseSize = { kind: 'business' | 'cache'; bytes: number }
+// DiagDatabaseSize is the About card's one-line storage figure: the total of
+// the business database and, when the split is on and pikpak-cache.db exists,
+// the cache database. GET /api/diag always reports db_bytes; cache_db_bytes is
+// absent with PIKPAK_CACHE_DB=off or a missing cache file, and the card then
+// shows the business size alone.
+export type DiagDatabaseSize = { total: number; business: number; cache?: number }
 
-export function diagDatabaseSizes(
+export function diagDatabaseSize(
   diag: { db_bytes?: number; cache_db_bytes?: number } | null,
-): DiagDatabaseSize[] {
-  if (!diag) return []
-  const rows: DiagDatabaseSize[] = [{ kind: 'business', bytes: diag.db_bytes ?? 0 }]
-  if (diag.cache_db_bytes !== undefined && diag.cache_db_bytes > 0) {
-    rows.push({ kind: 'cache', bytes: diag.cache_db_bytes })
-  }
-  return rows
+): DiagDatabaseSize | null {
+  if (!diag) return null
+  const business = diag.db_bytes ?? 0
+  const cache =
+    diag.cache_db_bytes !== undefined && diag.cache_db_bytes > 0 ? diag.cache_db_bytes : undefined
+  if (cache === undefined) return { total: business, business }
+  return { total: business + cache, business, cache }
 }
 
 // laterIndexedAt keeps the newest non-empty stamp. Parsed times decide when

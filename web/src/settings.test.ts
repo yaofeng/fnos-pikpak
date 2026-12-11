@@ -5,7 +5,7 @@ import {
   cacheSummary,
   cacheUpdatedAt,
   changedSettings,
-  diagDatabaseSizes,
+  diagDatabaseSize,
   globalSettingKeys,
   pickSettings,
   userSettingKeys,
@@ -166,25 +166,27 @@ describe('cacheUpdatedAt', () => {
   })
 })
 
-describe('diagDatabaseSizes', () => {
-  test('shows the business and cache databases separately', () => {
-    expect(diagDatabaseSizes({ db_bytes: 400, cache_db_bytes: 1500 })).toEqual([
-      { kind: 'business', bytes: 400 },
-      { kind: 'cache', bytes: 1500 },
-    ])
+describe('diagDatabaseSize', () => {
+  test('totals both databases and keeps the breakdown', () => {
+    expect(diagDatabaseSize({ db_bytes: 400, cache_db_bytes: 360 })).toEqual({
+      total: 760,
+      business: 400,
+      cache: 360,
+    })
   })
 
-  test('falls back to the business database when the cache size is absent', () => {
-    expect(diagDatabaseSizes({ db_bytes: 400 })).toEqual([{ kind: 'business', bytes: 400 }])
+  test('falls back to the business database alone when the cache size is absent', () => {
+    expect(diagDatabaseSize({ db_bytes: 400 })).toEqual({ total: 400, business: 400 })
   })
 
   test('treats a zero cache size as absent', () => {
-    expect(diagDatabaseSizes({ db_bytes: 400, cache_db_bytes: 0 })).toEqual([
-      { kind: 'business', bytes: 400 },
-    ])
+    expect(diagDatabaseSize({ db_bytes: 400, cache_db_bytes: 0 })).toEqual({
+      total: 400,
+      business: 400,
+    })
   })
 
-  test('returns no rows before the diagnostics response arrives', () => {
-    expect(diagDatabaseSizes(null)).toEqual([])
+  test('returns null before the diagnostics response arrives', () => {
+    expect(diagDatabaseSize(null)).toBeNull()
   })
 })
