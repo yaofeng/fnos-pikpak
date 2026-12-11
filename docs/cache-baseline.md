@@ -173,3 +173,17 @@ PR-4 把 `GET /api/share/files` 从「整目录读入内存再截断」改为 ke
 - 命令：`make cache-bench`（500k 数据集，16 vCPU 开发容器，约 56 s，2026-12-11 复测）。
 - 「50k 条单目录翻到最后一页、条目无重无漏、每响应 ≤200」由 `TestShareCacheDirPageIterates50K`（store）与 `TestShareFilesPagesThroughCachedDirectory`（HTTP）覆盖；50 万条全量翻阅不在单测里，由 PPY-11 在 NAS 上统一验收。
 - 开发容器 p95 1.41 ms，远低于计划的 50 ms 门槛；NAS 绝对数仍需在 PPY-11 校准，不能把本表当 SLA。
+
+## 10. PR-6 更新：搜索 v2（2026-12-12）
+
+PR-6 新增 FTS5 trigram 索引 `share_cache_fts`（external content，`content_rowid='rowid'`），`SearchShareCache` 按词长分流：所有词 ≥3 Unicode 字符走 `MATCH`，任一短词走有界 LIKE。两条路径都把 `total` 限制在 500 条匹配以内：达到上限时 `total` 是下界，API 返回 `total_at_least=true`，前端显示“至少共 500 条”。FTS 结果按索引顺序取一页（≤ limit+1），只在返回前对页内排序；对 50 万条数据集上几万条命中的词，全量按名排序要读取数万内容行（实测 100 ms+），而界面只展示一页。
+
+| 指标 | PR-1 p50 / p95 | PR-6 p50 / p95 | 说明 |
+|---|---:|---:|---|
+| `search_like_end_to_end` | 221.358 / 256.169 ms | 81.214 / 87.872 ms | 2 字 CJK，有界 LIKE（LIMIT 501，不执行 COUNT） |
+| `search_fts_end_to_end` | — | 2.616 / 3.123 ms | 3 字 CJK，FTS 有界 COUNT + 200 行 + 页内排序 |
+| `count_share_cache_status` | 0.046 / 0.073 ms | 0.050 / 0.079 ms | 状态接口仍读维护聚合，另加 5 个 `cache_meta` 主键读 |
+
+- 命令：`make cache-bench`（500k 数据集，16 vCPU 开发容器，2026-12-12）。
+- `first_full_index` 从 PR-1 的约 63 s 增至 92 s：500k 行的首次索引现在同时维护 trigram 触发器；一次性旧缓存迁移会暂停触发器，把索引交给可续回填。
+- 门槛（计划）：≥3 汉字 p95 ≤100 ms；1–2 字 p95 ≤300 ms 且最多 500 条；状态接口 p95 ≤50 ms。开发容器均达标；NAS 绝对数由 PPY-11 校准。

@@ -181,11 +181,11 @@ func shareCacheJobsEnabled(deps Deps) bool {
 	return !strings.EqualFold(strings.TrimSpace(os.Getenv(shareCacheJobsEnv)), "off")
 }
 
-// Start launches the worker pool. It is idempotent and safe to call through
-// every Ensure path, which is what lets tests drive the queue without an HTTP
-// server.
+// Start launches the worker pool and the FTS backfill. It is idempotent and
+// safe to call through every Ensure path, which is what lets tests drive the
+// queue without an HTTP server.
 func (c *shareCacheCrawler) Start(deps Deps) {
-	if !shareCacheJobsEnabled(deps) {
+	if deps.Store == nil {
 		return
 	}
 	c.mu.Lock()
@@ -205,8 +205,18 @@ func (c *shareCacheCrawler) Start(deps Deps) {
 	if c.rate == nil {
 		c.rate = newShareCacheRateLimiter(shareCacheBackgroundRate, shareCacheBackgroundBurst)
 	}
+	jobsEnabled := shareCacheJobsEnabled(deps)
 	c.mu.Unlock()
 
+	// The trigram backfill is cache maintenance, not a directory task: it runs
+	// even when PIKPAK_CACHE_JOBS=off so an upgraded cache becomes fast to
+	// search. It exits immediately when the index is ready or unavailable.
+	c.wg.Add(1)
+	go c.ftsBackfillLoop(ctx, deps)
+
+	if !jobsEnabled {
+		return
+	}
 	if _, err := deps.Store.RequeueExpiredCacheJobs(ctx, time.Now()); err != nil {
 		logShareCacheIssue(deps, "share cache: recover expired jobs", err)
 	}
@@ -217,6 +227,72 @@ func (c *shareCacheCrawler) Start(deps Deps) {
 	if shareCacheAuditInterval > 0 {
 		c.wg.Add(1)
 		go c.auditLoop(ctx, deps)
+	}
+}
+
+// The FTS backfill indexes a batch of pre-existing rows per transaction and
+// then yields the writer connection, so a 500k-row upgrade stays responsive.
+const (
+	shareCacheFTSBackfillBatch        = 2000
+	shareCacheFTSBackfillPause        = 25 * time.Millisecond
+	shareCacheFTSBackfillInitialDelay = 2 * time.Second
+)
+
+// ftsBackfillLoop drains the trigram index in the background. Progress lives
+// in cache_meta, so a restart resumes from the last committed rowid instead of
+// rebuilding from scratch.
+func (c *shareCacheCrawler) ftsBackfillLoop(ctx context.Context, deps Deps) {
+	defer c.wg.Done()
+	if delay := shareCacheFTSBackfillInitialDelay; delay > 0 {
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+	}
+	for {
+		// The one-time legacy copy suspends FTS indexing on purpose and re-bases
+		// the backfill when it ends; wait for it instead of indexing a half
+		// copy. A migration that recorded an error is not retried in this
+		// process, so the backfill may index what was copied.
+		if migration, ok := deps.Store.CacheMigrationStatus(); ok && !migration.Finished && migration.Error == "" {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(time.Second):
+			}
+			continue
+		}
+		// P4 pace: a freshly upgraded cache indexes in the background and must
+		// never compete with the page a person just opened.
+		if err := c.waitForInteractive(ctx, shareCachePriorityAudit); err != nil {
+			return
+		}
+		st, err := deps.Store.BackfillShareCacheFTS(ctx, shareCacheFTSBackfillBatch)
+		if err != nil {
+			// A closed store is a test or shutdown ending the loop, not a
+			// retryable failure.
+			if ctx.Err() != nil || isCacheStoreClosed(err) {
+				return
+			}
+			logShareCacheIssue(deps, "share cache: FTS backfill", err)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(5 * time.Second):
+			}
+			continue
+		}
+		if !st.Enabled || !st.Available || st.Ready {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(shareCacheFTSBackfillPause):
+		}
 	}
 }
 

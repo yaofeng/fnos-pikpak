@@ -134,6 +134,12 @@ func registerShareCacheRoutes(mux *http.ServeMux, deps Deps) {
 			"total":     total,
 			"truncated": truncated,
 		}
+		// A bounded LIKE search reports a lower bound, not a count: the UI
+		// renders "500+". An FTS search keeps an exact total, so it never sets
+		// this flag.
+		if truncated && total == store.ShareCacheSearchLikeCap {
+			out["total_at_least"] = true
+		}
 		// Only a single-share search has a "current folder" to be local to.
 		// local_total counts the matches directly in it, so the browser can
 		// tell "nothing here" from "nothing here or below".
@@ -217,6 +223,21 @@ func registerShareCacheRoutes(mux *http.ServeMux, deps Deps) {
 			out["cache"].(map[string]any)["migration"] = cacheStatus
 			if legacy, ok := deps.Store.LegacyCacheCleanupStatus(r.Context()); ok {
 				out["cache"].(map[string]any)["legacy"] = legacy
+			}
+			// The settings poll runs every two seconds; this is four meta reads
+			// plus the maintained aggregates above, never a cache-table COUNT.
+			if fts, err := deps.Store.ShareCacheFTSStatus(); err == nil {
+				ftsOut := map[string]any{
+					"enabled":        fts.Enabled,
+					"available":      fts.Available,
+					"ready":          fts.Ready,
+					"backfill_done":  fts.BackfillDone,
+					"backfill_total": fts.BackfillTotal,
+				}
+				if fts.Error != "" {
+					ftsOut["error"] = fts.Error
+				}
+				out["cache"].(map[string]any)["fts"] = ftsOut
 			}
 		}
 		writeJSON(w, http.StatusOK, out)

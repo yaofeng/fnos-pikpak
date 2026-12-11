@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
 )
 
 // cacheSchemaVersion is the layout of pikpak-cache.db. It is independent of the
@@ -167,6 +168,45 @@ var cacheSchemaStatements = []string{
   ON share_cache_stage(job_id, parent_id, file_id)`,
 }
 
+// cacheFTSStatements create the trigram search index and the triggers that
+// keep it in step with share_cache_entries. They are applied separately from
+// the relational schema: a build whose SQLite lacks FTS5 or the trigram
+// tokenizer must still be able to use the cache through the LIKE fallback.
+//
+// An external-content FTS table stores no copy of the names; the triggers are
+// what make it usable after the legacy migration and every staging swap. The
+// WHEN guard lets the one-time legacy copy suspend indexing: copying 500k rows
+// through the trigram index would otherwise dominate the upgrade, so those rows
+// are left to the resumable background backfill instead.
+var cacheFTSStatements = []string{
+	`CREATE VIRTUAL TABLE IF NOT EXISTS share_cache_fts USING fts5(
+  name,
+  content='share_cache_entries',
+  content_rowid='rowid',
+  tokenize='trigram'
+)`,
+	`CREATE TRIGGER IF NOT EXISTS share_cache_fts_ai AFTER INSERT ON share_cache_entries
+WHEN COALESCE((SELECT value FROM cache_meta WHERE key = 'fts_suspend'), '0') <> '1'
+BEGIN
+  INSERT INTO share_cache_fts(rowid, name) VALUES (new.rowid, new.name);
+END`,
+	`CREATE TRIGGER IF NOT EXISTS share_cache_fts_ad AFTER DELETE ON share_cache_entries
+WHEN COALESCE((SELECT value FROM cache_meta WHERE key = 'fts_suspend'), '0') <> '1'
+BEGIN
+  INSERT INTO share_cache_fts(share_cache_fts, rowid, name) VALUES ('delete', old.rowid, old.name);
+END`,
+	`CREATE TRIGGER IF NOT EXISTS share_cache_fts_au AFTER UPDATE ON share_cache_entries
+WHEN COALESCE((SELECT value FROM cache_meta WHERE key = 'fts_suspend'), '0') <> '1'
+BEGIN
+  INSERT INTO share_cache_fts(share_cache_fts, rowid, name) VALUES ('delete', old.rowid, old.name);
+  INSERT INTO share_cache_fts(rowid, name) VALUES (new.rowid, new.name);
+END`,
+}
+
+// cacheFTSTriggerStatements is the subset re-created after a suspended bulk
+// copy. migrateCacheFTS also re-creates any trigger a crash left missing.
+var cacheFTSTriggerStatements = cacheFTSStatements[1:]
+
 // migrateCacheSchema creates or verifies the cache database. It only reads a
 // single cache_meta row and executes idempotent DDL, so startup stays fast even
 // when the legacy cache holds hundreds of thousands of rows; the bulk copy is a
@@ -209,6 +249,110 @@ func migrateCacheSchema(db *sql.DB) error {
 	} {
 		if _, err := tx.Exec(`INSERT INTO cache_meta(key, value) VALUES(?, ?)
 ON CONFLICT(key) DO NOTHING`, key, value); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	return migrateCacheFTS(db)
+}
+
+// migrateCacheFTS creates the trigram index on a build that supports it. A
+// failure (no FTS5, no trigram tokenizer) is recorded in cache_meta and is not
+// fatal: every search falls back to LIKE. The first creation marks the index
+// unready and stores the backfill baseline; the scheduler fills it in the
+// background so a 500k-row upgrade does not block startup.
+func migrateCacheFTS(db *sql.DB) error {
+	if !cacheFTSEnabled() {
+		return nil
+	}
+	var existed int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'share_cache_fts'`).Scan(&existed); err != nil {
+		return err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	for _, stmt := range cacheFTSStatements {
+		if _, err := tx.Exec(stmt); err != nil {
+			_ = tx.Rollback()
+			// Record the cause and keep the cache usable through LIKE.
+			_ = setCacheMetaValue(db, "fts_available", "0")
+			_ = setCacheMetaValue(db, "fts_error", err.Error())
+			return nil
+		}
+	}
+	if _, err := tx.Exec(`INSERT INTO cache_meta(key, value) VALUES('fts_available', '1')
+ON CONFLICT(key) DO UPDATE SET value = excluded.value`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM cache_meta WHERE key = 'fts_error'`); err != nil {
+		return err
+	}
+
+	// Initialize the backfill baseline when the index is new, or when an older
+	// database has the table but no progress row at all.
+	var hasProgress int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM cache_meta WHERE key = 'fts_ready'`).Scan(&hasProgress); err != nil {
+		return err
+	}
+	if existed == 0 || hasProgress == 0 {
+		var entries, maxRowID int64
+		if err := tx.QueryRow(`SELECT COUNT(*), COALESCE(MAX(rowid), 0) FROM share_cache_entries`).
+			Scan(&entries, &maxRowID); err != nil {
+			return err
+		}
+		for key, value := range map[string]string{
+			"fts_ready":              "0",
+			"fts_backfill_rowid":     "0",
+			"fts_backfill_done":      "0",
+			"fts_backfill_total":     strconv.FormatInt(entries, 10),
+			"fts_backfill_max_rowid": strconv.FormatInt(maxRowID, 10),
+		} {
+			if _, err := tx.Exec(`INSERT INTO cache_meta(key, value) VALUES(?, ?)
+ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, value); err != nil {
+				return err
+			}
+		}
+		// An empty cache needs no backfill at all.
+		if entries == 0 {
+			if _, err := tx.Exec(`UPDATE cache_meta SET value = '1' WHERE key = 'fts_ready'`); err != nil {
+				return err
+			}
+		}
+	}
+
+	// A crash during the bulk legacy copy leaves fts_suspend set and whatever
+	// rows it wrote unindexed. Restart the backfill from zero so none of them is
+	// missed; a normal restart (no suspension) keeps its persisted progress.
+	var suspended string
+	if err := tx.QueryRow(`SELECT COALESCE((SELECT value FROM cache_meta WHERE key = 'fts_suspend'), '')`).
+		Scan(&suspended); err != nil {
+		return err
+	}
+	if suspended == "1" {
+		var entries, maxRowID int64
+		if err := tx.QueryRow(`SELECT COUNT(*), COALESCE(MAX(rowid), 0) FROM share_cache_entries`).
+			Scan(&entries, &maxRowID); err != nil {
+			return err
+		}
+		for key, value := range map[string]string{
+			"fts_ready":              "0",
+			"fts_backfill_rowid":     "0",
+			"fts_backfill_done":      "0",
+			"fts_backfill_total":     strconv.FormatInt(entries, 10),
+			"fts_backfill_max_rowid": strconv.FormatInt(maxRowID, 10),
+		} {
+			if _, err := tx.Exec(`INSERT INTO cache_meta(key, value) VALUES(?, ?)
+ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, value); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(`DELETE FROM cache_meta WHERE key = 'fts_suspend'`); err != nil {
 			return err
 		}
 	}

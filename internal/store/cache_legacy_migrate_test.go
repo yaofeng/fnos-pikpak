@@ -173,6 +173,9 @@ func TestCacheMigration500k(t *testing.T) {
 	if testing.Short() {
 		t.Skip("500k migration is skipped in -short mode")
 	}
+	if raceBuild {
+		t.Skip("500k migration is skipped under -race: seeding and copying 500k rows through the race-instrumented SQLite exceeds the package timeout without adding concurrency signal; the non-race run covers it")
+	}
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "pikpak.db")
 	keyPath := filepath.Join(dir, "secret.key")

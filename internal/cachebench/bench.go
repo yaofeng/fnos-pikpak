@@ -313,7 +313,7 @@ func Run(dir string, entries int, seed int64) (*Report, error) {
 		Notes: []string{
 			"Dev-container numbers are for magnitude and direction only; the target NAS is slower and the absolute gates must be calibrated there.",
 			"first_full_index measures the SQLite write path only; upstream page fetches are separate (500k entries need at least 5,000 pages at 100 entries per page).",
-			"search_like_count and search_like_fetch_200 mirror the two queries SearchShareCache runs (same columns, limit+1 rows). count_all_entries, count_dir_entries and keyset_page_200 are cost probes over the current schema for later PRs; the store has no such queries today.",
+			"search_like_count and search_like_fetch_200 are cost probes for the old exact-COUNT LIKE path; since PR-6 the LIKE fallback stops at LIMIT 501 and search_like_end_to_end measures that bounded path, while search_fts_end_to_end measures the trigram index. count_all_entries, count_dir_entries and keyset_page_200 remain cost probes over the current schema.",
 		},
 	}
 
@@ -426,11 +426,21 @@ LIMIT 201`, ds.UID, likeArg)
 		},
 		{
 			name:        "search_like_end_to_end",
-			description: "Store.SearchShareCache with a two-character CJK query, limit 200: COUNT + COUNT(local) + 200 rows + path expansion.",
+			description: "Store.SearchShareCache with a two-character CJK query, limit 200: the bounded LIMIT 501 fallback (no COUNT) + 200 rows + path expansion.",
 			warmup:      3,
 			iterations:  20,
 			fn: func(ctx context.Context) error {
 				_, _, _, _, err := f.Store.SearchShareCache(ctx, ds.UID, "", "", "流浪", 200)
+				return err
+			},
+		},
+		{
+			name:        "search_fts_end_to_end",
+			description: "Store.SearchShareCache with a three-character CJK query through the FTS5 trigram index: exact MATCH COUNT + 200 rows + path expansion.",
+			warmup:      3,
+			iterations:  20,
+			fn: func(ctx context.Context) error {
+				_, _, _, _, err := f.Store.SearchShareCache(ctx, ds.UID, "", "", "复仇者", 200)
 				return err
 			},
 		},

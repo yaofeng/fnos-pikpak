@@ -117,11 +117,27 @@ describe('openInitialPath', () => {
 
 describe('searchResultNote', () => {
   test('reports the shown count and the full total when the page was capped', () => {
-    expect(searchResultNote({ total: 900, truncated: true }, 500)).toEqual({ shown: 500, total: 900 })
+    expect(searchResultNote({ total: 900, truncated: true }, 500)).toEqual({
+      shown: 500,
+      total: 900,
+      totalAtLeast: false,
+    })
+  })
+
+  test('marks a bounded short-word search whose total is a lower bound', () => {
+    expect(searchResultNote({ total: 500, truncated: true, total_at_least: true }, 200)).toEqual({
+      shown: 200,
+      total: 500,
+      totalAtLeast: true,
+    })
   })
 
   test('also reports it when the server flagged truncation without a larger total', () => {
-    expect(searchResultNote({ total: 200, truncated: true }, 200)).toEqual({ shown: 200, total: 200 })
+    expect(searchResultNote({ total: 200, truncated: true }, 200)).toEqual({
+      shown: 200,
+      total: 200,
+      totalAtLeast: false,
+    })
   })
 
   test('returns nothing for a complete page or no answer', () => {
