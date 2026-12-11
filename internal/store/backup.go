@@ -43,6 +43,9 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 	if err != nil {
 		return false, err
 	}
+	if err := s.mirrorCacheFavorite(ctx, uid, fav.ShareID, fav.Title, fav.DisplayTitle, true); err != nil {
+		return false, err
+	}
 	return true, nil
 }
 

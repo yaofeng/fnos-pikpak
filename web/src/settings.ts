@@ -62,9 +62,55 @@ export type CacheStatusItem = {
   entries_done: number
 }
 
+// LegacyCleanupStatus mirrors GET /api/share-cache/status's cache.legacy: the
+// one-time removal of the pre-split cache tables from pikpak.db. rows and
+// reclaimable_bytes are sampled once by the server; freed_bytes is filled in
+// after a successful cleanup.
+export type LegacyCleanupStatus = {
+  cleaned: boolean
+  running: boolean
+  rows: number
+  reclaimable_bytes: number
+  freed_bytes?: number
+  last_error: string
+}
+
 export type CacheStatus = {
   items: CacheStatusItem[]
   totals: { shares: number; dirs: number; entries: number }
+  cache?: {
+    enabled: boolean
+    migration?: { running: boolean; finished: boolean }
+    legacy?: LegacyCleanupStatus
+  }
+}
+
+// canCleanLegacyCache is the settings button's enabled state: the split must be
+// on, the one-time copy finished, and old rows must still exist. A running or
+// completed cleanup disables it too.
+export function canCleanLegacyCache(cache: CacheStatus['cache'] | undefined | null): boolean {
+  if (!cache?.enabled) return false
+  if (cache.migration && !cache.migration.finished) return false
+  const legacy = cache.legacy
+  if (!legacy || legacy.running || legacy.cleaned) return false
+  return legacy.rows > 0
+}
+
+// showLegacyCleanup decides whether the settings block exists at all. Once the
+// cleanup finished (or there was never anything to clean), the block is gone
+// instead of lingering as a disabled "freed 0 B" row; while the background
+// task runs it stays visible so progress is watchable.
+export function showLegacyCleanup(legacy: LegacyCleanupStatus | undefined | null): boolean {
+  if (!legacy) return false
+  return legacy.running || (!legacy.cleaned && legacy.rows > 0)
+}
+
+// legacyCleanupBytes is what the button reports: the reclaimable space before
+// cleanup, the freed space after it.
+export function legacyCleanupBytes(legacy: LegacyCleanupStatus | undefined | null): number {
+  if (!legacy) return 0
+  if (legacy.cleaned) return legacy.freed_bytes ?? 0
+  return legacy.reclaimable_bytes
 }
 
 export type CacheSummary = {
@@ -72,6 +118,24 @@ export type CacheSummary = {
   dirs: number
   entries: number
   indexedAt: string
+}
+
+// DiagDatabaseSize is the About card's one-line storage figure: the total of
+// the business database and, when the split is on and pikpak-cache.db exists,
+// the cache database. GET /api/diag always reports db_bytes; cache_db_bytes is
+// absent with PIKPAK_CACHE_DB=off or a missing cache file, and the card then
+// shows the business size alone.
+export type DiagDatabaseSize = { total: number; business: number; cache?: number }
+
+export function diagDatabaseSize(
+  diag: { db_bytes?: number; cache_db_bytes?: number } | null,
+): DiagDatabaseSize | null {
+  if (!diag) return null
+  const business = diag.db_bytes ?? 0
+  const cache =
+    diag.cache_db_bytes !== undefined && diag.cache_db_bytes > 0 ? diag.cache_db_bytes : undefined
+  if (cache === undefined) return { total: business, business }
+  return { total: business + cache, business, cache }
 }
 
 // laterIndexedAt keeps the newest non-empty stamp. Parsed times decide when

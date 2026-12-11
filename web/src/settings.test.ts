@@ -4,7 +4,11 @@ import {
   cacheStatusKey,
   cacheSummary,
   cacheUpdatedAt,
+  canCleanLegacyCache,
   changedSettings,
+  diagDatabaseSize,
+  legacyCleanupBytes,
+  showLegacyCleanup,
   globalSettingKeys,
   pickSettings,
   userSettingKeys,
@@ -162,5 +166,105 @@ describe('cacheUpdatedAt', () => {
 
   test('the server value is used when present', () => {
     expect(cacheUpdatedAt({ ...base, updated_at: 'T3' } as never)).toBe('T3')
+  })
+})
+
+describe('diagDatabaseSize', () => {
+  test('totals both databases and keeps the breakdown', () => {
+    expect(diagDatabaseSize({ db_bytes: 400, cache_db_bytes: 360 })).toEqual({
+      total: 760,
+      business: 400,
+      cache: 360,
+    })
+  })
+
+  test('falls back to the business database alone when the cache size is absent', () => {
+    expect(diagDatabaseSize({ db_bytes: 400 })).toEqual({ total: 400, business: 400 })
+  })
+
+  test('treats a zero cache size as absent', () => {
+    expect(diagDatabaseSize({ db_bytes: 400, cache_db_bytes: 0 })).toEqual({
+      total: 400,
+      business: 400,
+    })
+  })
+
+  test('returns null before the diagnostics response arrives', () => {
+    expect(diagDatabaseSize(null)).toBeNull()
+  })
+})
+
+describe('canCleanLegacyCache', () => {
+  const cache = (over: Record<string, unknown> = {}) => ({
+    enabled: true,
+    migration: { running: false, finished: true },
+    legacy: {
+      cleaned: false,
+      running: false,
+      rows: 10,
+      reclaimable_bytes: 1024,
+      last_error: '',
+    },
+    ...over,
+  })
+
+  test('is available after the migration when old rows are still there', () => {
+    expect(canCleanLegacyCache(cache())).toBe(true)
+  })
+
+  test('is unavailable while cleaning, after cleaning, or with nothing to clean', () => {
+    expect(canCleanLegacyCache(cache({ legacy: { cleaned: false, running: true, rows: 10, reclaimable_bytes: 1024, last_error: '' } }))).toBe(false)
+    expect(canCleanLegacyCache(cache({ legacy: { cleaned: true, running: false, rows: 0, reclaimable_bytes: 0, freed_bytes: 900, last_error: '' } }))).toBe(false)
+    expect(canCleanLegacyCache(cache({ legacy: { cleaned: false, running: false, rows: 0, reclaimable_bytes: 0, last_error: '' } }))).toBe(false)
+  })
+
+  test('is unavailable before the migration finishes or when the split is off', () => {
+    expect(canCleanLegacyCache(cache({ migration: { running: true, finished: false } }))).toBe(false)
+    expect(canCleanLegacyCache(cache({ enabled: false }))).toBe(false)
+    expect(canCleanLegacyCache(undefined)).toBe(false)
+  })
+})
+
+describe('legacyCleanupBytes', () => {
+  test('shows reclaimable bytes before cleanup and freed bytes after it', () => {
+    expect(
+      legacyCleanupBytes({ cleaned: false, running: false, rows: 3, reclaimable_bytes: 2048, last_error: '' }),
+    ).toBe(2048)
+    expect(
+      legacyCleanupBytes({ cleaned: true, running: false, rows: 0, reclaimable_bytes: 0, freed_bytes: 1536, last_error: '' }),
+    ).toBe(1536)
+    expect(legacyCleanupBytes(undefined)).toBe(0)
+  })
+})
+
+describe('showLegacyCleanup', () => {
+  const legacy = (over: Record<string, unknown> = {}) => ({
+    cleaned: false,
+    running: false,
+    rows: 10,
+    reclaimable_bytes: 1024,
+    last_error: '',
+    ...over,
+  })
+
+  test('renders while there is something to clean', () => {
+    expect(showLegacyCleanup(legacy())).toBe(true)
+  })
+
+  test('renders while the cleanup is running, even after the rows are gone', () => {
+    expect(showLegacyCleanup(legacy({ running: true, rows: 0 }))).toBe(true)
+  })
+
+  test('disappears once the cleanup finished', () => {
+    expect(showLegacyCleanup(legacy({ cleaned: true, rows: 0, freed_bytes: 900 }))).toBe(false)
+  })
+
+  test('disappears when there is nothing to clean', () => {
+    expect(showLegacyCleanup(legacy({ rows: 0 }))).toBe(false)
+  })
+
+  test('does not render without a legacy status', () => {
+    expect(showLegacyCleanup(undefined)).toBe(false)
+    expect(showLegacyCleanup(null)).toBe(false)
   })
 })

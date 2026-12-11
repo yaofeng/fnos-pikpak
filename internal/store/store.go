@@ -77,9 +77,10 @@ type GrantedFolder struct {
 }
 
 type Store struct {
-	db   *sql.DB
-	key  []byte
-	path string
+	db    *sql.DB
+	cache *cacheStore
+	key   []byte
+	path  string
 }
 
 func Open(dbPath, keyPath string) (*Store, error) {
@@ -106,15 +107,33 @@ func Open(dbPath, keyPath string) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	if err := os.Chmod(dbPath, 0o600); err != nil {
+	// The share cache lives in its own database. Only the schema is created
+	// here; copying the legacy rows is a background job started by
+	// StartCacheMaintenance, so a large cache never delays startup.
+	cache, err := openCacheStore(dbPath)
+	if err != nil {
 		_ = db.Close()
+		return nil, err
+	}
+	s.cache = cache
+	if err := os.Chmod(dbPath, 0o600); err != nil {
+		_ = s.Close()
 		return nil, err
 	}
 	return s, nil
 }
 
 func (s *Store) Close() error {
-	return s.db.Close()
+	var errs []error
+	if s.cache != nil {
+		if err := s.cache.close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if err := s.db.Close(); err != nil {
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
 }
 
 // SecretKey returns a copy of the master key. Callers derive purpose-specific

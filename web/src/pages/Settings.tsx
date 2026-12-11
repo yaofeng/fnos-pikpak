@@ -16,6 +16,7 @@ import { askPath, hostAvailable, pickDirectory } from '../fnosSdk'
 import {
   cacheSummary,
   changedSettings,
+  diagDatabaseSize,
   globalSettingKeys,
   pickSettings,
   userSettingKeys,
@@ -45,6 +46,8 @@ type Diag = {
   uid: number
   bound: boolean
   db_bytes: number
+  // cache_db_bytes is absent with PIKPAK_CACHE_DB=off or a missing cache file.
+  cache_db_bytes?: number
   downloads: Record<string, number>
   uploads: Record<string, number>
   recent_failures: Failure[]
@@ -435,6 +438,11 @@ export default function Settings() {
     cacheEntriesDone += item.entries_done
   }
 
+  // One line: the total plus the per-database breakdown when the split cache
+  // exists; PIKPAK_CACHE_DB=off or a missing cache file leaves the business
+  // size alone.
+  const dbSize = diagDatabaseSize(diag)
+
   if (location.pathname === '/settings/cache') return <CacheManager />
 
   return (
@@ -743,7 +751,22 @@ export default function Settings() {
           <dt>{t('about.version')}</dt>
           <dd>{diag?.version || t('about.dev')}</dd>
           <dt>{t('about.db_size')}</dt>
-          <dd>{formatSize(diag?.db_bytes ?? 0)}</dd>
+          <dd>
+            {dbSize ? (
+              <>
+                {formatSize(dbSize.total)}
+                {dbSize.cache !== undefined ? (
+                  <span className="muted small">
+                    {' '}
+                    （{t('about.db_business')} {formatSize(dbSize.business)} · {t('about.db_cache')}{' '}
+                    {formatSize(dbSize.cache)}）
+                  </span>
+                ) : null}
+              </>
+            ) : (
+              '—'
+            )}
+          </dd>
           <dt>{t('about.task_records')}</dt>
           <dd>
             {t('about.download_short')} {sumCounts(diag?.downloads)} · {t('about.upload_short')}{' '}

@@ -124,6 +124,10 @@ func NewMux(deps Deps) *http.ServeMux {
 		registerFSProbe(inner, deps)
 	}
 	if deps.Store != nil {
+		// Copy any legacy share cache into pikpak-cache.db in the background
+		// and keep the favorite mirror reconciled. Startup only checks the
+		// cache schema, so this never delays serving.
+		deps.Store.StartCacheMaintenance(context.Background())
 		registerFSFolderRoutes(inner, deps)
 		registerShareCacheRoutes(inner, deps)
 	}

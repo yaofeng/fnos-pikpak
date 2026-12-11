@@ -66,11 +66,18 @@ func newFixture(dir string, ds *Dataset) (*Fixture, error) {
 	if err != nil {
 		return nil, fmt.Errorf("cachebench: open store: %w", err)
 	}
-	f := &Fixture{Dataset: ds, Store: st, Dir: dir, DBPath: dbPath}
+	// The cache v2 split moved every share_cache_* table into pikpak-cache.db.
+	// The raw probes must follow the rows, or they would measure empty legacy
+	// tables. PIKPAK_CACHE_DB=off keeps the old layout and DBPath.
+	queryPath := dbPath
+	if cachePath := st.CacheDBPath(); cachePath != "" {
+		queryPath = cachePath
+	}
+	f := &Fixture{Dataset: ds, Store: st, Dir: dir, DBPath: queryPath}
 
 	// A read-only connection to the same WAL database. query_only makes an
 	// accidental write fail instead of hanging behind the store's writer.
-	raw, err := sql.Open("sqlite", dbPath+"?_pragma=busy_timeout(5000)&_pragma=query_only(1)")
+	raw, err := sql.Open("sqlite", queryPath+"?_pragma=busy_timeout(5000)&_pragma=query_only(1)")
 	if err != nil {
 		_ = st.Close()
 		return nil, fmt.Errorf("cachebench: open raw connection: %w", err)
@@ -361,7 +368,7 @@ func (f *Fixture) metricSpecs() []metricSpec {
 		},
 		{
 			name:        "search_like_count",
-			description: "The COUNT(*) half of a two-character search: share_cache_entries JOIN share_favorites WHERE name_lower LIKE '%流浪%'.",
+			description: "The COUNT(*) half of a two-character search: share_cache_entries JOIN cache_favorites WHERE name_lower LIKE '%流浪%'.",
 			warmup:      5,
 			iterations:  50,
 			fn: func(ctx context.Context) error {
@@ -369,7 +376,7 @@ func (f *Fixture) metricSpecs() []metricSpec {
 				return f.Raw.QueryRowContext(ctx, `
 SELECT COUNT(*)
 FROM share_cache_entries e
-JOIN share_favorites sf ON sf.uid = e.uid AND sf.share_id = e.share_id
+JOIN cache_favorites cf ON cf.uid = e.uid AND cf.share_id = e.share_id AND cf.favorited = 1 AND cf.active = 1
 WHERE e.uid = ? AND e.name_lower LIKE ? ESCAPE '\'`, ds.UID, likeArg).Scan(&n)
 			},
 		},
@@ -382,9 +389,9 @@ WHERE e.uid = ? AND e.name_lower LIKE ? ESCAPE '\'`, ds.UID, likeArg).Scan(&n)
 				rows, err := f.Raw.QueryContext(ctx, `
 SELECT e.file_id, e.parent_id, e.name, e.kind, e.size, e.category,
   e.mime_type, e.modified_time, e.phase, e.restored, e.favorited, e.share_id,
-  CASE WHEN sf.display_title <> '' THEN sf.display_title ELSE COALESCE(sf.title, '') END
+  CASE WHEN cf.display_title <> '' THEN cf.display_title ELSE COALESCE(cf.title, '') END
 FROM share_cache_entries e
-JOIN share_favorites sf ON sf.uid = e.uid AND sf.share_id = e.share_id
+JOIN cache_favorites cf ON cf.uid = e.uid AND cf.share_id = e.share_id AND cf.favorited = 1 AND cf.active = 1
 WHERE e.uid = ? AND e.name_lower LIKE ? ESCAPE '\'
 ORDER BY e.name_lower, e.file_id
 LIMIT 201`, ds.UID, likeArg)

@@ -620,3 +620,30 @@ func TestSetUserStatusCreatesRowForCredentialOnlyUser(t *testing.T) {
 		t.Fatalf("user = %+v", u)
 	}
 }
+
+func TestCacheDBSize(t *testing.T) {
+	st, _ := newStore(t)
+	size, ok, err := st.CacheDBSize()
+	if err != nil {
+		t.Fatalf("CacheDBSize: %v", err)
+	}
+	if !ok || size <= 0 {
+		t.Fatalf("CacheDBSize = %d, %v; want a positive size", size, ok)
+	}
+	info, err := os.Stat(st.CacheDBPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if size > info.Size()+1<<20 {
+		t.Fatalf("size = %d, file = %d", size, info.Size())
+	}
+}
+
+func TestCacheDBSizeDisabled(t *testing.T) {
+	t.Setenv("PIKPAK_CACHE_DB", "off")
+	st, _ := newStore(t)
+	size, ok, err := st.CacheDBSize()
+	if err != nil || ok || size != 0 {
+		t.Fatalf("CacheDBSize = %d, %v, %v; want 0, false, nil", size, ok, err)
+	}
+}

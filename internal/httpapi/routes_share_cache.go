@@ -200,14 +200,23 @@ func registerShareCacheRoutes(mux *http.ServeMux, deps Deps) {
 			writeError(w, http.StatusInternalServerError, "internal", "无法读取分享缓存统计")
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{
+		cacheStatus, cacheEnabled := deps.Store.CacheMigrationStatus()
+		out := map[string]any{
 			"items": items,
 			"totals": map[string]any{
 				"shares":  shares,
 				"dirs":    dirs,
 				"entries": entries,
 			},
-		})
+			"cache": map[string]any{"enabled": cacheEnabled},
+		}
+		if cacheEnabled {
+			out["cache"].(map[string]any)["migration"] = cacheStatus
+			if legacy, ok := deps.Store.LegacyCacheCleanupStatus(r.Context()); ok {
+				out["cache"].(map[string]any)["legacy"] = legacy
+			}
+		}
+		writeJSON(w, http.StatusOK, out)
 	})
 
 	mux.HandleFunc("POST /api/share-cache/rebuild", func(w http.ResponseWriter, r *http.Request) {
@@ -266,6 +275,57 @@ func registerShareCacheRoutes(mux *http.ServeMux, deps Deps) {
 			queue(fav.ShareID)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	})
+
+	mux.HandleFunc("POST /api/share-cache/legacy-cleanup", func(w http.ResponseWriter, r *http.Request) {
+		if !requireJSONBody(w, r) {
+			return
+		}
+		// The cleanup is global (the legacy tables have no user scope), but the
+		// request still has to come through the authenticated gateway.
+		status, enabled := deps.Store.LegacyCacheCleanupStatus(r.Context())
+		if !enabled {
+			writeError(w, http.StatusConflict, "cache_disabled", "缓存拆分未启用")
+			return
+		}
+		migration, _ := deps.Store.CacheMigrationStatus()
+		if !migration.Finished {
+			writeError(w, http.StatusConflict, "migration_incomplete", "旧缓存迁移尚未完成")
+			return
+		}
+		if status.Running {
+			writeError(w, http.StatusConflict, "cleanup_running", "旧缓存清理正在进行")
+			return
+		}
+		if err := deps.Store.StartLegacyCacheCleanup(); err != nil {
+			switch {
+			case errors.Is(err, store.ErrCacheCleanupRunning):
+				writeError(w, http.StatusConflict, "cleanup_running", "旧缓存清理正在进行")
+			case errors.Is(err, store.ErrCacheDisabled):
+				writeError(w, http.StatusConflict, "cache_disabled", "缓存拆分未启用")
+			case errors.Is(err, store.ErrCacheMigrationIncomplete):
+				writeError(w, http.StatusConflict, "migration_incomplete", "旧缓存迁移尚未完成")
+			default:
+				writeError(w, http.StatusInternalServerError, "internal", "无法启动旧缓存清理")
+			}
+			return
+		}
+		// rows == 0 is an idempotent success: there is nothing left to remove.
+		if status.Rows == 0 {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":          true,
+				"started":     false,
+				"cleaned":     true,
+				"rows":        0,
+				"freed_bytes": status.FreedBytes,
+			})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":                true,
+			"started":           true,
+			"reclaimable_bytes": status.ReclaimableBytes,
+		})
 	})
 
 	mux.HandleFunc("GET /api/share-cache/export", func(w http.ResponseWriter, r *http.Request) {

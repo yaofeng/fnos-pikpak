@@ -1,0 +1,155 @@
+package store
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+)
+
+// cacheSchemaVersion is the layout of pikpak-cache.db. It is independent of the
+// business database's schema_migrations: the cache can always be deleted and
+// rebuilt, while the business database cannot.
+const cacheSchemaVersion = "2"
+
+// cacheSchemaStatements create the cache v2 tables. Every statement is
+// idempotent so a partially applied creation or a repeated startup converges.
+var cacheSchemaStatements = []string{
+	`CREATE TABLE IF NOT EXISTS cache_meta (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+)`,
+	`CREATE TABLE IF NOT EXISTS share_cache_dirs (
+  uid              INTEGER NOT NULL,
+  share_id         TEXT NOT NULL,
+  folder_id        TEXT NOT NULL DEFAULT '',
+  fetched_at       TEXT NOT NULL,
+  checked_at       TEXT NOT NULL DEFAULT '',
+  last_accessed_at TEXT NOT NULL DEFAULT '',
+  next_refresh_at  TEXT NOT NULL DEFAULT '',
+  layer            TEXT NOT NULL DEFAULT '',
+  content_hash     TEXT NOT NULL DEFAULT '',
+  no_change_count  INTEGER NOT NULL DEFAULT 0,
+  next_attempt_at  TEXT NOT NULL DEFAULT '',
+  error_kind       TEXT NOT NULL DEFAULT '',
+  generation       INTEGER NOT NULL DEFAULT 0,
+  complete         INTEGER NOT NULL DEFAULT 0,
+  item_count       INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (uid, share_id, folder_id)
+)`,
+	`CREATE TABLE IF NOT EXISTS share_cache_entries (
+  uid           INTEGER NOT NULL,
+  share_id      TEXT NOT NULL,
+  file_id       TEXT NOT NULL,
+  parent_id     TEXT NOT NULL,
+  name          TEXT NOT NULL,
+  name_lower    TEXT NOT NULL,
+  kind          TEXT NOT NULL,
+  size          INTEGER NOT NULL DEFAULT 0,
+  category      TEXT NOT NULL DEFAULT '',
+  mime_type     TEXT NOT NULL DEFAULT '',
+  modified_time TEXT NOT NULL DEFAULT '',
+  phase         TEXT NOT NULL DEFAULT '',
+  restored      INTEGER NOT NULL DEFAULT 0,
+  favorited     INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (uid, share_id, file_id)
+)`,
+	`CREATE INDEX IF NOT EXISTS idx_cache_entries_parent
+  ON share_cache_entries(uid, share_id, parent_id, name_lower, file_id)`,
+	`CREATE INDEX IF NOT EXISTS idx_cache_entries_name
+  ON share_cache_entries(uid, name_lower)`,
+	`CREATE TABLE IF NOT EXISTS share_cache_state (
+  uid              INTEGER NOT NULL,
+  share_id         TEXT NOT NULL,
+  title            TEXT NOT NULL DEFAULT '',
+  owner            TEXT NOT NULL DEFAULT '',
+  indexed_at       TEXT NOT NULL DEFAULT '',
+  attempted_at     TEXT NOT NULL DEFAULT '',
+  dirs             INTEGER NOT NULL DEFAULT 0,
+  entries          INTEGER NOT NULL DEFAULT 0,
+  truncated        INTEGER NOT NULL DEFAULT 0,
+  error            TEXT NOT NULL DEFAULT '',
+  error_kind       TEXT NOT NULL DEFAULT '',
+  favorited        INTEGER NOT NULL DEFAULT 0,
+  active           INTEGER NOT NULL DEFAULT 0,
+  last_accessed_at TEXT NOT NULL DEFAULT '',
+  generation       INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (uid, share_id)
+)`,
+	`CREATE TABLE IF NOT EXISTS cache_favorites (
+  uid              INTEGER NOT NULL,
+  share_id         TEXT NOT NULL,
+  title            TEXT NOT NULL DEFAULT '',
+  display_title    TEXT NOT NULL DEFAULT '',
+  favorited        INTEGER NOT NULL DEFAULT 0,
+  active           INTEGER NOT NULL DEFAULT 0,
+  last_accessed_at TEXT NOT NULL DEFAULT '',
+  generation       INTEGER NOT NULL DEFAULT 0,
+  updated_at       TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (uid, share_id)
+)`,
+}
+
+// migrateCacheSchema creates or verifies the cache database. It only reads a
+// single cache_meta row and executes idempotent DDL, so startup stays fast even
+// when the legacy cache holds hundreds of thousands of rows; the bulk copy is a
+// separate background task (see cache_legacy_migrate.go).
+func migrateCacheSchema(db *sql.DB) error {
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS cache_meta (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+)`); err != nil {
+		return err
+	}
+
+	var version string
+	err := db.QueryRow(`SELECT value FROM cache_meta WHERE key = 'schema_version'`).Scan(&version)
+	switch {
+	case err == nil:
+		if version != cacheSchemaVersion {
+			return fmt.Errorf("store: cache database schema_version is %q, this binary understands %q; delete pikpak-cache.db to rebuild it", version, cacheSchemaVersion)
+		}
+	case errors.Is(err, sql.ErrNoRows):
+		// Fresh cache database: create everything below.
+	default:
+		return err
+	}
+
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	for _, stmt := range cacheSchemaStatements {
+		if _, err := tx.Exec(stmt); err != nil {
+			return fmt.Errorf("store: cache schema: %w", err)
+		}
+	}
+	for key, value := range map[string]string{
+		"layout_version": "2",
+		"schema_version": cacheSchemaVersion,
+	} {
+		if _, err := tx.Exec(`INSERT INTO cache_meta(key, value) VALUES(?, ?)
+ON CONFLICT(key) DO NOTHING`, key, value); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// cacheMetaValue reads one cache_meta row. A missing key returns "".
+func cacheMetaValue(db *sql.DB, key string) (string, error) {
+	var v string
+	err := db.QueryRow(`SELECT value FROM cache_meta WHERE key = ?`, key).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return v, err
+}
+
+// setCacheMetaValue writes one cache_meta row.
+func setCacheMetaValue(db *sql.DB, key, value string) error {
+	_, err := db.Exec(`INSERT INTO cache_meta(key, value) VALUES(?, ?)
+ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, value)
+	return err
+}

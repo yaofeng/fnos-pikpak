@@ -73,7 +73,7 @@ func BenchmarkSearchLikeCount(b *testing.B) {
 		if err := f.Raw.QueryRowContext(ctx, `
 SELECT COUNT(*)
 FROM share_cache_entries e
-JOIN share_favorites sf ON sf.uid = e.uid AND sf.share_id = e.share_id
+JOIN cache_favorites cf ON cf.uid = e.uid AND cf.share_id = e.share_id AND cf.favorited = 1 AND cf.active = 1
 WHERE e.uid = ? AND e.name_lower LIKE ? ESCAPE '\'`, f.Dataset.UID, "%流浪%").Scan(&n); err != nil {
 			b.Fatal(err)
 		}

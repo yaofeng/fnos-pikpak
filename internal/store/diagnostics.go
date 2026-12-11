@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"os"
 	"time"
 )
@@ -131,4 +132,24 @@ func (s *Store) DBSize() (int64, error) {
 		return 0, err
 	}
 	return info.Size(), nil
+}
+
+// CacheDBSize reports the size of the separate share-cache database on disk,
+// using the same on-disk-only (no WAL) accounting as DBSize. The bool is false
+// when the split is disabled with PIKPAK_CACHE_DB=off or the file does not
+// exist yet, so the About card can fall back to showing only the business
+// database.
+func (s *Store) CacheDBSize() (int64, bool, error) {
+	path := s.CacheDBPath()
+	if path == "" {
+		return 0, false, nil
+	}
+	info, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	return info.Size(), true, nil
 }

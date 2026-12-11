@@ -3,9 +3,18 @@ import { useNavigate } from 'react-router-dom'
 import { ApiError, apiDelete, apiGetQuiet, apiPost } from '../api'
 import { ChevronLeft, RefreshIcon, TrashIcon } from '../components/icons'
 import { dateText } from '../dates'
+import { formatSize } from '../files'
 import { getLang, makeT } from '../i18n'
 import { reportCacheAlerts } from '../cacheAlerts'
-import { cacheStatusKey, cacheUpdatedAt, type CacheStatus, type CacheStatusItem } from '../settings'
+import {
+  cacheStatusKey,
+  cacheUpdatedAt,
+  canCleanLegacyCache,
+  legacyCleanupBytes,
+  showLegacyCleanup,
+  type CacheStatus,
+  type CacheStatusItem,
+} from '../settings'
 import { notify, notifyError } from '../toast'
 
 // CacheManager is the settings subpage at /settings/cache. It lists one row
@@ -59,11 +68,28 @@ export default function CacheManager() {
 
   const items = status?.items ?? []
   const crawling = items.some((item) => item.crawling)
+  const legacy = status?.cache?.legacy
+  const legacyRunning = legacy?.running ?? false
+  const canCleanLegacy = canCleanLegacyCache(status?.cache)
+  const showLegacy = showLegacyCleanup(legacy)
   useEffect(() => {
-    if (!crawling) return
+    if (!crawling && !legacyRunning) return
     const timer = window.setInterval(() => void load(), 2000)
     return () => window.clearInterval(timer)
-  }, [crawling, load])
+  }, [crawling, legacyRunning, load])
+
+  // A cleanup finishes in a background task, so the completion message comes
+  // from the transition the status poll observes, not from the POST response.
+  const legacyWasRunning = useRef(false)
+  useEffect(() => {
+    if (legacyWasRunning.current && !legacyRunning && legacy?.cleaned) {
+      notify(
+        t('cache.legacy_done').replace('{size}', formatSize(legacyCleanupBytes(legacy))),
+        'info',
+      )
+    }
+    legacyWasRunning.current = legacyRunning
+  }, [legacyRunning, legacy, t])
 
   // refresh sends the mode the dialog picked. "resume" keeps every directory
   // that is still inside the cache TTL and fetches only the folders the last
@@ -103,6 +129,34 @@ export default function CacheManager() {
     }
   }
 
+  // cleanLegacy removes the pre-split tables from the business database. The
+  // confirmation spells out that PIKPAK_CACHE_DB=off loses the old snapshot.
+  async function cleanLegacy() {
+    if (!legacy) return
+    const size = formatSize(legacyCleanupBytes(legacy))
+    if (!window.confirm(t('cache.legacy_confirm').replace('{size}', size))) return
+    setBusy('legacy')
+    try {
+      const result = await apiPost<{ started?: boolean; freed_bytes?: number }>(
+        'share-cache/legacy-cleanup',
+        {},
+      )
+      if (result?.started) {
+        notify(t('cache.legacy_started'), 'info')
+      } else {
+        notify(
+          t('cache.legacy_done').replace('{size}', formatSize(result?.freed_bytes ?? 0)),
+          'info',
+        )
+      }
+      await load(true)
+    } catch (e) {
+      if (!(e instanceof ApiError)) notifyError((e as Error).message)
+    } finally {
+      setBusy('')
+    }
+  }
+
   return (
     <section className="card">
       <div className="card-header">
@@ -120,6 +174,28 @@ export default function CacheManager() {
         </div>
       </div>
       <p className="muted">{t('cache.manage_hint')}</p>
+      {legacy && showLegacy ? (
+        <div className="cache-legacy">
+          <div>
+            <strong>{t('cache.legacy_title')}</strong>
+            <p className="muted small">
+              {legacy.running
+                ? t('cache.legacy_running')
+                : t('cache.legacy_hint')
+                    .replace('{size}', formatSize(legacy.reclaimable_bytes))
+                    .replace('{rows}', legacy.rows.toLocaleString())}
+            </p>
+            {legacy.last_error ? <p className="cache-error small">{legacy.last_error}</p> : null}
+          </div>
+          <button
+            type="button"
+            disabled={!canCleanLegacy || legacy.running || busy !== ''}
+            onClick={() => void cleanLegacy()}
+          >
+            {legacy.running ? t('cache.legacy_running') : t('cache.legacy_button')}
+          </button>
+        </div>
+      ) : null}
       {loading ? (
         <p className="muted">{t('common.loading')}</p>
       ) : items.length === 0 ? (

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"sort"
 	"strings"
 	"time"
 )
@@ -58,7 +59,11 @@ func parseCacheTime(s string) time.Time {
 // overwrite fresher data. Equal timestamps replace, so re-recording the same
 // snapshot is idempotent. The bool reports whether the write happened.
 func (s *Store) ReplaceShareCacheDir(ctx context.Context, uid int, shareID, folderID string, fetchedAt time.Time, complete bool, entries []ShareCacheEntry) (bool, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+	return s.replaceShareCacheDir(ctx, s.cacheWriter(), s.cache != nil, uid, shareID, folderID, fetchedAt, complete, entries)
+}
+
+func (s *Store) replaceShareCacheDir(ctx context.Context, db *sql.DB, v2 bool, uid int, shareID, folderID string, fetchedAt time.Time, complete bool, entries []ShareCacheEntry) (bool, error) {
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
 	}
@@ -107,7 +112,25 @@ ON CONFLICT(uid, share_id, file_id) DO UPDATE SET
 		}
 	}
 
-	if _, err := tx.ExecContext(ctx, `
+	if v2 {
+		// generation increments on every successful snapshot swap; later PRs use
+		// it to invalidate an in-flight paging cursor. checked_at records the
+		// calibration time even when fetched_at is a duplicated snapshot.
+		if _, err := tx.ExecContext(ctx, `
+INSERT INTO share_cache_dirs(uid, share_id, folder_id, fetched_at, complete, item_count, checked_at, generation)
+VALUES(?,?,?,?,?,?,?,1)
+ON CONFLICT(uid, share_id, folder_id) DO UPDATE SET
+  fetched_at=excluded.fetched_at,
+  complete=excluded.complete,
+  item_count=excluded.item_count,
+  checked_at=excluded.checked_at,
+  generation=share_cache_dirs.generation+1`,
+			uid, shareID, folderID, fetchedAt.UTC().Format(time.RFC3339Nano),
+			cacheBool(complete), int64(len(entries)),
+			time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+			return false, err
+		}
+	} else if _, err := tx.ExecContext(ctx, `
 INSERT INTO share_cache_dirs(uid, share_id, folder_id, fetched_at, complete, item_count)
 VALUES(?,?,?,?,?,?)
 ON CONFLICT(uid, share_id, folder_id) DO UPDATE SET
@@ -128,13 +151,48 @@ ON CONFLICT(uid, share_id, folder_id) DO UPDATE SET
 // GetShareCacheDir returns a cached folder and its direct entries, ordered the
 // way the share browser displays them. A missing directory row (not merely an
 // empty folder) is ErrNotFound.
+//
+// With the split cache enabled, the private database is authoritative, but a
+// directory the background copy has not reached yet is served from the legacy
+// tables. One response always comes from one database: a directory is never
+// assembled from a new directory row and old entries or vice versa.
 func (s *Store) GetShareCacheDir(ctx context.Context, uid int, shareID, folderID string) (ShareCacheDir, []ShareCacheEntry, error) {
+	if s.cache == nil {
+		return s.getShareCacheDir(ctx, s.db, uid, shareID, folderID)
+	}
+	dir, rows, err := s.getShareCacheDir(ctx, s.cache.read, uid, shareID, folderID)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return ShareCacheDir{}, nil, err
+	}
+	if err == nil && dir.Complete {
+		return dir, rows, nil
+	}
+	legacyDir, legacyRows, legacyErr := s.getShareCacheDir(ctx, s.db, uid, shareID, folderID)
+	if legacyErr != nil && !errors.Is(legacyErr, ErrNotFound) {
+		return ShareCacheDir{}, nil, legacyErr
+	}
+	if legacyErr == nil && legacyDir.Complete {
+		return legacyDir, legacyRows, nil
+	}
+	// Neither database has a complete snapshot. Prefer the private row (it is
+	// the one new crawls write), then the legacy row, then not found.
+	switch {
+	case err == nil:
+		return dir, rows, nil
+	case legacyErr == nil:
+		return legacyDir, legacyRows, nil
+	default:
+		return ShareCacheDir{}, nil, err
+	}
+}
+
+func (s *Store) getShareCacheDir(ctx context.Context, db *sql.DB, uid int, shareID, folderID string) (ShareCacheDir, []ShareCacheEntry, error) {
 	var (
 		dir      ShareCacheDir
 		fetched  string
 		complete int64
 	)
-	err := s.db.QueryRowContext(ctx, `
+	err := db.QueryRowContext(ctx, `
 SELECT folder_id, fetched_at, complete, item_count FROM share_cache_dirs
 WHERE uid = ? AND share_id = ? AND folder_id = ?`, uid, shareID, folderID).
 		Scan(&dir.FolderID, &fetched, &complete, &dir.ItemCount)
@@ -147,7 +205,7 @@ WHERE uid = ? AND share_id = ? AND folder_id = ?`, uid, shareID, folderID).
 	dir.FetchedAt = parseCacheTime(fetched)
 	dir.Complete = complete != 0
 
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := db.QueryContext(ctx, `
 SELECT file_id, parent_id, name, kind, size, category, mime_type, modified_time, phase, restored, favorited
 FROM share_cache_entries
 WHERE uid = ? AND share_id = ? AND parent_id = ?
@@ -179,7 +237,7 @@ ORDER BY name_lower, file_id`, uid, shareID, folderID)
 
 // ListShareCacheFolderIDs returns the child folders of a cached directory.
 func (s *Store) ListShareCacheFolderIDs(ctx context.Context, uid int, shareID, folderID string) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.cacheReader().QueryContext(ctx, `
 SELECT file_id FROM share_cache_entries
 WHERE uid = ? AND share_id = ? AND parent_id = ? AND kind = 'drive#folder'
 ORDER BY name_lower, file_id`, uid, shareID, folderID)
@@ -217,23 +275,56 @@ func (s *Store) UpdateShareCacheBadges(ctx context.Context, uid int, shareID, fi
 		return nil
 	}
 	args = append(args, uid, shareID, fileID)
-	_, err := s.db.ExecContext(ctx, `
-UPDATE share_cache_entries SET `+strings.Join(sets, ", ")+`
-WHERE uid = ? AND share_id = ? AND file_id = ?`, args...)
+	stmt := `
+UPDATE share_cache_entries SET ` + strings.Join(sets, ", ") + `
+WHERE uid = ? AND share_id = ? AND file_id = ?`
+	res, err := s.cacheWriter().ExecContext(ctx, stmt, args...)
+	if err != nil {
+		return err
+	}
+	if s.cache == nil {
+		return nil
+	}
+	// A directory still served from the legacy tables has no row in the private
+	// database yet; update the old row so the badge survives the background copy.
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		_, err = s.db.ExecContext(ctx, stmt, args...)
+	}
 	return err
 }
 
-// PurgeShareCache drops every cached row of one share for one user.
+// PurgeShareCache drops every cached row of one share for one user. The legacy
+// rows are dropped too: after the split they are a fallback read source, so
+// leaving them behind would let a user-requested purge resurrect old entries.
 func (s *Store) PurgeShareCache(ctx context.Context, uid int, shareID string) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	if s.cache != nil {
+		if err := purgeShareCacheFrom(ctx, s.cache.write, uid, shareID, false); err != nil {
+			return err
+		}
+	}
+	return purgeShareCacheFrom(ctx, s.db, uid, shareID, false)
+}
+
+func purgeShareCacheFrom(ctx context.Context, db *sql.DB, uid int, shareID string, all bool) error {
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	where := `uid = ? AND share_id = ?`
+	args := []any{uid, shareID}
+	if all {
+		where = `uid = ?`
+		args = []any{uid}
+	}
 	for _, table := range []string{"share_cache_dirs", "share_cache_entries", "share_cache_state"} {
 		if _, err := tx.ExecContext(ctx,
-			`DELETE FROM `+table+` WHERE uid = ? AND share_id = ?`, uid, shareID); err != nil {
+			`DELETE FROM `+table+` WHERE `+where, args...); err != nil {
 			return err
 		}
 	}
@@ -244,6 +335,11 @@ func (s *Store) PurgeShareCache(ctx context.Context, uid int, shareID string) er
 // into the "not counted" state, so the list does not keep showing totals that
 // describe data no longer cached.
 func (s *Store) ClearShareCache(ctx context.Context, uid int) error {
+	if s.cache != nil {
+		if err := purgeShareCacheFrom(ctx, s.cache.write, uid, "", true); err != nil {
+			return err
+		}
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -267,6 +363,11 @@ WHERE uid = ?`, uid); err != nil {
 // uncounted. A share that is not (or no longer) a favourite has no favourite
 // row to reset, which is not an error: imported cache can exist without one.
 func (s *Store) ClearShareCacheShare(ctx context.Context, uid int, shareID string) error {
+	if s.cache != nil {
+		if err := purgeShareCacheFrom(ctx, s.cache.write, uid, shareID, false); err != nil {
+			return err
+		}
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -376,11 +477,30 @@ func shareCacheSearchClause(query string) (string, []any, bool) {
 }
 
 // shareCacheHitColumns reads a hit from share_cache_entries joined as e, with
-// share_favorites left-joined as sf. name_lower was normalised in Go, and the
-// query word is lowered the same way before matching.
-const shareCacheHitColumns = `e.file_id, e.parent_id, e.name, e.kind, e.size, e.category,
-  e.mime_type, e.modified_time, e.phase, e.restored, e.favorited, e.share_id,
-  CASE WHEN sf.display_title <> '' THEN sf.display_title ELSE COALESCE(sf.title, '') END`
+// the favorite mirror joined as cf (or share_favorites as sf when the split is
+// disabled). name_lower was normalised in Go, and the query word is lowered the
+// same way before matching.
+func shareCacheHitColumns(titleExpr string) string {
+	return `e.file_id, e.parent_id, e.name, e.kind, e.size, e.category,
+  e.mime_type, e.modified_time, e.phase, e.restored, e.favorited, e.share_id, ` + titleExpr
+}
+
+// shareCacheSearchScope names the favorite relation used by a search. With the
+// separate cache database the mirror lives in cache_favorites, so the query
+// never has to JOIN across two SQLite files.
+func (s *Store) shareCacheSearchScope() (join, leftJoin, title string) {
+	if s.cache == nil {
+		const (
+			joinSQL     = `JOIN share_favorites sf ON sf.uid = e.uid AND sf.share_id = e.share_id`
+			leftJoinSQL = `LEFT JOIN share_favorites sf ON sf.uid = e.uid AND sf.share_id = e.share_id`
+			titleSQL    = `CASE WHEN sf.display_title <> '' THEN sf.display_title ELSE COALESCE(sf.title, '') END`
+		)
+		return joinSQL, leftJoinSQL, titleSQL
+	}
+	return `JOIN cache_favorites cf ON cf.uid = e.uid AND cf.share_id = e.share_id AND cf.favorited = 1 AND cf.active = 1`,
+		`LEFT JOIN cache_favorites cf ON cf.uid = e.uid AND cf.share_id = e.share_id`,
+		`CASE WHEN cf.display_title <> '' THEN cf.display_title ELSE COALESCE(cf.title, '') END`
+}
 
 // SearchShareCache searches cached names under one share or across the user's
 // favourited shares. With shareID set, folderID scopes the search to that
@@ -398,26 +518,29 @@ func (s *Store) SearchShareCache(ctx context.Context, uid int, shareID, folderID
 		return []ShareCacheHit{}, 0, 0, false, nil
 	}
 
+	db := s.cacheReader()
+	favoriteJoin, favoriteLeftJoin, titleExpr := s.shareCacheSearchScope()
+	hitColumns := shareCacheHitColumns(titleExpr)
+
 	var rows *sql.Rows
 	if shareID == "" {
-		const scope = `
+		scope := `
 FROM share_cache_entries e
-JOIN share_favorites sf ON sf.uid = e.uid AND sf.share_id = e.share_id
+` + favoriteJoin + `
 WHERE e.uid = ? AND `
 		countArgs := make([]any, 0, 1+len(nameArgs))
 		countArgs = append(countArgs, uid)
 		countArgs = append(countArgs, nameArgs...)
-		if err = s.db.QueryRowContext(ctx, `SELECT COUNT(*)`+scope+nameSQL, countArgs...).Scan(&total); err != nil {
+		if err = db.QueryRowContext(ctx, `SELECT COUNT(*)`+scope+nameSQL, countArgs...).Scan(&total); err != nil {
 			return nil, 0, 0, false, err
 		}
 		// A favourite-wide search has no "current folder", so every match is
 		// local to the only scope it has.
 		localTotal = total
-		rowArgs := make([]any, 0, 2+len(nameArgs))
-		rowArgs = append(rowArgs, uid)
-		rowArgs = append(rowArgs, nameArgs...)
+		rowArgs := make([]any, 0, len(countArgs)+1)
+		rowArgs = append(rowArgs, countArgs...)
 		rowArgs = append(rowArgs, limit+1)
-		rows, err = s.db.QueryContext(ctx, `SELECT `+shareCacheHitColumns+scope+nameSQL+`
+		rows, err = db.QueryContext(ctx, `SELECT `+hitColumns+scope+nameSQL+`
 ORDER BY e.name_lower, e.file_id
 LIMIT ?`, rowArgs...)
 	} else {
@@ -432,7 +555,7 @@ WHERE e.uid = ? AND e.share_id = ? AND `
 		countArgs := make([]any, 0, 5+len(nameArgs))
 		countArgs = append(countArgs, folderID, uid, shareID, uid, shareID)
 		countArgs = append(countArgs, nameArgs...)
-		if err = s.db.QueryRowContext(ctx, cte+`
+		if err = db.QueryRowContext(ctx, cte+`
 SELECT COUNT(*) FROM share_cache_entries e JOIN sub s ON e.parent_id = s.id`+where+nameSQL,
 			countArgs...).Scan(&total); err != nil {
 			return nil, 0, 0, false, err
@@ -445,7 +568,7 @@ WHERE e.uid = ? AND e.share_id = ? AND e.parent_id = ? AND `
 		localArgs := make([]any, 0, 6+len(nameArgs))
 		localArgs = append(localArgs, folderID, uid, shareID, uid, shareID, folderID)
 		localArgs = append(localArgs, nameArgs...)
-		if err = s.db.QueryRowContext(ctx, cte+`
+		if err = db.QueryRowContext(ctx, cte+`
 SELECT COUNT(*) FROM share_cache_entries e JOIN sub s ON e.parent_id = s.id`+localWhere+nameSQL,
 			localArgs...).Scan(&localTotal); err != nil {
 			return nil, 0, 0, false, err
@@ -454,10 +577,10 @@ SELECT COUNT(*) FROM share_cache_entries e JOIN sub s ON e.parent_id = s.id`+loc
 		rowArgs = append(rowArgs, folderID, uid, shareID, uid, shareID)
 		rowArgs = append(rowArgs, nameArgs...)
 		rowArgs = append(rowArgs, limit+1)
-		rows, err = s.db.QueryContext(ctx, cte+`
-SELECT `+shareCacheHitColumns+`
+		rows, err = db.QueryContext(ctx, cte+`
+SELECT `+hitColumns+`
 FROM share_cache_entries e
-LEFT JOIN share_favorites sf ON sf.uid = e.uid AND sf.share_id = e.share_id
+`+favoriteLeftJoin+`
 JOIN sub s ON e.parent_id = s.id`+where+nameSQL+`
 ORDER BY e.name_lower, e.file_id
 LIMIT ?`,
@@ -561,7 +684,7 @@ func (s *Store) shareCachePaths(ctx context.Context, uid int, shareID string, fo
 			for _, id := range chunk {
 				args = append(args, id)
 			}
-			rows, err := s.db.QueryContext(ctx, `
+			rows, err := s.cacheReader().QueryContext(ctx, `
 SELECT file_id, name, parent_id FROM share_cache_entries
 WHERE uid = ? AND share_id = ? AND kind = 'drive#folder'
   AND file_id IN (`+placeholders+`)`, args...)
@@ -632,7 +755,8 @@ func (s *Store) FolderPath(ctx context.Context, uid int, shareID, folderID strin
 
 // PutShareCacheState records the latest indexing outcome for a share.
 func (s *Store) PutShareCacheState(ctx context.Context, uid int, st ShareCacheState) error {
-	_, err := s.db.ExecContext(ctx, `
+	db := s.cacheWriter()
+	_, err := db.ExecContext(ctx, `
 INSERT INTO share_cache_state(uid, share_id, title, owner, indexed_at, attempted_at,
   dirs, entries, truncated, error, error_kind)
 VALUES(?,?,?,?,?,?,?,?,?,?,?)
@@ -648,6 +772,18 @@ ON CONFLICT(uid, share_id) DO UPDATE SET
   error_kind=excluded.error_kind`,
 		uid, st.ShareID, st.Title, st.Owner, st.IndexedAt, st.AttemptedAt,
 		st.Dirs, st.Entries, cacheBool(st.Truncated), st.Error, st.ErrorKind)
+	if err != nil || s.cache == nil {
+		return err
+	}
+	// A state row written after the favorite already exists must carry the
+	// mirror's flags; the favorite sync updates existing rows, this fills in a
+	// row created later.
+	_, err = db.ExecContext(ctx, `
+UPDATE share_cache_state SET
+  favorited = COALESCE((SELECT favorited FROM cache_favorites WHERE uid = ? AND share_id = ?), 0),
+  active    = COALESCE((SELECT active    FROM cache_favorites WHERE uid = ? AND share_id = ?), 0)
+WHERE uid = ? AND share_id = ?`,
+		uid, st.ShareID, uid, st.ShareID, uid, st.ShareID)
 	return err
 }
 
@@ -670,15 +806,50 @@ func scanShareCacheState(row rowScanner) (ShareCacheState, error) {
 // GetShareCacheState returns one share's indexing state; ErrNotFound when the
 // share has never been attempted.
 func (s *Store) GetShareCacheState(ctx context.Context, uid int, shareID string) (ShareCacheState, error) {
-	return scanShareCacheState(s.db.QueryRowContext(ctx, `
+	st, err := scanShareCacheState(s.cacheReader().QueryRowContext(ctx, `
 SELECT share_id, title, owner, indexed_at, attempted_at, dirs, entries, truncated, error,
   error_kind
 FROM share_cache_state WHERE uid = ? AND share_id = ?`, uid, shareID))
+	if s.cache != nil && errors.Is(err, ErrNotFound) {
+		// The background copy may not have reached this share yet.
+		return scanShareCacheState(s.db.QueryRowContext(ctx, `
+SELECT share_id, title, owner, indexed_at, attempted_at, dirs, entries, truncated, error,
+  error_kind
+FROM share_cache_state WHERE uid = ? AND share_id = ?`, uid, shareID))
+	}
+	return st, err
 }
 
 // ListShareCacheStates returns every indexed share of the user, by share id.
+// With the split enabled the private rows win, and shares the background copy
+// has not reached yet come from the legacy table.
 func (s *Store) ListShareCacheStates(ctx context.Context, uid int) ([]ShareCacheState, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	states, err := listShareCacheStatesFrom(ctx, s.cacheReader(), uid)
+	if err != nil {
+		return nil, err
+	}
+	if s.cache == nil {
+		return states, nil
+	}
+	legacy, err := listShareCacheStatesFrom(ctx, s.db, uid)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]bool, len(states))
+	for _, st := range states {
+		seen[st.ShareID] = true
+	}
+	for _, st := range legacy {
+		if !seen[st.ShareID] {
+			states = append(states, st)
+		}
+	}
+	sort.Slice(states, func(i, j int) bool { return states[i].ShareID < states[j].ShareID })
+	return states, nil
+}
+
+func listShareCacheStatesFrom(ctx context.Context, db *sql.DB, uid int) ([]ShareCacheState, error) {
+	rows, err := db.QueryContext(ctx, `
 SELECT share_id, title, owner, indexed_at, attempted_at, dirs, entries, truncated, error,
   error_kind
 FROM share_cache_state WHERE uid = ? ORDER BY share_id`, uid)
@@ -699,7 +870,32 @@ FROM share_cache_state WHERE uid = ? ORDER BY share_id`, uid)
 
 // ListShareCacheShareIDs returns the shares that have cached directories.
 func (s *Store) ListShareCacheShareIDs(ctx context.Context, uid int) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	ids, err := listShareCacheShareIDsFrom(ctx, s.cacheReader(), uid)
+	if err != nil {
+		return nil, err
+	}
+	if s.cache == nil {
+		return ids, nil
+	}
+	legacy, err := listShareCacheShareIDsFrom(ctx, s.db, uid)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		seen[id] = true
+	}
+	for _, id := range legacy {
+		if !seen[id] {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	return ids, nil
+}
+
+func listShareCacheShareIDsFrom(ctx context.Context, db *sql.DB, uid int) ([]string, error) {
+	rows, err := db.QueryContext(ctx, `
 SELECT DISTINCT share_id FROM share_cache_dirs WHERE uid = ? ORDER BY share_id`, uid)
 	if err != nil {
 		return nil, err
@@ -717,8 +913,41 @@ SELECT DISTINCT share_id FROM share_cache_dirs WHERE uid = ? ORDER BY share_id`,
 }
 
 // ListShareCacheDirs returns every cached directory of one share, root first.
+// While the background copy runs, a directory present in both databases is
+// taken from the private one when its snapshot is complete, otherwise from the
+// legacy table while that snapshot is the complete one.
 func (s *Store) ListShareCacheDirs(ctx context.Context, uid int, shareID string) ([]ShareCacheDir, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	dirs, err := listShareCacheDirsFrom(ctx, s.cacheReader(), uid, shareID)
+	if err != nil {
+		return nil, err
+	}
+	if s.cache == nil {
+		return dirs, nil
+	}
+	legacy, err := listShareCacheDirsFrom(ctx, s.db, uid, shareID)
+	if err != nil {
+		return nil, err
+	}
+	byFolder := make(map[string]ShareCacheDir, len(dirs)+len(legacy))
+	for _, dir := range legacy {
+		byFolder[dir.FolderID] = dir
+	}
+	for _, dir := range dirs {
+		old, ok := byFolder[dir.FolderID]
+		if !ok || dir.Complete || !old.Complete {
+			byFolder[dir.FolderID] = dir
+		}
+	}
+	out := make([]ShareCacheDir, 0, len(byFolder))
+	for _, dir := range byFolder {
+		out = append(out, dir)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].FolderID < out[j].FolderID })
+	return out, nil
+}
+
+func listShareCacheDirsFrom(ctx context.Context, db *sql.DB, uid int, shareID string) ([]ShareCacheDir, error) {
+	rows, err := db.QueryContext(ctx, `
 SELECT folder_id, fetched_at, complete, item_count FROM share_cache_dirs
 WHERE uid = ? AND share_id = ? ORDER BY folder_id`, uid, shareID)
 	if err != nil {
@@ -747,7 +976,7 @@ WHERE uid = ? AND share_id = ? ORDER BY folder_id`, uid, shareID)
 // visited. visited must contain "" (the share root). The caller runs this only
 // after a crawl that completed without truncation or failure.
 func (s *Store) PruneShareCache(ctx context.Context, uid int, shareID string, visited map[string]bool) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.cacheWriter().BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -807,7 +1036,7 @@ WHERE uid = ? AND share_id = ? AND kind = 'drive#folder'
 // only once a complete crawl stamped indexed_at; an attempt that failed or is
 // still running has no index to browse.
 func (s *Store) CountShareCache(ctx context.Context, uid int) (shares, dirs, entries int64, err error) {
-	err = s.db.QueryRowContext(ctx, `
+	err = s.cacheReader().QueryRowContext(ctx, `
 SELECT
   (SELECT COUNT(*) FROM share_cache_state WHERE uid = ? AND indexed_at <> ''),
   (SELECT COUNT(*) FROM share_cache_dirs WHERE uid = ?),

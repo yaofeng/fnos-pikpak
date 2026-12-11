@@ -1314,3 +1314,106 @@ func TestShareCacheStatusStampsFailedPassWithRows(t *testing.T) {
 		t.Fatalf("updated_at = %v, want the interruption time %q", item["updated_at"], stamp)
 	}
 }
+
+// The cache management page needs to see the split itself and the one-time
+// legacy copy's progress, not just the per-share index states.
+func TestShareCacheStatusReportsCacheDatabase(t *testing.T) {
+	deps, st, _ := newShareCacheRouteDeps(t, newCacheUpstream(t, cacheTreeAnswer))
+	h := NewMux(deps)
+	if _, err := st.AddShareFavorite(context.Background(), 1000, "VO1", "Share One", ""); err != nil {
+		t.Fatalf("add favorite: %v", err)
+	}
+
+	rec, body := getJSON(t, h, "/api/share-cache/status", "1000")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d %v", rec.Code, body)
+	}
+	cache, _ := body["cache"].(map[string]any)
+	if cache == nil || cache["enabled"] != true {
+		t.Fatalf("cache = %v, want enabled", body["cache"])
+	}
+	migration, _ := cache["migration"].(map[string]any)
+	if migration == nil {
+		t.Fatalf("cache.migration missing: %v", cache)
+	}
+	for _, key := range []string{"running", "finished", "done", "total"} {
+		if _, ok := migration[key]; !ok {
+			t.Fatalf("cache.migration missing %q: %v", key, migration)
+		}
+	}
+}
+
+func TestShareCacheStatusReportsLegacyCleanup(t *testing.T) {
+	deps, _, _ := newShareCacheRouteDeps(t, newCacheUpstream(t, cacheTreeAnswer))
+	h := NewMux(deps)
+
+	rec, body := getJSON(t, h, "/api/share-cache/status", "1000")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d %v", rec.Code, body)
+	}
+	cache, _ := body["cache"].(map[string]any)
+	legacy, _ := cache["legacy"].(map[string]any)
+	if legacy == nil {
+		t.Fatalf("cache.legacy missing: %v", cache)
+	}
+	for _, key := range []string{"cleaned", "running", "rows", "reclaimable_bytes", "last_error"} {
+		if _, ok := legacy[key]; !ok {
+			t.Fatalf("cache.legacy missing %q: %v", key, legacy)
+		}
+	}
+}
+
+func TestShareCacheLegacyCleanupRejectsDisabledCache(t *testing.T) {
+	t.Setenv("PIKPAK_CACHE_DB", "off")
+	deps, _, _ := newShareCacheRouteDeps(t, newCacheUpstream(t, cacheTreeAnswer))
+	h := NewMux(deps)
+
+	rec, body := postJSON(t, h, "/api/share-cache/legacy-cleanup", "1000", `{}`)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("status = %d body=%v, want 409", rec.Code, body)
+	}
+	errBody, _ := body["error"].(map[string]any)
+	if errBody["code"] != "cache_disabled" {
+		t.Fatalf("error = %v, want cache_disabled", body["error"])
+	}
+}
+
+func TestShareCacheLegacyCleanupRejectsBeforeMigration(t *testing.T) {
+	deps, _, _ := newShareCacheRouteDeps(t, newCacheUpstream(t, cacheTreeAnswer))
+	// Register the routes without NewMux so the background migration never
+	// starts; that is the state a request must see as "not ready yet".
+	mux := http.NewServeMux()
+	registerShareCacheRoutes(mux, deps)
+
+	rec, body := postJSON(t, mux, "/api/share-cache/legacy-cleanup", "1000", `{}`)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("status = %d body=%v, want 409", rec.Code, body)
+	}
+	errBody, _ := body["error"].(map[string]any)
+	if errBody["code"] != "migration_incomplete" {
+		t.Fatalf("error = %v, want migration_incomplete", body["error"])
+	}
+}
+
+func TestShareCacheLegacyCleanupIsIdempotentWhenEmpty(t *testing.T) {
+	deps, st, _ := newShareCacheRouteDeps(t, newCacheUpstream(t, cacheTreeAnswer))
+	h := NewMux(deps)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if migration, ok := st.CacheMigrationStatus(); ok && migration.Finished {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("migration never finished on an empty store")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	rec, body := postJSON(t, h, "/api/share-cache/legacy-cleanup", "1000", `{}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%v, want 200", rec.Code, body)
+	}
+	if body["ok"] != true || body["started"] != false || body["cleaned"] != true {
+		t.Fatalf("body = %v, want ok/cleaned and not started", body)
+	}
+}
