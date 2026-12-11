@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import {
   ApiError,
@@ -16,6 +16,7 @@ import { askPath, hostAvailable, pickDirectory } from '../fnosSdk'
 import {
   cacheSummary,
   changedSettings,
+  diagDatabaseSizes,
   globalSettingKeys,
   pickSettings,
   userSettingKeys,
@@ -45,6 +46,8 @@ type Diag = {
   uid: number
   bound: boolean
   db_bytes: number
+  // cache_db_bytes is absent with PIKPAK_CACHE_DB=off or a missing cache file.
+  cache_db_bytes?: number
   downloads: Record<string, number>
   uploads: Record<string, number>
   recent_failures: Failure[]
@@ -742,8 +745,12 @@ export default function Settings() {
         <dl className="kv">
           <dt>{t('about.version')}</dt>
           <dd>{diag?.version || t('about.dev')}</dd>
-          <dt>{t('about.db_size')}</dt>
-          <dd>{formatSize(diag?.db_bytes ?? 0)}</dd>
+          {diagDatabaseSizes(diag).map((row) => (
+            <Fragment key={row.kind}>
+              <dt>{t(row.kind === 'business' ? 'about.db_size' : 'about.cache_db_size')}</dt>
+              <dd>{formatSize(row.bytes)}</dd>
+            </Fragment>
+          ))}
           <dt>{t('about.task_records')}</dt>
           <dd>
             {t('about.download_short')} {sumCounts(diag?.downloads)} · {t('about.upload_short')}{' '}

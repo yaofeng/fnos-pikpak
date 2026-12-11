@@ -35,6 +35,9 @@ func TestDiagSummarisesJobsAndStorage(t *testing.T) {
 	if size, _ := body["db_bytes"].(float64); size <= 0 {
 		t.Fatalf("db_bytes = %v", body["db_bytes"])
 	}
+	if size, _ := body["cache_db_bytes"].(float64); size <= 0 {
+		t.Fatalf("cache_db_bytes = %v", body["cache_db_bytes"])
+	}
 	downloads, _ := body["downloads"].(map[string]any)
 	if downloads["failed"] != float64(1) || downloads["done"] != float64(1) {
 		t.Fatalf("downloads = %v", body["downloads"])
@@ -54,5 +57,25 @@ func TestDiagRequiresIdentity(t *testing.T) {
 	rec, _ := getJSON(t, NewMux(deps), "/api/diag", "")
 	if rec.Code == http.StatusOK {
 		t.Fatalf("diag answered without identity")
+	}
+}
+
+// With the split disabled the About card must keep working against the single
+// business database: db_bytes stays, and the cache size is absent rather than
+// a misleading zero.
+func TestDiagOmitsCacheDBSizeWhenSplitDisabled(t *testing.T) {
+	t.Setenv("PIKPAK_CACHE_DB", "off")
+	deps, st := newAuthTestDeps(t, "http://127.0.0.1:1")
+	bindTestUser(t, st, 1000)
+
+	rec, body := getJSON(t, NewMux(deps), "/api/diag", "1000")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%v", rec.Code, body)
+	}
+	if size, _ := body["db_bytes"].(float64); size <= 0 {
+		t.Fatalf("db_bytes = %v", body["db_bytes"])
+	}
+	if _, ok := body["cache_db_bytes"]; ok {
+		t.Fatalf("cache_db_bytes = %v with the split disabled", body["cache_db_bytes"])
 	}
 }

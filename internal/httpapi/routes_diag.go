@@ -28,6 +28,13 @@ func registerDiagRoutes(mux *http.ServeMux, deps Deps) {
 		if err != nil {
 			dbBytes = 0
 		}
+		// The share cache lives in its own file after cache v2. Report it
+		// separately; with the split disabled or the file missing, omit the key
+		// so the About card falls back to the business database alone.
+		cacheDBBytes, hasCacheDB, err := deps.Store.CacheDBSize()
+		if err != nil {
+			hasCacheDB = false
+		}
 
 		bound := false
 		if deps.Sessions != nil {
@@ -40,7 +47,7 @@ func registerDiagRoutes(mux *http.ServeMux, deps Deps) {
 		if failures == nil {
 			failures = []store.JobFailure{}
 		}
-		writeJSON(w, http.StatusOK, map[string]any{
+		out := map[string]any{
 			"version":         deps.Version,
 			"uid":             id.UID,
 			"bound":           bound,
@@ -50,6 +57,10 @@ func registerDiagRoutes(mux *http.ServeMux, deps Deps) {
 			"recent_failures": failures,
 			"granted_folders": len(folders),
 			"fnos_available":  deps.Fnos != nil,
-		})
+		}
+		if hasCacheDB {
+			out["cache_db_bytes"] = cacheDBBytes
+		}
+		writeJSON(w, http.StatusOK, out)
 	})
 }

@@ -5,6 +5,7 @@ import {
   cacheSummary,
   cacheUpdatedAt,
   changedSettings,
+  diagDatabaseSizes,
   globalSettingKeys,
   pickSettings,
   userSettingKeys,
@@ -162,5 +163,28 @@ describe('cacheUpdatedAt', () => {
 
   test('the server value is used when present', () => {
     expect(cacheUpdatedAt({ ...base, updated_at: 'T3' } as never)).toBe('T3')
+  })
+})
+
+describe('diagDatabaseSizes', () => {
+  test('shows the business and cache databases separately', () => {
+    expect(diagDatabaseSizes({ db_bytes: 400, cache_db_bytes: 1500 })).toEqual([
+      { kind: 'business', bytes: 400 },
+      { kind: 'cache', bytes: 1500 },
+    ])
+  })
+
+  test('falls back to the business database when the cache size is absent', () => {
+    expect(diagDatabaseSizes({ db_bytes: 400 })).toEqual([{ kind: 'business', bytes: 400 }])
+  })
+
+  test('treats a zero cache size as absent', () => {
+    expect(diagDatabaseSizes({ db_bytes: 400, cache_db_bytes: 0 })).toEqual([
+      { kind: 'business', bytes: 400 },
+    ])
+  })
+
+  test('returns no rows before the diagnostics response arrives', () => {
+    expect(diagDatabaseSizes(null)).toEqual([])
   })
 })
