@@ -618,6 +618,12 @@ a.btn-icon {
   flex: none;
 }
 
+.share-more {
+  display: flex;
+  justify-content: center;
+  padding: 12px 0 18px;
+}
+
 .file-body {
   position: relative;
 }

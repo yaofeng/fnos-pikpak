@@ -1,5 +1,5 @@
 import { describe, expect, it, test } from 'vitest'
-import { favoriteCountText, favoriteSizeText, favoriteStatsHint, onlyFolderEntry, shareBadgeKind, sortShareFavorites } from './shares'
+import { appendSharePage, favoriteCountText, favoriteSizeText, favoriteStatsHint, onlyFolderEntry, shareBadgeKind, sortShareFavorites } from './shares'
 import type { FileItem } from './files'
 
 function item(id: string, kind: string): FileItem {
@@ -7,26 +7,44 @@ function item(id: string, kind: string): FileItem {
 }
 
 describe('onlyFolderEntry', () => {
-  test('skips a root that holds one folder', () => {
-    expect(onlyFolderEntry([item('A', 'drive#folder')], '')?.id).toBe('A')
+  test('skips a root that holds exactly one folder', () => {
+    expect(onlyFolderEntry([item('A', 'drive#folder')], '', 1)?.id).toBe('A')
   })
 
   test('does not skip a root holding one file', () => {
-    expect(onlyFolderEntry([item('f', 'drive#file')], '')).toBeNull()
+    expect(onlyFolderEntry([item('f', 'drive#file')], '', 1)).toBeNull()
   })
 
   test('does not skip a root with more than one entry', () => {
-    expect(onlyFolderEntry([item('A', 'drive#folder'), item('B', 'drive#folder')], '')).toBeNull()
+    expect(onlyFolderEntry([item('A', 'drive#folder'), item('B', 'drive#folder')], '', 2)).toBeNull()
+  })
+
+  // The server's total is authoritative: a single row on this page can still
+  // hide rows on another page.
+  test('does not skip when the server reports more rows', () => {
+    expect(onlyFolderEntry([item('A', 'drive#folder')], '', 2)).toBeNull()
   })
 
   // The first page can hold one folder while the root holds more; skipping
   // would hide entries with no way back.
   test('does not skip while the root has another page', () => {
-    expect(onlyFolderEntry([item('A', 'drive#folder')], 'tok')).toBeNull()
+    expect(onlyFolderEntry([item('A', 'drive#folder')], 'tok', 1)).toBeNull()
   })
 
   test('does not skip an empty root', () => {
-    expect(onlyFolderEntry([], '')).toBeNull()
+    expect(onlyFolderEntry([], '', 0)).toBeNull()
+  })
+})
+
+describe('appendSharePage', () => {
+  test('appends the next page and keeps the current rows in order', () => {
+    const merged = appendSharePage([item('a', 'drive#file')], [item('b', 'drive#file'), item('c', 'drive#file')])
+    expect(merged.map((f) => f.id)).toEqual(['a', 'b', 'c'])
+  })
+
+  test('drops a row that is already shown instead of duplicating it', () => {
+    const merged = appendSharePage([item('a', 'drive#file')], [item('a', 'drive#file'), item('b', 'drive#file')])
+    expect(merged.map((f) => f.id)).toEqual(['a', 'b'])
   })
 })
 
