@@ -44,6 +44,15 @@ var (
 	shareCacheInteractiveQuiet   = 250 * time.Millisecond
 	shareCacheInteractiveMaxHold = 1500 * time.Millisecond
 	shareCacheAnnotationTTL      = 2 * time.Minute
+	// The audit sweep turns the directory-level TTL into a guarantee even when
+	// nobody opens the app: every directory whose next_refresh_at has passed is
+	// queued in the background band. The first sweep waits for startup to settle
+	// and for the favourites page to seed a first crawl.
+	shareCacheAuditInterval     = time.Hour
+	shareCacheAuditInitialDelay = 2 * time.Minute
+	// shareCacheEnsureDueLimit bounds how many due directories one favourites
+	// page load may queue; the audit sweep picks up the remainder.
+	shareCacheEnsureDueLimit = 128
 )
 
 // shareCacheRateLimiter is a small token bucket for background page requests.
@@ -205,6 +214,54 @@ func (c *shareCacheCrawler) Start(deps Deps) {
 		c.wg.Add(1)
 		go c.worker(ctx, deps)
 	}
+	if shareCacheAuditInterval > 0 {
+		c.wg.Add(1)
+		go c.auditLoop(ctx, deps)
+	}
+}
+
+// auditLoop is the rolling seven-day audit: it periodically queues every cached
+// directory whose own TTL has expired. It runs in the P4 band, so interactive
+// browsing and hot refreshes always win the workers and the request budget.
+func (c *shareCacheCrawler) auditLoop(ctx context.Context, deps Deps) {
+	defer c.wg.Done()
+	delay := shareCacheAuditInitialDelay
+	if delay <= 0 {
+		delay = time.Millisecond
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		}
+		if _, err := c.auditDueDirs(ctx, deps, time.Now()); err != nil && !errors.Is(err, context.Canceled) {
+			logShareCacheIssue(deps, "share cache: audit sweep", err)
+		}
+		if shareCacheAuditInterval <= 0 {
+			return
+		}
+		timer.Reset(shareCacheAuditInterval)
+	}
+}
+
+// auditDueDirs queues one audit task for every favourited directory whose
+// next_refresh_at is at or before now. The cap of seven days on the adaptive
+// TTL is what makes this a freshness promise rather than best effort.
+func (c *shareCacheCrawler) auditDueDirs(ctx context.Context, deps Deps, now time.Time) (int64, error) {
+	if !shareCacheJobsEnabled(deps) {
+		return 0, nil
+	}
+	queued, err := deps.Store.EnqueueDueAuditCacheJobs(ctx, now, shareCachePriorityAudit)
+	if err != nil {
+		return 0, err
+	}
+	if queued > 0 {
+		c.wake()
+	}
+	return queued, nil
 }
 
 // Stop cancels every worker and waits for in-flight executor writes to end.
@@ -387,7 +444,9 @@ func (c *shareCacheCrawler) releaseShare(uid int, shareID string) {
 }
 
 // Ensure queues the share root for a normal (or forced) refresh. It never
-// blocks on upstream work.
+// blocks on upstream work. A normal hint is directory-level now: the root is
+// queued only when it is missing, partial or past its own next_refresh_at;
+// share_cache_state.indexed_at no longer drives refresh.
 func (c *shareCacheCrawler) Ensure(deps Deps, uid int, shareID string, force bool) {
 	if !shareCacheJobsEnabled(deps) {
 		return
@@ -396,7 +455,8 @@ func (c *shareCacheCrawler) Ensure(deps Deps, uid int, shareID string, force boo
 	if shareID == "" {
 		return
 	}
-	if _, err := deps.Store.ShareFavoriteByShareID(context.Background(), uid, shareID); err != nil {
+	fav, err := deps.Store.ShareFavoriteByShareID(context.Background(), uid, shareID)
+	if err != nil {
 		return
 	}
 	c.Start(deps)
@@ -406,16 +466,37 @@ func (c *shareCacheCrawler) Ensure(deps Deps, uid int, shareID string, force boo
 		kind = store.CacheJobKindRebuild
 		priority = shareCachePriorityInteractive
 	} else {
-		st, err := deps.Store.GetShareCacheState(context.Background(), uid, shareID)
+		// A share that was never indexed needs its root queued so the durable
+		// frontier can start, even if a synchronous open already wrote the
+		// first screen. After that, only the directory's own window matters.
+		st, stErr := deps.Store.GetShareCacheState(context.Background(), uid, shareID)
 		switch {
-		case errors.Is(err, store.ErrNotFound):
+		case errors.Is(stErr, store.ErrNotFound), stErr == nil && st.IndexedAt == "":
 			priority = shareCachePriorityRoot
-		case err != nil:
+		case stErr != nil:
 			return
-		case !shareCacheDue(st, time.Now()):
+		default:
+			dir, err := deps.Store.GetShareCacheDirMeta(context.Background(), uid, shareID, "")
+			switch {
+			case errors.Is(err, store.ErrNotFound):
+				priority = shareCachePriorityRoot
+			case err != nil:
+				return
+			case !dir.Complete || shareCacheDirDue(dir, time.Now()):
+				priority = shareCachePriorityRoot
+			case !shareFavoriteStatsFresh(fav.StatsAt, time.Now()):
+				// The remembered totals have their own one-day window; the job
+				// will skip the upstream listing and recount from the cache.
+				priority = shareCachePriorityRoot
+			default:
+				return
+			}
+		}
+		// A share that failed before it ever indexed anything backs off as a
+		// whole; a repeated visit must not reset that window. An explicit
+		// rebuild bypasses the backoff.
+		if !force && !c.dirMayRun(deps, uid, shareID) {
 			return
-		case st.IndexedAt == "":
-			priority = shareCachePriorityRoot
 		}
 	}
 	c.enqueue(deps, store.CacheJob{UID: uid, ShareID: shareID, Kind: kind, Priority: priority})
@@ -573,8 +654,10 @@ func (c *shareCacheCrawler) Resume(deps Deps, uid int, shareID string) {
 	})
 }
 
-// EnsureDue queues every favourite whose index is due. It is what the
-// favourites page calls; the response is already written from the cache.
+// EnsureDue queues the directories whose own calibration window has expired.
+// It is what the favourites page calls; the response is already written from
+// the cache. A share that has never been indexed still gets its root queued so
+// the durable frontier can start; everything else is directory-level.
 func (c *shareCacheCrawler) EnsureDue(deps Deps, uid int) {
 	if !shareCacheJobsEnabled(deps) {
 		return
@@ -592,10 +675,23 @@ func (c *shareCacheCrawler) EnsureDue(deps Deps, uid int) {
 	}
 	now := time.Now()
 	for _, fav := range favs {
-		if st, ok := states[fav.ShareID]; ok && !shareCacheDue(st, now) {
-			continue
+		st, ok := states[fav.ShareID]
+		if !ok || st.IndexedAt == "" {
+			c.Ensure(deps, uid, fav.ShareID, false)
 		}
-		c.Ensure(deps, uid, fav.ShareID, false)
+	}
+
+	due, err := deps.Store.ListDueShareCacheDirs(ctx, uid, now, shareCacheEnsureDueLimit)
+	if err != nil {
+		logShareCacheIssue(deps, "share cache: list due directories", err)
+		return
+	}
+	for _, ref := range due {
+		c.enqueue(deps, store.CacheJob{
+			UID: uid, ShareID: ref.ShareID, FolderID: ref.FolderID,
+			Kind:     store.CacheJobKindRefresh,
+			Priority: shareCachePriorityForLayer(ref.Layer),
+		})
 	}
 }
 

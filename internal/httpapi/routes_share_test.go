@@ -676,7 +676,7 @@ func TestShareCacheFilesStaleServesAndRequeues(t *testing.T) {
 	if err != nil {
 		t.Fatalf("seed favorite: %v", err)
 	}
-	staleAt := time.Now().Add(-25 * time.Hour)
+	staleAt := time.Now().Add(-8 * 24 * time.Hour)
 	if _, err := st.ReplaceShareCacheDir(ctx, 1000, fav.ShareID, "", staleAt, true, []store.ShareCacheEntry{
 		{ID: "old1", ParentID: "", Name: "old.bin", Kind: "drive#file", Size: 1},
 	}); err != nil {
@@ -707,7 +707,7 @@ func TestShareCacheFilesStaleDirRefreshesDespiteFreshState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("seed favorite: %v", err)
 	}
-	staleAt := time.Now().Add(-25 * time.Hour)
+	staleAt := time.Now().Add(-8 * 24 * time.Hour)
 	if _, err := st.ReplaceShareCacheDir(ctx, 1000, fav.ShareID, "", staleAt, true, []store.ShareCacheEntry{
 		{ID: "old1", ParentID: "", Name: "old.bin", Kind: "drive#file", Size: 1},
 	}); err != nil {
@@ -756,7 +756,7 @@ func TestShareCacheFilesStaleDirNonFavoriteFetchesSynchronously(t *testing.T) {
 	ctx := context.Background()
 	shareID := "share-stale-link"
 	deps.ShareSessions.put(1000, testAccountID(1000), shareID, "tok-1", "", time.Now())
-	staleAt := time.Now().Add(-25 * time.Hour)
+	staleAt := time.Now().Add(-8 * 24 * time.Hour)
 	if _, err := st.ReplaceShareCacheDir(ctx, 1000, shareID, "", staleAt, true, []store.ShareCacheEntry{
 		{ID: "old1", ParentID: "", Name: "old.bin", Kind: "drive#file", Size: 1},
 	}); err != nil {
@@ -840,7 +840,7 @@ func TestShareCacheFilesPagesCacheHits(t *testing.T) {
 		if err != nil {
 			t.Fatalf("seed favorite: %v", err)
 		}
-		if _, err := st.ReplaceShareCacheDir(ctx, 1000, fav.ShareID, "", time.Now().Add(-25*time.Hour), true, manyEntries(shareCachePageSize+1)); err != nil {
+		if _, err := st.ReplaceShareCacheDir(ctx, 1000, fav.ShareID, "", time.Now().Add(-8*24*time.Hour), true, manyEntries(shareCachePageSize+1)); err != nil {
 			t.Fatalf("seed stale dir: %v", err)
 		}
 		// A failure attempt within the hour keeps the stale path from queuing a

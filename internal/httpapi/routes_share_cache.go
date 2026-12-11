@@ -159,6 +159,9 @@ func registerShareCacheRoutes(mux *http.ServeMux, deps Deps) {
 		for _, st := range states {
 			byShare[st.ShareID] = st
 		}
+		// The share status also carries the root directory's heat layer and
+		// calibration stamps, which is where the layered TTL is observable.
+		roots, _ := deps.Store.ListShareCacheRootDirs(r.Context(), id.UID)
 
 		items := make([]map[string]any, 0, len(favs))
 		seen := make(map[string]bool, len(favs))
@@ -168,7 +171,7 @@ func registerShareCacheRoutes(mux *http.ServeMux, deps Deps) {
 			if deps.ShareCache != nil {
 				progress, _ = deps.ShareCache.Progress(id.UID, fav.ShareID)
 			}
-			items = append(items, shareCacheStatusItem(fav, byShare[fav.ShareID], progress, true))
+			items = append(items, shareCacheStatusItem(fav, byShare[fav.ShareID], progress, true, roots[fav.ShareID]))
 		}
 		// The cache management page also lists shares that were imported but
 		// never favourited: their rows are real, even though a favourite-wide
@@ -191,7 +194,7 @@ func registerShareCacheRoutes(mux *http.ServeMux, deps Deps) {
 					progress, _ = deps.ShareCache.Progress(id.UID, st.ShareID)
 				}
 				items = append(items, shareCacheStatusItem(
-					store.ShareFavorite{ShareID: st.ShareID}, st, progress, false))
+					store.ShareFavorite{ShareID: st.ShareID}, st, progress, false, roots[st.ShareID]))
 			}
 		}
 
@@ -733,27 +736,41 @@ func shareCacheSearchItem(hit store.ShareCacheHit) map[string]any {
 
 // shareCacheStatusItem maps one favourite and its indexing state. A share
 // never attempted has zero-value state fields, and a share not crawling has
-// zero progress.
-func shareCacheStatusItem(fav store.ShareFavorite, st store.ShareCacheState, progress shareCacheProgress, favorited bool) map[string]any {
+// zero progress. root carries the layered-TTL stamps of the share's root
+// directory (empty when the share has no cached root yet).
+func shareCacheStatusItem(fav store.ShareFavorite, st store.ShareCacheState, progress shareCacheProgress, favorited bool, root store.ShareCacheDir) map[string]any {
 	return map[string]any{
-		"share_id":      fav.ShareID,
-		"favorited":     favorited,
-		"share_title":   shareCacheTitle(fav, st, fav.ShareID),
-		"owner":         st.Owner,
-		"indexed_at":    st.IndexedAt,
-		"attempted_at":  st.AttemptedAt,
-		"updated_at":    shareCacheUpdatedAt(st),
-		"status":        shareCacheDisplayStatus(st, progress),
-		"dirs":          st.Dirs,
-		"entries":       st.Entries,
-		"truncated":     st.Truncated,
-		"error":         st.Error,
-		"error_kind":    st.ErrorKind,
-		"next_retry_at": shareCacheNextRetryAt(st),
-		"crawling":      progress.Crawling,
-		"folders_done":  progress.FoldersDone,
-		"entries_done":  progress.EntriesDone,
+		"share_id":         fav.ShareID,
+		"favorited":        favorited,
+		"share_title":      shareCacheTitle(fav, st, fav.ShareID),
+		"owner":            st.Owner,
+		"indexed_at":       st.IndexedAt,
+		"attempted_at":     st.AttemptedAt,
+		"updated_at":       shareCacheUpdatedAt(st),
+		"status":           shareCacheDisplayStatus(st, progress),
+		"dirs":             st.Dirs,
+		"entries":          st.Entries,
+		"truncated":        st.Truncated,
+		"error":            st.Error,
+		"error_kind":       st.ErrorKind,
+		"next_retry_at":    shareCacheNextRetryAt(st),
+		"layer":            string(root.Layer),
+		"checked_at":       shareCacheWireTime(root.CheckedAt),
+		"next_refresh_at":  shareCacheWireTime(root.NextRefreshAt),
+		"last_accessed_at": shareCacheWireTime(root.LastAccessedAt),
+		"crawling":         progress.Crawling,
+		"folders_done":     progress.FoldersDone,
+		"entries_done":     progress.EntriesDone,
 	}
+}
+
+// shareCacheWireTime renders an optional cache timestamp the way the rest of
+// the API does: empty for "never".
+func shareCacheWireTime(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339Nano)
 }
 
 // shareCacheDisplayStatus is the one-line answer the manager shows. A partial

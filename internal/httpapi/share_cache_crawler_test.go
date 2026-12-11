@@ -571,7 +571,7 @@ func TestCacheExecutorFailureIsIsolated(t *testing.T) {
 		t.Fatalf("favorite: %v", err)
 	}
 	// A has an older, readable snapshot.
-	if _, err := st.ReplaceShareCacheDir(ctx, 1000, "S1", "A", time.Now().Add(-25*time.Hour), true,
+	if _, err := st.ReplaceShareCacheDir(ctx, 1000, "S1", "A", time.Now().Add(-8*24*time.Hour), true,
 		[]store.ShareCacheEntry{{ID: "old", ParentID: "A", Name: "old.bin", Kind: "drive#file"}}); err != nil {
 		t.Fatalf("seed A: %v", err)
 	}
