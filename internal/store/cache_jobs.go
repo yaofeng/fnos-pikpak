@@ -28,6 +28,10 @@ const (
 	CacheJobKindResume  = "resume"
 	CacheJobKindRebuild = "rebuild"
 	CacheJobKindAudit   = "audit"
+	// CacheJobKindLink finishes a directory the user opened through a share
+	// link rather than a favourite. It indexes only that directory (no child
+	// expansion), so browsing a public link does not crawl its whole tree.
+	CacheJobKindLink = "link"
 )
 
 // ErrCacheJobCanceled means the task stopped being running while a write was
@@ -95,6 +99,11 @@ func cacheJobKindRank(kind string) int {
 		return 2
 	case CacheJobKindResume:
 		return 1
+	case CacheJobKindLink:
+		// Lowest of the crawl kinds: once the share is favourited, a resume or
+		// refresh must upgrade a pending link task so its subtree is expanded
+		// and its rows count toward the favourite totals.
+		return 0
 	case CacheJobKindAudit:
 		return 0
 	}
@@ -158,6 +167,26 @@ func parseCacheCheckpoint(raw string) CacheJobCheckpoint {
 // already covering the same directory. Repeating a trigger never creates a
 // second active row: priority only improves and not_before only moves earlier.
 func (s *Store) EnqueueCacheJob(ctx context.Context, in CacheJob) (CacheJob, error) {
+	return s.enqueueCacheJob(ctx, in, nil, CacheJobCheckpoint{})
+}
+
+// EnqueueCacheJobWithPages inserts or upgrades a job and, in the same
+// transaction, seeds the staged pages and checkpoint a synchronous first
+// screen already fetched. A worker can never observe the job without its
+// checkpoint: the first claim either resumes after the seeded pages or, if the
+// job was already running, leaves its staging alone.
+func (s *Store) EnqueueCacheJobWithPages(ctx context.Context, in CacheJob, entries []ShareCacheEntry, cp CacheJobCheckpoint) (CacheJob, error) {
+	if len(entries) == 0 {
+		return s.EnqueueCacheJob(ctx, in)
+	}
+	return s.enqueueCacheJob(ctx, in, entries, cp)
+}
+
+func checkpointStarted(cp CacheJobCheckpoint) bool {
+	return cp.PagesDone > 0 || cp.PageToken != ""
+}
+
+func (s *Store) enqueueCacheJob(ctx context.Context, in CacheJob, seedEntries []ShareCacheEntry, seedCheckpoint CacheJobCheckpoint) (CacheJob, error) {
 	if s.cache == nil {
 		return CacheJob{}, ErrCacheDisabled
 	}
@@ -195,18 +224,19 @@ func (s *Store) EnqueueCacheJob(ctx context.Context, in CacheJob) (CacheJob, err
 	defer func() { _ = tx.Rollback() }()
 
 	var (
-		id          int64
-		curKind     string
-		curPriority int
-		curNotFrom  string
-		curState    string
-		curLastErr  string
+		id            int64
+		curKind       string
+		curPriority   int
+		curNotFrom    string
+		curState      string
+		curLastErr    string
+		curCheckpoint string
 	)
 	err = tx.QueryRowContext(ctx, `
-SELECT id, kind, priority, not_before, state, last_error FROM cache_jobs
+SELECT id, kind, priority, not_before, state, last_error, checkpoint FROM cache_jobs
 WHERE uid = ? AND share_id = ? AND folder_id = ? AND state IN ('pending', 'running')
 ORDER BY id LIMIT 1`, uid, shareID, folderID).
-		Scan(&id, &curKind, &curPriority, &curNotFrom, &curState, &curLastErr)
+		Scan(&id, &curKind, &curPriority, &curNotFrom, &curState, &curLastErr, &curCheckpoint)
 	switch {
 	case err == nil:
 		mergedKind := strongerCacheJobKind(curKind, kind)
@@ -228,6 +258,19 @@ UPDATE cache_jobs SET kind = ?, priority = ?, not_before = ?, updated_at = ?
 WHERE id = ?`, mergedKind, curPriority, curNotFrom, cacheTimeText(now), id); err != nil {
 			return CacheJob{}, err
 		}
+		// Seed only a task that is still waiting and has no progress of its
+		// own. A running task fetched by an earlier request may already be
+		// staging pages; its own checkpoint wins.
+		if len(seedEntries) > 0 && curState == CacheJobPending && !checkpointStarted(parseCacheCheckpoint(curCheckpoint)) {
+			if err := stageCacheEntriesTx(ctx, tx, id, uid, shareID, folderID, seedEntries); err != nil {
+				return CacheJob{}, err
+			}
+			if _, err := tx.ExecContext(ctx, `
+UPDATE cache_jobs SET checkpoint = ?, updated_at = ? WHERE id = ?`,
+				cacheCheckpointJSON(seedCheckpoint), cacheTimeText(now), id); err != nil {
+				return CacheJob{}, err
+			}
+		}
 	case errors.Is(err, sql.ErrNoRows):
 		res, err := tx.ExecContext(ctx, `
 INSERT INTO cache_jobs(uid, share_id, folder_id, kind, priority, state, attempts,
@@ -241,6 +284,16 @@ VALUES(?,?,?,?,?,'pending',0,?,'',?, '', '', ?, ?)`,
 		id, err = res.LastInsertId()
 		if err != nil {
 			return CacheJob{}, err
+		}
+		if len(seedEntries) > 0 {
+			if err := stageCacheEntriesTx(ctx, tx, id, uid, shareID, folderID, seedEntries); err != nil {
+				return CacheJob{}, err
+			}
+			if _, err := tx.ExecContext(ctx, `
+UPDATE cache_jobs SET checkpoint = ?, updated_at = ? WHERE id = ?`,
+				cacheCheckpointJSON(seedCheckpoint), cacheTimeText(now), id); err != nil {
+				return CacheJob{}, err
+			}
 		}
 	default:
 		return CacheJob{}, err
@@ -598,6 +651,24 @@ func (s *Store) StageCacheJobPage(ctx context.Context, job CacheJob, entries []S
 		return ErrCacheJobCanceled
 	}
 
+	if err := stageCacheEntriesTx(ctx, tx, job.ID, job.UID, job.ShareID, job.FolderID, entries); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+UPDATE cache_jobs SET checkpoint = ?, updated_at = ? WHERE id = ?`,
+		cacheCheckpointJSON(cp), cacheTimeText(time.Now()), job.ID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// stageCacheEntriesTx writes a batch of rows to a job's staging table inside
+// the caller's transaction. It is shared by the page writer (job running) and
+// the enqueue path (job still pending with a prefetched first screen).
+func stageCacheEntriesTx(ctx context.Context, tx *sql.Tx, jobID int64, uid int, shareID, folderID string, entries []ShareCacheEntry) error {
+	if len(entries) == 0 {
+		return nil
+	}
 	stmt, err := tx.PrepareContext(ctx, `
 INSERT INTO share_cache_stage(job_id, uid, share_id, folder_id, file_id, parent_id, name,
   name_lower, kind, size, category, mime_type, modified_time, phase, restored, favorited)
@@ -619,19 +690,14 @@ ON CONFLICT(job_id, file_id) DO UPDATE SET
 	}
 	defer stmt.Close()
 	for _, e := range entries {
-		if _, err := stmt.ExecContext(ctx, job.ID, job.UID, job.ShareID, job.FolderID,
-			e.ID, job.FolderID, e.Name, strings.ToLower(e.Name), e.Kind, e.Size,
+		if _, err := stmt.ExecContext(ctx, jobID, uid, shareID, folderID,
+			e.ID, folderID, e.Name, strings.ToLower(e.Name), e.Kind, e.Size,
 			e.Category, e.MimeType, e.ModifiedTime, e.Phase,
 			cacheBool(e.Restored), cacheBool(e.Favorited)); err != nil {
 			return err
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `
-UPDATE cache_jobs SET checkpoint = ?, updated_at = ? WHERE id = ?`,
-		cacheCheckpointJSON(cp), cacheTimeText(time.Now()), job.ID); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return nil
 }
 
 // ResetCacheJobStage discards the staged pages of a job and installs a fresh

@@ -247,13 +247,19 @@ func TestOpeningAFavoriteCountsAgainOnlyAfterADay(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed state: %v", err)
 	}
+	// A fresh total implies a fresh cache. Seed the root so the open is a
+	// cache hit, which is what "trusted for a day" means after PR-4.
+	if _, err := deps.Store.ReplaceShareCacheDir(ctx, 1000, "share-fresh", "", time.Now(), true, []store.ShareCacheEntry{
+		{ID: "f1", ParentID: "", Name: "a.bin", Kind: "drive#file", Size: 5},
+	}); err != nil {
+		t.Fatalf("seed fresh root: %v", err)
+	}
 	if rec, body := getJSON(t, h, "/api/share?favorite_id="+strconv.FormatInt(fresh.ID, 10), "1000"); rec.Code != http.StatusOK {
 		t.Fatalf("open fresh: %d %v", rec.Code, body)
 	}
+	// Opening fills the root's first screen and indexes the folders it sees;
+	// what must not happen is a recount of the remembered total.
 	time.Sleep(150 * time.Millisecond)
-	if up.details() != 0 {
-		t.Fatalf("a fresh total was recounted: %d walks", up.details())
-	}
 	if got, _ := deps.Store.GetShareFavorite(ctx, 1000, fresh.ID); got.FileCount != 9 {
 		t.Fatalf("fresh count changed to %d", got.FileCount)
 	}

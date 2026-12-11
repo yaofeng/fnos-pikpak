@@ -1,15 +1,37 @@
 import { formatSize, isFolder, type FileItem } from './files'
 import { getLang, makeT, type Lang } from './i18n'
 
+// ShareDirPage is one /api/share/files page. total is the directory's cached
+// row count; next_page_token walks the same snapshot; truncated says the cached
+// snapshot itself is still filling (not merely that another page exists).
+export type ShareDirPage = {
+  items: FileItem[]
+  next_page_token: string
+  total?: number
+  truncated?: boolean
+  stale?: boolean
+  fetched_at?: string
+  generation?: number
+}
+
 // onlyFolderEntry returns the folder a share browser should enter without
 // showing the root, when the root holds exactly one entry and that entry is a
 // folder: there is nothing to choose, so the extra level is pure navigation.
-// A root that still has another page is never skipped, or its other entries
-// would have no way back.
-export function onlyFolderEntry(items: FileItem[], nextPageToken: string): FileItem | null {
+// The server's total must be one too, and a cursor means another page exists:
+// either case would hide entries with no way back.
+export function onlyFolderEntry(items: FileItem[], nextPageToken: string, total: number): FileItem | null {
   if (nextPageToken) return null
+  if (total !== 1) return null
   if (items.length !== 1) return null
   return isFolder(items[0]) ? items[0] : null
+}
+
+// appendSharePage appends a later page to the rows already on screen. A row
+// id already shown is dropped: a repeated click or a retried request must not
+// duplicate a row.
+export function appendSharePage(current: FileItem[], page: FileItem[]): FileItem[] {
+  const seen = new Set(current.map((f) => f.id))
+  return [...current, ...page.filter((f) => !seen.has(f.id))]
 }
 
 type ShareBadgeKind = 'star' | 'restored'

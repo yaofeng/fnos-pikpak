@@ -8,7 +8,7 @@ import { iinaURL } from '../iina'
 import { waitForVideoJob } from '../videoPrepare'
 import { filterFiles, isFolder, isVideo, previewMode, sortFiles, thumbPath, type FileItem, type SortDir, type SortKey } from '../files'
 import { openInitialPath, relativePathLabel, searchResultNote, searchShowsOnlyDescendants, stackFromInitialPath, type PathNode, type ShareSearchHit, type ShareSearchPayload } from '../shareSearch'
-import { onlyFolderEntry, shareBadgeKind } from '../shares'
+import { appendSharePage, onlyFolderEntry, shareBadgeKind, type ShareDirPage } from '../shares'
 import { cacheShareIndexing, type CacheStatus } from '../settings'
 import { getLang, makeT } from '../i18n'
 import { notify, notifyError } from '../toast'
@@ -37,16 +37,14 @@ import {
 // in place, files play or download through a signed URL, and anything can be
 // restored into the user's own drive. The pass code is typed here, sent to the
 // server once, and never comes back.
-type ShareInfo = {
+type ShareInfo = ShareDirPage & {
   share_id: string
   title: string
   owner?: string
   protected: boolean
-  items: FileItem[]
-  next_page_token: string
 }
 
-type SharePage = { items: FileItem[]; next_page_token: string; total?: number; truncated?: boolean }
+type SharePage = ShareDirPage
 
 type ShareFileUrls = {
   file_id: string
@@ -113,6 +111,11 @@ export default function ShareBrowser({
   const [opening, setOpening] = useState(false)
 
   const [items, setItems] = useState<FileItem[] | null>(null)
+  // pageToken walks the current directory's cached snapshot; total is the
+  // server's row count for that snapshot. An empty token means the end.
+  const [pageToken, setPageToken] = useState('')
+  const [total, setTotal] = useState(0)
+  const [loadingMore, setLoadingMore] = useState(false)
   const [stack, setStack] = useState<Crumb[]>([])
   // rootSkipped says the share's root held one folder and was stepped through;
   // going "up" from that folder would only show a level with no choice.
@@ -204,9 +207,11 @@ export default function ShareBrowser({
         const info = await apiGetQuiet<ShareInfo>(base + suffix + force)
         const name = info.title || fallbackTitle.current || t('share.fallback_title')
         const rootItems = info.items ?? []
+        const rootToken = info.next_page_token ?? ''
+        const rootTotal = info.total ?? rootItems.length
         // A root that is a single folder is stepped through: the browser
         // opens that folder and offers no way back to the level above it.
-        const skip = onlyFolderEntry(rootItems, info.next_page_token ?? '')
+        const skip = onlyFolderEntry(rootItems, rootToken, rootTotal)
         const skipNode = skip ? { id: skip.id, name: skip.name } : null
         // initialPath is consumed by this first successful open: a later
         // refresh of the same mounted share starts where the share root says.
@@ -219,7 +224,10 @@ export default function ShareBrowser({
         setTitle(name)
         setOwner(info.owner ?? '')
         setItems(entry.length ? null : rootItems)
-        setDirTruncated(false)
+        setPageToken(entry.length ? '' : rootToken)
+        setTotal(entry.length ? 0 : rootTotal)
+        setDirTruncated(!entry.length && info.truncated === true && !rootToken)
+        setLoadingMore(false)
         setStack(entry)
         setRootSkipped(Boolean(skipNode && entry.length > 0 && entry[0].id === skipNode.id))
         setQ('')
@@ -267,14 +275,21 @@ export default function ShareBrowser({
   async function loadFolder(parentId: string, sid = shareId, opts?: { force?: boolean }) {
     const id = ++reqId.current
     setLoading(true)
+    setLoadingMore(false)
     try {
       const refresh = opts?.force ? '&refresh=1' : ''
       const page = await apiGet<SharePage>(
         `share/files?share_id=${encodeURIComponent(sid)}&parent_id=${encodeURIComponent(parentId)}${refresh}`,
       )
       if (id !== reqId.current) return
-      setItems(page.items ?? [])
-      setDirTruncated(page.truncated === true)
+      const rows = page.items ?? []
+      setItems(rows)
+      setPageToken(page.next_page_token ?? '')
+      setTotal(page.total ?? rows.length)
+      // truncated alone also covers "the index is still filling"; with a
+      // cursor the user can load the rest, so only the no-cursor case is a
+      // notice for the user.
+      setDirTruncated(page.truncated === true && !(page.next_page_token ?? ''))
       setQ('')
       setHits(null)
       setSearchMeta(null)
@@ -289,6 +304,39 @@ export default function ShareBrowser({
       if (!(err instanceof ApiError)) notifyError((err as Error).message)
     } finally {
       if (id === reqId.current) setLoading(false)
+    }
+  }
+
+  // loadMore appends the directory's next page. The rows stay appended (a
+  // re-render keeps the scroll position) and the button disappears when the
+  // server reports no further cursor. Search mode has its own result list and
+  // never pages this way.
+  async function loadMore() {
+    if (!pageToken || loadingMore || loading || searched) return
+    const parentId = stack.length ? stack[stack.length - 1].id : ''
+    const id = reqId.current
+    setLoadingMore(true)
+    try {
+      const page = await apiGetQuiet<SharePage>(
+        `share/files?share_id=${encodeURIComponent(shareId)}&parent_id=${encodeURIComponent(parentId)}&page_token=${encodeURIComponent(pageToken)}`,
+      )
+      if (id !== reqId.current) return
+      setItems((prev) => appendSharePage(prev ?? [], page.items ?? []))
+      setPageToken(page.next_page_token ?? '')
+      setTotal((prev) => page.total ?? prev + (page.items?.length ?? 0))
+      setDirTruncated(page.truncated === true && !(page.next_page_token ?? ''))
+    } catch (err) {
+      if (id !== reqId.current) return
+      if (err instanceof ApiError && err.code === 'share_cache_page_stale') {
+        // The directory was refreshed while we were paging. Reloading page one
+        // is the retry: appending rows from two snapshots would mix them.
+        void loadFolder(parentId)
+        return
+      }
+      if (err instanceof ApiError) notifyError(err.message, err.detail)
+      else notifyError((err as Error).message)
+    } finally {
+      if (id === reqId.current) setLoadingMore(false)
     }
   }
 
@@ -819,7 +867,9 @@ export default function ShareBrowser({
               <p className="muted">
                 {!searched
                   ? (items?.length ?? 0) === 0
-                    ? t('share.empty')
+                    ? dirTruncated
+                      ? t('share.indexing_empty')
+                      : t('share.empty')
                     : t('files.no_match')
                   : t('share.search_empty_subtree')}
               </p>
@@ -871,6 +921,17 @@ export default function ShareBrowser({
               />
             )}
           </div>
+
+          {!searched && pageToken !== '' && (
+            <div className="share-more">
+              <span className="muted small">
+                {t('share.loaded_count').replace('{shown}', String(items?.length ?? 0)).replace('{total}', String(total))}
+              </span>
+              <button type="button" className="btn-icon" onClick={() => void loadMore()} disabled={loadingMore || loading}>
+                {loadingMore ? t('share.loading_more') : t('share.load_more')}
+              </button>
+            </div>
+          )}
 
           <StatusBar selected={ids.length} total={shown.length} />
         </>

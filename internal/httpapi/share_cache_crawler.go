@@ -168,6 +168,14 @@ func shareCacheDirFresh(fetchedAt, now time.Time) bool {
 	return !fetchedAt.IsZero() && now.Sub(fetchedAt) <= shareCacheDirTTL
 }
 
+// shareFavoriteStatsFresh reports whether a favourite's remembered totals are
+// still trusted. They share the directory window (a day) and an empty stamp
+// means the share was never counted.
+func shareFavoriteStatsFresh(statsAt string, now time.Time) bool {
+	at, err := time.Parse(time.RFC3339Nano, statsAt)
+	return err == nil && now.Sub(at) <= shareCacheDirTTL
+}
+
 type shareCacheGenerationKey struct{}
 
 var (

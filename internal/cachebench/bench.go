@@ -38,10 +38,13 @@ type Fixture struct {
 	SeedHeapDelta int64
 	SeedPeakRSS   int64
 
-	// KeysetName/KeysetID is a cursor in the middle of the big directory,
-	// used by the keyset pagination benchmark.
-	KeysetName string
-	KeysetID   string
+	// KeysetName/KeysetID locate a row in the middle of the big directory.
+	// KeysetCursor is the paged API's opaque cursor at the same position,
+	// captured once during warmup so the paged read is measured at a realistic
+	// offset instead of only on the first page.
+	KeysetName   string
+	KeysetID     string
+	KeysetCursor string
 	// WriteEntries is a 1,000-entry directory the upload benchmark replaces.
 	WriteEntries []store.ShareCacheEntry
 	// BigDirEntries is the big directory's entry count, for offsets.
@@ -162,6 +165,21 @@ LIMIT 1 OFFSET ?`, ds.UID, ds.ShareID, ds.BigDirID, offset).Scan(&f.KeysetName, 
 	if err != nil {
 		return fmt.Errorf("cachebench: keyset cursor: %w", err)
 	}
+	// Walk to the middle with the production page API so the benchmark uses
+	// the exact token the browser would send. This runs once, outside every
+	// measured interval.
+	cursor := ""
+	for page := 0; page < f.BigDirEntries/2/store.ShareCachePageSize; page++ {
+		_, _, next, _, _, pageErr := f.Store.GetShareCacheDirPage(ctx, ds.UID, ds.ShareID, ds.BigDirID, cursor, store.ShareCachePageSize)
+		if pageErr != nil {
+			return fmt.Errorf("cachebench: paged cursor: %w", pageErr)
+		}
+		if next == "" {
+			break
+		}
+		cursor = next
+	}
+	f.KeysetCursor = cursor
 
 	write := make([]store.ShareCacheEntry, 0, 1000)
 	for i := 0; i < 1000; i++ {
@@ -353,21 +371,21 @@ func (f *Fixture) metricSpecs() []metricSpec {
 	return []metricSpec{
 		{
 			name:        "dir_browse_regular",
-			description: "GET /api/share/files cache hit on a ~224-entry directory (GetShareCacheDir).",
+			description: "GET /api/share/files cache hit on a ~224-entry directory: one keyset page (GetShareCacheDirPage, limit 200).",
 			warmup:      3,
 			iterations:  30,
 			fn: func(ctx context.Context) error {
-				_, _, err := f.Store.GetShareCacheDir(ctx, ds.UID, ds.ShareID, ds.RegularDirID)
+				_, _, _, _, _, err := f.Store.GetShareCacheDirPage(ctx, ds.UID, ds.ShareID, ds.RegularDirID, "", 200)
 				return err
 			},
 		},
 		{
 			name:        "dir_browse_50k",
-			description: "GET /api/share/files cache hit on the 50,000-entry directory; the handler materialises all rows before its 2,000-row cap.",
+			description: "GET /api/share/files cache hit on the 50,000-entry directory: one 200-row keyset page at the directory's midpoint (the token 加载更多 sends), not the first page.",
 			warmup:      2,
-			iterations:  10,
+			iterations:  20,
 			fn: func(ctx context.Context) error {
-				_, _, err := f.Store.GetShareCacheDir(ctx, ds.UID, ds.ShareID, ds.BigDirID)
+				_, _, _, _, _, err := f.Store.GetShareCacheDirPage(ctx, ds.UID, ds.ShareID, ds.BigDirID, f.KeysetCursor, store.ShareCachePageSize)
 				return err
 			},
 		},
@@ -460,7 +478,7 @@ WHERE uid = ? AND share_id = ? AND parent_id = ?`, ds.UID, ds.ShareID, ds.BigDir
 		},
 		{
 			name:        "keyset_page_200",
-			description: "Keyset pagination the browser does not have yet: (name_lower, file_id) > cursor ORDER BY same LIMIT 200 on the 50k directory.",
+			description: "Raw keyset pagination on the 50k directory: (name_lower, file_id) > cursor ORDER BY same LIMIT 200 (the SQL behind GetShareCacheDirPage).",
 			warmup:      5,
 			iterations:  100,
 			fn: func(ctx context.Context) error {

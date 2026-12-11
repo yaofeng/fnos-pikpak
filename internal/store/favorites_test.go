@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 )
 
 func TestShareFavoritesRoundTrip(t *testing.T) {
@@ -162,5 +163,29 @@ func TestShareFavoriteRenameIsDisplayOnly(t *testing.T) {
 	cleared, err := s.RenameShareFavorite(ctx, 1000, fav.ID, "")
 	if err != nil || cleared.DisplayTitle != "" {
 		t.Fatalf("clear = %+v err=%v", cleared, err)
+	}
+}
+
+// A link-opened share may already carry cache state stamped by its link job.
+// Favouriting must put the share back on the crawl queue: the favourite needs
+// the whole tree and remembered totals, not one browsed directory.
+func TestAddShareFavoriteMarksCacheDue(t *testing.T) {
+	s, _ := newStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if err := s.PutShareCacheState(ctx, 1000, ShareCacheState{
+		ShareID: "VOlinkfav", AttemptedAt: now, IndexedAt: now,
+	}); err != nil {
+		t.Fatalf("seed state: %v", err)
+	}
+	if _, err := s.AddShareFavorite(ctx, 1000, "VOlinkfav", "资料合集", ""); err != nil {
+		t.Fatalf("add favourite: %v", err)
+	}
+	st, err := s.GetShareCacheState(ctx, 1000, "VOlinkfav")
+	if err != nil {
+		t.Fatalf("state: %v", err)
+	}
+	if st.AttemptedAt != "" || st.IndexedAt != "" {
+		t.Fatalf("favouriting kept the link attempt stamps: %+v", st)
 	}
 }

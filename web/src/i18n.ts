@@ -761,9 +761,16 @@ const messages: Record<string, Entry> = {
     en: 'Indexing is still running, so results may be incomplete.',
   },
   'share.dir_truncated': {
-    'zh-CN': '目录较大，最多只显示前 2000 条；可用搜索查找其余条目。',
-    en: 'This folder is large; at most the first 2000 entries are shown. Use search to find the rest.',
+    'zh-CN': '该目录尚未完整索引，后台会继续补全；稍后刷新即可看到全部条目。',
+    en: 'This folder is still being indexed in the background; refresh shortly to see every entry.',
   },
+  'share.indexing_empty': {
+    'zh-CN': '目录正在建立索引，稍后刷新即可看到内容。',
+    en: 'This folder is still being indexed; refresh shortly to see its contents.',
+  },
+  'share.loaded_count': { 'zh-CN': '已加载 {shown} / {total}', en: '{shown} of {total} loaded' },
+  'share.load_more': { 'zh-CN': '加载更多', en: 'Load more' },
+  'share.loading_more': { 'zh-CN': '正在加载更多…', en: 'Loading more…' },
   'share.sort_name': { 'zh-CN': '名称', en: 'Name' },
   'share.sort_time': { 'zh-CN': '时间', en: 'Time' },
   'share.empty': { 'zh-CN': '这个分享是空的。', en: 'This share is empty.' },

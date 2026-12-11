@@ -412,3 +412,52 @@ VALUES(1000, 'S1', 'ghost', '', 'ghost.bin', 'ghost.bin', 'drive#file')`); err !
 		t.Fatalf("aggregate = dirs %d entries %d, want 1/1 (not a table scan)", dirs, entries)
 	}
 }
+
+// EnqueueCacheJobWithPages gives a brand-new job the pages a synchronous
+// first screen already fetched; the first claim resumes after them.
+func TestCacheJobsEnqueueWithPagesResumesFromCheckpoint(t *testing.T) {
+	s, _ := newStore(t)
+	ctx := context.Background()
+	entries := []ShareCacheEntry{
+		{ID: "a", ParentID: "dir", Name: "a.bin", Kind: "drive#file", Size: 1},
+		{ID: "b", ParentID: "dir", Name: "b.bin", Kind: "drive#file", Size: 2},
+	}
+	cp := CacheJobCheckpoint{PageToken: "p2", PagesDone: 1, EntriesDone: 2}
+	job, err := s.EnqueueCacheJobWithPages(ctx, CacheJob{
+		UID: 1000, ShareID: "VOseed", FolderID: "dir",
+		Kind: CacheJobKindLink, Priority: 0,
+	}, entries, cp)
+	if err != nil || job.State != CacheJobPending {
+		t.Fatalf("enqueue: job=%+v err=%v", job, err)
+	}
+	if !job.Started() || job.Checkpoint.PageToken != "p2" || job.Checkpoint.PagesDone != 1 {
+		t.Fatalf("enqueued checkpoint = %+v", job.Checkpoint)
+	}
+	staged, err := s.CacheJobStageEntries(ctx, job.ID)
+	if err != nil || len(staged) != 2 {
+		t.Fatalf("staged = %d err=%v", len(staged), err)
+	}
+
+	// Once claimed, a repeated trigger must not mutate the running task's
+	// staging or checkpoint.
+	claimed, ok, err := s.ClaimCacheJob(ctx, 0, time.Now(), time.Minute)
+	if err != nil || !ok {
+		t.Fatalf("claim: ok=%v err=%v", ok, err)
+	}
+	if _, err := s.EnqueueCacheJobWithPages(ctx, CacheJob{
+		UID: 1000, ShareID: "VOseed", FolderID: "dir",
+		Kind: CacheJobKindLink, Priority: 0,
+	}, []ShareCacheEntry{
+		{ID: "late", ParentID: "dir", Name: "late.bin", Kind: "drive#file"},
+	}, CacheJobCheckpoint{PageToken: "late", PagesDone: 9}); err != nil {
+		t.Fatalf("repeat enqueue: %v", err)
+	}
+	staged, _ = s.CacheJobStageEntries(ctx, job.ID)
+	if len(staged) != 2 {
+		t.Fatalf("repeat enqueue changed staging: %d rows", len(staged))
+	}
+	after, _ := s.CacheJobByID(ctx, claimed.ID)
+	if after.Checkpoint.PageToken != "p2" || after.Checkpoint.PagesDone != 1 {
+		t.Fatalf("repeat enqueue changed checkpoint: %+v", after.Checkpoint)
+	}
+}
