@@ -244,8 +244,10 @@ func migrateCacheSchema(db *sql.DB) error {
 		}
 	}
 	for key, value := range map[string]string{
-		"layout_version": "2",
-		"schema_version": cacheSchemaVersion,
+		"layout_version":    "2",
+		"schema_version":    cacheSchemaVersion,
+		"last_retention_at": "",
+		"cache_bytes":       "0",
 	} {
 		if _, err := tx.Exec(`INSERT INTO cache_meta(key, value) VALUES(?, ?)
 ON CONFLICT(key) DO NOTHING`, key, value); err != nil {

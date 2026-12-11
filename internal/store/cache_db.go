@@ -52,6 +52,11 @@ type cacheStore struct {
 	cleanupWg      sync.WaitGroup
 
 	migrationHook func(done int64) error
+
+	// Retention and database upkeep share one exclusive slot: both write
+	// heavily and VACUUM must not race a retention transaction.
+	maintenanceMu      sync.Mutex
+	maintenanceRunning bool
 }
 
 // openCacheStore opens pikpak-cache.db. An empty PIKPAK_CACHE_DB uses the

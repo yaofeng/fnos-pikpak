@@ -2,8 +2,6 @@ package httpapi
 
 import (
 	"compress/gzip"
-	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,58 +16,23 @@ import (
 )
 
 const (
-	shareCacheExportFormat  = "fnos-pikpak-share-cache"
-	shareCacheExportVersion = 1
+	shareCacheExportFormat  = store.ShareCacheExportFormat
+	shareCacheExportVersion = store.ShareCacheExportVersion
 	shareCacheImportLimit   = 256 << 20
 )
 
-// shareCacheExportDoc is the whole export file. Format and Version identify the
-// snapshot; Shares is written one element at a time so a large index streams.
-type shareCacheExportDoc struct {
-	Format     string                  `json:"format"`
-	Version    int                     `json:"version"`
-	ExportedAt string                  `json:"exported_at"`
-	Shares     []shareCacheExportShare `json:"shares"`
-}
-
-// shareCacheExportShare is one cached share. Only cache data is exported: no
-// pass code, token, account id, or key ever reaches the file.
-type shareCacheExportShare struct {
-	ShareID   string                `json:"share_id"`
-	Title     string                `json:"title"`
-	Owner     string                `json:"owner"`
-	IndexedAt string                `json:"indexed_at"`
-	Dirs      []shareCacheExportDir `json:"dirs"`
-}
-
-// shareCacheExportDir is one cached folder and the entries directly under it.
-type shareCacheExportDir struct {
-	FolderID  string                 `json:"folder_id"`
-	FetchedAt string                 `json:"fetched_at"`
-	Complete  bool                   `json:"complete"`
-	ItemCount int                    `json:"item_count"`
-	Items     []shareCacheExportItem `json:"items"`
-}
-
-// shareCacheExportItem mirrors store.ShareCacheEntry, which has no JSON tags.
-type shareCacheExportItem struct {
-	ID           string `json:"id"`
-	ParentID     string `json:"parent_id"`
-	Name         string `json:"name"`
-	Kind         string `json:"kind"`
-	Size         int64  `json:"size"`
-	Category     string `json:"category"`
-	MimeType     string `json:"mime_type"`
-	ModifiedTime string `json:"modified_time"`
-	Phase        string `json:"phase"`
-	Restored     bool   `json:"restored"`
-	Favorited    bool   `json:"favorited"`
-}
+// The v1 document lives in the store package so the HTTP export/import and the
+// cold-data archive share one implementation. These aliases keep the routes and
+// their tests on the same names.
+type (
+	shareCacheExportDoc   = store.ShareCacheExportDoc
+	shareCacheExportShare = store.ShareCacheExportShare
+	shareCacheExportDir   = store.ShareCacheExportDir
+	shareCacheExportItem  = store.ShareCacheExportItem
+)
 
 var (
-	errBadShareCacheFormat = errors.New("bad share cache format")
-	errShareCacheStore     = errors.New("share cache store")
-	errShareCacheMode      = errors.New("unknown share cache refresh mode")
+	errShareCacheMode = errors.New("unknown share cache refresh mode")
 )
 
 // shareCacheRebuildMode maps the wire's refresh mode onto the crawler's two
@@ -239,6 +202,11 @@ func registerShareCacheRoutes(mux *http.ServeMux, deps Deps) {
 				}
 				out["cache"].(map[string]any)["fts"] = ftsOut
 			}
+			// Disk usage, the capacity cap, the remaining cold data and the last
+			// retention result drive the cache management page's summary.
+			if usage, ok := deps.Store.CacheMaintenanceStatus(r.Context()); ok {
+				out["cache"].(map[string]any)["usage"] = usage
+			}
 		}
 		writeJSON(w, http.StatusOK, out)
 	})
@@ -352,6 +320,43 @@ func registerShareCacheRoutes(mux *http.ServeMux, deps Deps) {
 		})
 	})
 
+	mux.HandleFunc("POST /api/share-cache/retention", func(w http.ResponseWriter, r *http.Request) {
+		if !requireJSONBody(w, r) {
+			return
+		}
+		id, _ := fnos.IdentityFrom(r.Context())
+		var payload struct {
+			MaxBytes int64 `json:"max_bytes"`
+			// Archive is a pointer so an omitted field keeps the safe default:
+			// export the v1 JSON document before deleting anything.
+			Archive *bool `json:"archive"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&payload); err != nil && !errors.Is(err, io.EOF) {
+			writeError(w, http.StatusBadRequest, "bad_json", "请求体不是合法 JSON")
+			return
+		}
+		archive := true
+		if payload.Archive != nil {
+			archive = *payload.Archive
+		}
+		result, err := deps.Store.RunRetention(r.Context(), id.UID, store.RetentionOptions{
+			Archive:  archive,
+			MaxBytes: payload.MaxBytes,
+		})
+		if err != nil {
+			switch {
+			case errors.Is(err, store.ErrCacheDisabled):
+				writeError(w, http.StatusConflict, "cache_disabled", "缓存拆分未启用")
+			case errors.Is(err, store.ErrCacheRetentionRunning):
+				writeError(w, http.StatusConflict, "retention_running", "缓存清理正在进行")
+			default:
+				writeError(w, http.StatusInternalServerError, "internal", "清理分享缓存失败")
+			}
+			return
+		}
+		writeJSON(w, http.StatusOK, result)
+	})
+
 	mux.HandleFunc("GET /api/share-cache/export", func(w http.ResponseWriter, r *http.Request) {
 		id, _ := fnos.IdentityFrom(r.Context())
 		exportShareCache(w, r, deps, id.UID)
@@ -391,17 +396,10 @@ func registerShareCacheRoutes(mux *http.ServeMux, deps Deps) {
 }
 
 // exportShareCache streams every cached share of the user as one JSON file.
-// Shares are marshaled and written one by one so a large index never has to be
-// held in memory as a single document. A store failure mid-stream stops the
-// response: headers are already sent, so no JSON error body can follow.
+// The store writes the document one share at a time so a large index never has
+// to be held in memory as a single document. A store failure mid-stream stops
+// the response: headers are already sent, so no JSON error body can follow.
 func exportShareCache(w http.ResponseWriter, r *http.Request, deps Deps, uid int) {
-	ctx := r.Context()
-	shareIDs, err := deps.Store.ListShareCacheShareIDs(ctx, uid)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal", "导出分享缓存失败")
-		return
-	}
-
 	now := time.Now().UTC()
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Content-Disposition",
@@ -419,315 +417,31 @@ func exportShareCache(w http.ResponseWriter, r *http.Request, deps Deps, uid int
 	}
 
 	w.WriteHeader(http.StatusOK)
-	_, _ = io.WriteString(out, fmt.Sprintf(`{"format":"%s","version":%d,"exported_at":"%s"`,
-		shareCacheExportFormat, shareCacheExportVersion, now.Format(time.RFC3339Nano)))
-	_, _ = io.WriteString(out, `,"shares":[`)
-
-	for i, shareID := range shareIDs {
-		share, err := shareCacheExportShareOf(ctx, deps, uid, shareID)
-		if err != nil {
-			return
-		}
-		payload, err := json.Marshal(share)
-		if err != nil {
-			return
-		}
-		if i > 0 {
-			_, _ = io.WriteString(out, ",")
-		}
-		_, _ = out.Write(payload)
-	}
-	_, _ = io.WriteString(out, `]}`)
+	_ = deps.Store.WriteShareCacheExport(r.Context(), uid, out)
 }
 
-// shareCacheExportShareOf reads one share's state, dirs and entries. A share
-// whose state row is missing exports empty title/owner/indexed_at but keeps
-// every cached directory, so an unloved-then-cleared favourite can be restored.
-func shareCacheExportShareOf(ctx context.Context, deps Deps, uid int, shareID string) (shareCacheExportShare, error) {
-	share := shareCacheExportShare{ShareID: shareID, Dirs: []shareCacheExportDir{}}
-	st, err := deps.Store.GetShareCacheState(ctx, uid, shareID)
-	switch {
-	case err == nil:
-		share.Title = st.Title
-		share.Owner = st.Owner
-		share.IndexedAt = st.IndexedAt
-	case errors.Is(err, store.ErrNotFound), errors.Is(err, sql.ErrNoRows):
-		// Never attempted: leave the heading fields empty.
-	default:
-		return share, err
-	}
-
-	dirs, err := deps.Store.ListShareCacheDirs(ctx, uid, shareID)
-	if err != nil {
-		return share, err
-	}
-	for _, dir := range dirs {
-		_, entries, err := deps.Store.GetShareCacheDir(ctx, uid, shareID, dir.FolderID)
-		if err != nil {
-			return share, err
-		}
-		fetchedAt := ""
-		if !dir.FetchedAt.IsZero() {
-			fetchedAt = dir.FetchedAt.UTC().Format(time.RFC3339Nano)
-		}
-		out := shareCacheExportDir{
-			FolderID:  dir.FolderID,
-			FetchedAt: fetchedAt,
-			Complete:  dir.Complete,
-			ItemCount: int(dir.ItemCount),
-			Items:     make([]shareCacheExportItem, 0, len(entries)),
-		}
-		for _, e := range entries {
-			out.Items = append(out.Items, shareCacheExportItem{
-				ID:           e.ID,
-				ParentID:     e.ParentID,
-				Name:         e.Name,
-				Kind:         e.Kind,
-				Size:         e.Size,
-				Category:     e.Category,
-				MimeType:     e.MimeType,
-				ModifiedTime: e.ModifiedTime,
-				Phase:        e.Phase,
-				Restored:     e.Restored,
-				Favorited:    e.Favorited,
-			})
-		}
-		share.Dirs = append(share.Dirs, out)
-	}
-	return share, nil
-}
-
-// importShareCache replaces the current user's cache from a streamed export
-// file. It only touches the cache tables: no favourite is created and no crawl
-// is scheduled, so an unknown share stays invisible to favourite-wide search
-// until the user adds it.
+// importShareCache replaces the current user's cache from a streamed v1 export
+// file. The store owns the streaming decoder so the HTTP endpoint and the
+// archive restore share one implementation; gzipped documents are accepted too.
 func importShareCache(w http.ResponseWriter, r *http.Request, deps Deps, uid int) {
 	if !requireJSONBody(w, r) {
 		return
 	}
-	ctx := r.Context()
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, shareCacheImportLimit))
-
-	fail := func(err error) {
+	body := http.MaxBytesReader(w, r.Body, shareCacheImportLimit)
+	result, err := deps.Store.ImportShareCacheJSON(r.Context(), uid, body)
+	if err != nil {
 		var tooLarge *http.MaxBytesError
 		switch {
 		case errors.As(err, &tooLarge):
 			writeError(w, http.StatusRequestEntityTooLarge, "cache_too_large", "缓存文件超过 256 MiB")
-		case errors.Is(err, errShareCacheStore):
+		case errors.Is(err, store.ErrShareCacheStoreFailure):
 			writeError(w, http.StatusInternalServerError, "internal", "导入分享缓存失败")
 		default:
 			writeError(w, http.StatusBadRequest, "bad_cache_format", "缓存文件格式不正确")
 		}
-	}
-
-	tok, err := dec.Token()
-	if err != nil {
-		fail(err)
 		return
 	}
-	if d, ok := tok.(json.Delim); !ok || d != '{' {
-		fail(errBadShareCacheFormat)
-		return
-	}
-
-	var (
-		format                              string
-		version                             int
-		sawShares                           bool
-		shares, dirs, entries, skippedCount int
-	)
-
-	for dec.More() {
-		keyTok, err := dec.Token()
-		if err != nil {
-			fail(err)
-			return
-		}
-		key, _ := keyTok.(string)
-		switch key {
-		case "format":
-			if err := dec.Decode(&format); err != nil {
-				fail(err)
-				return
-			}
-		case "version":
-			if err := dec.Decode(&version); err != nil {
-				fail(err)
-				return
-			}
-		case "exported_at":
-			var exportedAt string
-			if err := dec.Decode(&exportedAt); err != nil {
-				fail(err)
-				return
-			}
-		case "shares":
-			if format != shareCacheExportFormat || version != shareCacheExportVersion {
-				fail(errBadShareCacheFormat)
-				return
-			}
-			sawShares = true
-			if err := importShareCacheShares(ctx, dec, deps, uid, &shares, &dirs, &entries, &skippedCount); err != nil {
-				fail(err)
-				return
-			}
-		default:
-			var discard json.RawMessage
-			if err := dec.Decode(&discard); err != nil {
-				fail(err)
-				return
-			}
-		}
-	}
-
-	if _, err := dec.Token(); err != nil {
-		fail(err)
-		return
-	}
-	if !sawShares || format != shareCacheExportFormat || version != shareCacheExportVersion {
-		fail(errBadShareCacheFormat)
-		return
-	}
-	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-		fail(errBadShareCacheFormat)
-		return
-	}
-
-	writeJSON(w, http.StatusOK, map[string]any{
-		"shares":  shares,
-		"dirs":    dirs,
-		"entries": entries,
-		"skipped": skippedCount,
-	})
-}
-
-// importShareCacheShares consumes the "shares" array one block at a time and
-// writes each block before reading the next.
-func importShareCacheShares(ctx context.Context, dec *json.Decoder, deps Deps, uid int, shares, dirs, entries, skippedCount *int) error {
-	open, err := dec.Token()
-	if err != nil {
-		return err
-	}
-	if d, ok := open.(json.Delim); !ok || d != '[' {
-		return errBadShareCacheFormat
-	}
-	for dec.More() {
-		var share shareCacheExportShare
-		if err := dec.Decode(&share); err != nil {
-			return err
-		}
-		*shares++
-		if err := importShareCacheBlock(ctx, deps, uid, share, dirs, entries, skippedCount); err != nil {
-			return err
-		}
-	}
-	closeTok, err := dec.Token()
-	if err != nil {
-		return err
-	}
-	if d, ok := closeTok.(json.Delim); !ok || d != ']' {
-		return errBadShareCacheFormat
-	}
-	return nil
-}
-
-// importShareCacheBlock imports one share's directories and its state. A
-// directory whose timestamp is empty or unparsable is skipped, as is one whose
-// timestamp is not strictly newer than the stored row: import merges, so equal
-// or older snapshots keep the data already cached. State is rewritten only when
-// the imported indexed_at is strictly newer than the stored one, and its
-// dirs/entries counts are recomputed from the surviving rows.
-func importShareCacheBlock(ctx context.Context, deps Deps, uid int, share shareCacheExportShare, dirs, entries, skippedCount *int) error {
-	storedDirs, err := deps.Store.ListShareCacheDirs(ctx, uid, share.ShareID)
-	if err != nil {
-		return fmt.Errorf("%w: %v", errShareCacheStore, err)
-	}
-	storedFetched := make(map[string]time.Time, len(storedDirs))
-	for _, dir := range storedDirs {
-		storedFetched[dir.FolderID] = dir.FetchedAt
-	}
-
-	for _, dir := range share.Dirs {
-		fetchedAt, err := time.Parse(time.RFC3339Nano, dir.FetchedAt)
-		if err != nil {
-			*skippedCount++
-			continue
-		}
-		// ReplaceShareCacheDir treats equal timestamps as replaceable for crawl
-		// idempotency; the import contract is strict-newer, so decide here.
-		if prev, ok := storedFetched[dir.FolderID]; ok && !fetchedAt.After(prev) {
-			*skippedCount++
-			continue
-		}
-		cacheEntries := make([]store.ShareCacheEntry, 0, len(dir.Items))
-		for _, item := range dir.Items {
-			cacheEntries = append(cacheEntries, store.ShareCacheEntry{
-				ID: item.ID,
-				// The row belongs to the directory being imported, exactly as
-				// the crawler forces it. Trusting the file's parent_id would let
-				// a hand-edited export create cross-parent rows and corrupt
-				// subtree search and path building.
-				ParentID:     dir.FolderID,
-				Name:         item.Name,
-				Kind:         item.Kind,
-				Size:         item.Size,
-				Category:     item.Category,
-				MimeType:     item.MimeType,
-				ModifiedTime: item.ModifiedTime,
-				Phase:        item.Phase,
-				Restored:     item.Restored,
-				Favorited:    item.Favorited,
-			})
-		}
-		replaced, err := deps.Store.ReplaceShareCacheDir(ctx, uid, share.ShareID,
-			dir.FolderID, fetchedAt, dir.Complete, cacheEntries)
-		if err != nil {
-			return fmt.Errorf("%w: %v", errShareCacheStore, err)
-		}
-		if !replaced {
-			*skippedCount++
-			continue
-		}
-		storedFetched[dir.FolderID] = fetchedAt
-		*dirs++
-		*entries += len(cacheEntries)
-	}
-
-	importedAt, err := time.Parse(time.RFC3339Nano, share.IndexedAt)
-	if err != nil {
-		return nil
-	}
-	existing, err := deps.Store.GetShareCacheState(ctx, uid, share.ShareID)
-	if err != nil && !errors.Is(err, store.ErrNotFound) && !errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("%w: %v", errShareCacheStore, err)
-	}
-	existingAt, _ := time.Parse(time.RFC3339Nano, existing.IndexedAt)
-	if !importedAt.After(existingAt) {
-		return nil
-	}
-	// Count what is actually cached after the merge, not what the file claimed:
-	// skipped directories leave the previous rows in place and must be counted.
-	surviving, err := deps.Store.ListShareCacheDirs(ctx, uid, share.ShareID)
-	if err != nil {
-		return fmt.Errorf("%w: %v", errShareCacheStore, err)
-	}
-	var survivingEntries int64
-	for _, dir := range surviving {
-		survivingEntries += dir.ItemCount
-	}
-	state := store.ShareCacheState{
-		ShareID:     share.ShareID,
-		Title:       share.Title,
-		Owner:       share.Owner,
-		IndexedAt:   share.IndexedAt,
-		AttemptedAt: share.IndexedAt,
-		Dirs:        int64(len(surviving)),
-		Entries:     survivingEntries,
-	}
-	if err := deps.Store.PutShareCacheState(ctx, uid, state); err != nil {
-		return fmt.Errorf("%w: %v", errShareCacheStore, err)
-	}
-	return nil
+	writeJSON(w, http.StatusOK, result)
 }
 
 // shareCacheSearchItem maps one store hit to the snake_case wire shape.

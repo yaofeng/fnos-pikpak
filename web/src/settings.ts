@@ -75,6 +75,35 @@ export type LegacyCleanupStatus = {
   last_error: string
 }
 
+// CacheRetentionResult mirrors one RunRetention pass: what was archived,
+// deleted or evicted, and the sizes before and after.
+export type CacheRetentionResult = {
+  deleted_shares: number
+  deleted_dirs: number
+  deleted_entries: number
+  freed_bytes: number
+  archived: string[]
+  evicted_shares: string[]
+  cold_shares: number
+  cold_bytes: number
+  cache_bytes_before: number
+  cache_bytes_after: number
+  max_bytes: number
+  ran_at: string
+}
+
+// CacheUsage mirrors GET /api/share-cache/status's cache.usage: the on-disk
+// footprint, the configured cap, the remaining cold data and the last cleanup.
+export type CacheUsage = {
+  enabled: boolean
+  bytes: number
+  limit_bytes: number
+  cold_bytes: number
+  cold_shares: number
+  last_retention_at: string
+  last_result?: CacheRetentionResult
+}
+
 export type CacheStatus = {
   items: CacheStatusItem[]
   totals: { shares: number; dirs: number; entries: number }
@@ -82,7 +111,16 @@ export type CacheStatus = {
     enabled: boolean
     migration?: { running: boolean; finished: boolean }
     legacy?: LegacyCleanupStatus
+    usage?: CacheUsage
   }
+}
+
+// cacheUsagePercent is the usage figure's percentage, clamped to 0..100. A
+// missing cache or an unknown cap has no percentage to show.
+export function cacheUsagePercent(usage: CacheUsage | null | undefined): number | null {
+  if (!usage || usage.limit_bytes <= 0) return null
+  const percent = Math.round((usage.bytes / usage.limit_bytes) * 100)
+  return Math.max(0, Math.min(100, percent))
 }
 
 // canCleanLegacyCache is the settings button's enabled state: the split must be
