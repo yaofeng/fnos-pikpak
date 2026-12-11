@@ -258,7 +258,6 @@ const messages: Record<string, Entry> = {
   },
   'cache.legacy_button': { 'zh-CN': '清理旧缓存', en: 'Clean legacy cache' },
   'cache.legacy_running': { 'zh-CN': '清理中…', en: 'Cleaning…' },
-  'cache.legacy_none': { 'zh-CN': '没有需要清理的旧缓存。', en: 'No legacy cache to clean.' },
   'cache.legacy_started': {
     'zh-CN': '已开始清理旧缓存，完成后会提示释放的空间。',
     en: 'Legacy cache cleanup started; the freed space is reported when it finishes.',

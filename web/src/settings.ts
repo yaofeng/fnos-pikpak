@@ -96,6 +96,15 @@ export function canCleanLegacyCache(cache: CacheStatus['cache'] | undefined | nu
   return legacy.rows > 0
 }
 
+// showLegacyCleanup decides whether the settings block exists at all. Once the
+// cleanup finished (or there was never anything to clean), the block is gone
+// instead of lingering as a disabled "freed 0 B" row; while the background
+// task runs it stays visible so progress is watchable.
+export function showLegacyCleanup(legacy: LegacyCleanupStatus | undefined | null): boolean {
+  if (!legacy) return false
+  return legacy.running || (!legacy.cleaned && legacy.rows > 0)
+}
+
 // legacyCleanupBytes is what the button reports: the reclaimable space before
 // cleanup, the freed space after it.
 export function legacyCleanupBytes(legacy: LegacyCleanupStatus | undefined | null): number {

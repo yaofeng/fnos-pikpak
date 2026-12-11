@@ -8,6 +8,7 @@ import {
   changedSettings,
   diagDatabaseSize,
   legacyCleanupBytes,
+  showLegacyCleanup,
   globalSettingKeys,
   pickSettings,
   userSettingKeys,
@@ -233,5 +234,37 @@ describe('legacyCleanupBytes', () => {
       legacyCleanupBytes({ cleaned: true, running: false, rows: 0, reclaimable_bytes: 0, freed_bytes: 1536, last_error: '' }),
     ).toBe(1536)
     expect(legacyCleanupBytes(undefined)).toBe(0)
+  })
+})
+
+describe('showLegacyCleanup', () => {
+  const legacy = (over: Record<string, unknown> = {}) => ({
+    cleaned: false,
+    running: false,
+    rows: 10,
+    reclaimable_bytes: 1024,
+    last_error: '',
+    ...over,
+  })
+
+  test('renders while there is something to clean', () => {
+    expect(showLegacyCleanup(legacy())).toBe(true)
+  })
+
+  test('renders while the cleanup is running, even after the rows are gone', () => {
+    expect(showLegacyCleanup(legacy({ running: true, rows: 0 }))).toBe(true)
+  })
+
+  test('disappears once the cleanup finished', () => {
+    expect(showLegacyCleanup(legacy({ cleaned: true, rows: 0, freed_bytes: 900 }))).toBe(false)
+  })
+
+  test('disappears when there is nothing to clean', () => {
+    expect(showLegacyCleanup(legacy({ rows: 0 }))).toBe(false)
+  })
+
+  test('does not render without a legacy status', () => {
+    expect(showLegacyCleanup(undefined)).toBe(false)
+    expect(showLegacyCleanup(null)).toBe(false)
   })
 })

@@ -11,6 +11,7 @@ import {
   cacheUpdatedAt,
   canCleanLegacyCache,
   legacyCleanupBytes,
+  showLegacyCleanup,
   type CacheStatus,
   type CacheStatusItem,
 } from '../settings'
@@ -70,6 +71,7 @@ export default function CacheManager() {
   const legacy = status?.cache?.legacy
   const legacyRunning = legacy?.running ?? false
   const canCleanLegacy = canCleanLegacyCache(status?.cache)
+  const showLegacy = showLegacyCleanup(legacy)
   useEffect(() => {
     if (!crawling && !legacyRunning) return
     const timer = window.setInterval(() => void load(), 2000)
@@ -172,18 +174,16 @@ export default function CacheManager() {
         </div>
       </div>
       <p className="muted">{t('cache.manage_hint')}</p>
-      {legacy ? (
+      {legacy && showLegacy ? (
         <div className="cache-legacy">
           <div>
             <strong>{t('cache.legacy_title')}</strong>
             <p className="muted small">
-              {legacy.rows > 0
-                ? t('cache.legacy_hint')
+              {legacy.running
+                ? t('cache.legacy_running')
+                : t('cache.legacy_hint')
                     .replace('{size}', formatSize(legacy.reclaimable_bytes))
-                    .replace('{rows}', legacy.rows.toLocaleString())
-                : legacy.freed_bytes
-                  ? t('cache.legacy_done').replace('{size}', formatSize(legacy.freed_bytes))
-                  : t('cache.legacy_none')}
+                    .replace('{rows}', legacy.rows.toLocaleString())}
             </p>
             {legacy.last_error ? <p className="cache-error small">{legacy.last_error}</p> : null}
           </div>
