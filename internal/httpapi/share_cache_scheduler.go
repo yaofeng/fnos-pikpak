@@ -444,22 +444,23 @@ func (c *shareCacheCrawler) EnsureStale(deps Deps, uid int, shareID string) {
 
 // EnsureDir queues exactly one directory. This is the browse path's entry
 // point: the page has already been served from cache, so this only hints the
-// background queue.
-func (c *shareCacheCrawler) EnsureDir(deps Deps, uid int, shareID, folderID string, priority int) {
+// background queue. The returned job lets a caller that just fetched the
+// first pages seed them into the task, so the worker resumes after them.
+func (c *shareCacheCrawler) EnsureDir(deps Deps, uid int, shareID, folderID string, priority int) (job store.CacheJob, ok bool) {
 	if !shareCacheJobsEnabled(deps) {
-		return
+		return store.CacheJob{}, false
 	}
 	shareID = strings.TrimSpace(shareID)
 	folderID = strings.TrimSpace(folderID)
 	if shareID == "" {
-		return
+		return store.CacheJob{}, false
 	}
 	if _, err := deps.Store.ShareFavoriteByShareID(context.Background(), uid, shareID); err != nil {
-		return
+		return store.CacheJob{}, false
 	}
 	c.Start(deps)
 	if !c.dirMayRun(deps, uid, shareID) {
-		return
+		return store.CacheJob{}, false
 	}
 	if priority < 0 {
 		priority = 0
@@ -467,9 +468,31 @@ func (c *shareCacheCrawler) EnsureDir(deps Deps, uid int, shareID, folderID stri
 	if priority > 4 {
 		priority = 4
 	}
-	c.enqueue(deps, store.CacheJob{
+	return c.enqueue(deps, store.CacheJob{
 		UID: uid, ShareID: shareID, FolderID: folderID,
 		Kind: store.CacheJobKindRefresh, Priority: priority,
+	})
+}
+
+// EnsureLinkDir queues one directory of a share opened through a link (not a
+// favourite). Only the directory on screen is finished; the rest of the share
+// stays out of the cache, so browsing a public link does not become a crawl.
+func (c *shareCacheCrawler) EnsureLinkDir(deps Deps, uid int, shareID, folderID string) (job store.CacheJob, ok bool) {
+	if !shareCacheJobsEnabled(deps) {
+		return store.CacheJob{}, false
+	}
+	shareID = strings.TrimSpace(shareID)
+	folderID = strings.TrimSpace(folderID)
+	if shareID == "" {
+		return store.CacheJob{}, false
+	}
+	c.Start(deps)
+	if !c.dirMayRun(deps, uid, shareID) {
+		return store.CacheJob{}, false
+	}
+	return c.enqueue(deps, store.CacheJob{
+		UID: uid, ShareID: shareID, FolderID: folderID,
+		Kind: store.CacheJobKindLink, Priority: shareCachePriorityInteractive,
 	})
 }
 
@@ -488,6 +511,13 @@ func (c *shareCacheCrawler) EnsureChildren(deps Deps, uid int, shareID string, e
 		return
 	}
 	c.Start(deps)
+	// A queued directory task already expands its children once it settles (a
+	// swap, or a skip after recounting totals). Queueing the same children here
+	// would let their swaps land before that recount and double count the
+	// share's files, so the active task owns expansion.
+	if n, err := deps.Store.CountActiveCacheJobs(context.Background(), uid, shareID); err == nil && n > 0 {
+		return
+	}
 	if priority < shareCachePriorityRecent {
 		priority = shareCachePriorityRecent
 	}
@@ -566,7 +596,7 @@ func (c *shareCacheCrawler) dirMayRun(deps Deps, uid int, shareID string) bool {
 	return !ok || !time.Now().Before(at)
 }
 
-func (c *shareCacheCrawler) enqueue(deps Deps, job store.CacheJob) {
+func (c *shareCacheCrawler) enqueue(deps Deps, job store.CacheJob) (store.CacheJob, bool) {
 	key := shareCacheKey(job.UID, job.ShareID)
 	c.mu.Lock()
 	if c.store == nil {
@@ -583,7 +613,7 @@ func (c *shareCacheCrawler) enqueue(deps Deps, job store.CacheJob) {
 	if err != nil {
 		logShareCacheIssue(deps, "share cache: enqueue directory job", err)
 		c.releaseShare(job.UID, job.ShareID)
-		return
+		return store.CacheJob{}, false
 	}
 	// A running task upgraded by an explicit rebuild is re-run once with the
 	// stronger mode so the rebuild is not lost behind an in-flight refresh.
@@ -593,6 +623,7 @@ func (c *shareCacheCrawler) enqueue(deps Deps, job store.CacheJob) {
 		c.mu.Unlock()
 	}
 	c.wake()
+	return queued, true
 }
 
 // CancelShare stops every running task of one share and retires its queued

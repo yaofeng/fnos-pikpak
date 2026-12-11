@@ -28,6 +28,10 @@ const (
 	CacheJobKindResume  = "resume"
 	CacheJobKindRebuild = "rebuild"
 	CacheJobKindAudit   = "audit"
+	// CacheJobKindLink finishes a directory the user opened through a share
+	// link rather than a favourite. It indexes only that directory (no child
+	// expansion), so browsing a public link does not crawl its whole tree.
+	CacheJobKindLink = "link"
 )
 
 // ErrCacheJobCanceled means the task stopped being running while a write was
@@ -92,6 +96,8 @@ func cacheJobKindRank(kind string) int {
 	case CacheJobKindRebuild:
 		return 3
 	case CacheJobKindRefresh:
+		return 2
+	case CacheJobKindLink:
 		return 2
 	case CacheJobKindResume:
 		return 1
@@ -619,10 +625,85 @@ ON CONFLICT(job_id, file_id) DO UPDATE SET
 	}
 	defer stmt.Close()
 	for _, e := range entries {
-		if _, err := stmt.ExecContext(ctx, job.ID, job.UID, job.ShareID, job.FolderID,
-			e.ID, job.FolderID, e.Name, strings.ToLower(e.Name), e.Kind, e.Size,
-			e.Category, e.MimeType, e.ModifiedTime, e.Phase,
-			cacheBool(e.Restored), cacheBool(e.Favorited)); err != nil {
+		if err := stageCacheEntry(ctx, stmt, job, e); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `
+UPDATE cache_jobs SET checkpoint = ?, updated_at = ? WHERE id = ?`,
+		cacheCheckpointJSON(cp), cacheTimeText(time.Now()), job.ID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// stageCacheEntry writes one staged row under a prepared statement.
+func stageCacheEntry(ctx context.Context, stmt *sql.Stmt, job CacheJob, e ShareCacheEntry) error {
+	_, err := stmt.ExecContext(ctx, job.ID, job.UID, job.ShareID, job.FolderID,
+		e.ID, job.FolderID, e.Name, strings.ToLower(e.Name), e.Kind, e.Size,
+		e.Category, e.MimeType, e.ModifiedTime, e.Phase,
+		cacheBool(e.Restored), cacheBool(e.Favorited))
+	return err
+}
+
+// SeedCacheJobStage attaches pages a synchronous first-screen fetch already
+// paid for to a job that is still pending, and installs the matching
+// checkpoint. The executor then resumes after those pages instead of fetching
+// them a second time.
+//
+// A job that was claimed before the seed is left untouched: the pages are
+// already visible in the cache, and the executor simply walks from the first
+// page. Skipping is harmless and avoids mutating a running task's staging.
+func (s *Store) SeedCacheJobStage(ctx context.Context, job CacheJob, entries []ShareCacheEntry, cp CacheJobCheckpoint) error {
+	if s.cache == nil {
+		return ErrCacheDisabled
+	}
+	tx, err := s.cache.write.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var (
+		state      string
+		checkpoint string
+	)
+	if err := tx.QueryRowContext(ctx, `
+SELECT state, checkpoint FROM cache_jobs WHERE id = ?`, job.ID).Scan(&state, &checkpoint); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	if state != CacheJobPending {
+		return nil
+	}
+	if current := parseCacheCheckpoint(checkpoint); current.PagesDone > 0 || current.PageToken != "" {
+		return nil
+	}
+
+	stmt, err := tx.PrepareContext(ctx, `
+INSERT INTO share_cache_stage(job_id, uid, share_id, folder_id, file_id, parent_id, name,
+  name_lower, kind, size, category, mime_type, modified_time, phase, restored, favorited)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+ON CONFLICT(job_id, file_id) DO UPDATE SET
+  parent_id=excluded.parent_id,
+  name=excluded.name,
+  name_lower=excluded.name_lower,
+  kind=excluded.kind,
+  size=excluded.size,
+  category=excluded.category,
+  mime_type=excluded.mime_type,
+  modified_time=excluded.modified_time,
+  phase=excluded.phase,
+  restored=excluded.restored,
+  favorited=excluded.favorited`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for _, e := range entries {
+		if err := stageCacheEntry(ctx, stmt, job, e); err != nil {
 			return err
 		}
 	}

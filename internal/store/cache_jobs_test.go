@@ -412,3 +412,55 @@ VALUES(1000, 'S1', 'ghost', '', 'ghost.bin', 'ghost.bin', 'drive#file')`); err !
 		t.Fatalf("aggregate = dirs %d entries %d, want 1/1 (not a table scan)", dirs, entries)
 	}
 }
+
+// SeedCacheJobStage hands a still-pending job the pages a synchronous first
+// screen already fetched; the first claim resumes after them.
+func TestCacheJobsSeedStageResumesFromCheckpoint(t *testing.T) {
+	s, _ := newStore(t)
+	ctx := context.Background()
+	job, err := s.EnqueueCacheJob(ctx, CacheJob{
+		UID: 1000, ShareID: "VOseed", FolderID: "dir",
+		Kind: CacheJobKindLink, Priority: 0,
+	})
+	if err != nil || job.State != CacheJobPending {
+		t.Fatalf("enqueue: job=%+v err=%v", job, err)
+	}
+	entries := []ShareCacheEntry{
+		{ID: "a", ParentID: "dir", Name: "a.bin", Kind: "drive#file", Size: 1},
+		{ID: "b", ParentID: "dir", Name: "b.bin", Kind: "drive#file", Size: 2},
+	}
+	cp := CacheJobCheckpoint{PageToken: "p2", PagesDone: 1, EntriesDone: 2}
+	if err := s.SeedCacheJobStage(ctx, job, entries, cp); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	got, err := s.CacheJobByID(ctx, job.ID)
+	if err != nil {
+		t.Fatalf("job: %v", err)
+	}
+	if !got.Started() || got.Checkpoint.PageToken != "p2" || got.Checkpoint.PagesDone != 1 {
+		t.Fatalf("checkpoint = %+v", got.Checkpoint)
+	}
+	staged, err := s.CacheJobStageEntries(ctx, job.ID)
+	if err != nil || len(staged) != 2 {
+		t.Fatalf("staged = %d err=%v", len(staged), err)
+	}
+
+	// Once claimed, a late seed must not mutate the running task's staging.
+	claimed, ok, err := s.ClaimCacheJob(ctx, 0, time.Now(), time.Minute)
+	if err != nil || !ok {
+		t.Fatalf("claim: ok=%v err=%v", ok, err)
+	}
+	if err := s.SeedCacheJobStage(ctx, claimed, []ShareCacheEntry{
+		{ID: "late", ParentID: "dir", Name: "late.bin", Kind: "drive#file"},
+	}, CacheJobCheckpoint{PageToken: "late", PagesDone: 9}); err != nil {
+		t.Fatalf("late seed: %v", err)
+	}
+	staged, _ = s.CacheJobStageEntries(ctx, job.ID)
+	if len(staged) != 2 {
+		t.Fatalf("late seed changed staging: %d rows", len(staged))
+	}
+	after, _ := s.CacheJobByID(ctx, job.ID)
+	if after.Checkpoint.PageToken != "p2" || after.Checkpoint.PagesDone != 1 {
+		t.Fatalf("late seed changed checkpoint: %+v", after.Checkpoint)
+	}
+}

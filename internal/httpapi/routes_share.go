@@ -43,11 +43,13 @@ func registerShareRoutes(mux *http.ServeMux, deps Deps) {
 		if !ok {
 			return
 		}
-		// refresh=1 skips the cache. Otherwise an unprotected favourite whose
-		// root is indexed is answered from SQLite; a session lost to a restart
-		// is seeded with one GetShare so the rest of the browser keeps working.
+		// refresh=1 skips the cache. Otherwise a favourite whose root is indexed is
+		// answered from SQLite; a session lost to a restart is seeded with one
+		// GetShare so the rest of the browser keeps working. Protected favourites
+		// take the same path: the saved pass code seeds the session, and a live
+		// pass-code form only appears when there is no favourite.
 		if strings.TrimSpace(r.URL.Query().Get("refresh")) != "1" {
-			if fav, found := shareFavoriteTarget(r, deps, id.UID); found && !fav.Protected {
+			if fav, found := shareFavoriteTarget(r, deps, id.UID); found {
 				if serveCachedShareRoot(r.Context(), w, deps, id.UID, client, acct, fav) {
 					return
 				}
@@ -73,21 +75,18 @@ func registerShareRoutes(mux *http.ServeMux, deps Deps) {
 		// reopen the share as another account.
 		deps.ShareSessions.put(id.UID, acct.ID, shareID, info.PassCodeToken, passCode, time.Now())
 
-		// GetShare answers the root's first page only. Record it so a later browse
-		// can start from the cache, but never downgrade a complete row to a
-		// partial first page: the crawler or a fetch-all may already hold the
-		// whole directory. The response keeps the open's own rows.
-		entries := shareCacheEntriesFromFiles(r.Context(), deps, id.UID, shareID, "", info.Files)
-		complete := shareOpenComplete(info)
-		if complete || !shareCacheRootComplete(r.Context(), deps, id.UID, shareID) {
-			if _, err := deps.Store.ReplaceShareCacheDir(r.Context(), id.UID, shareID, "", time.Now(), complete, entries); err != nil {
-				logShareCacheIssue(deps, "share cache: record opened root", err)
-			}
-		}
+		// GetShare answers the root's first page only. Top it up to the same
+		// three-page first screen a browse uses, then record it. A partial open
+		// never downgrades a complete cached root: the crawler may already hold
+		// the whole directory.
+		_, favErr := deps.Store.ShareFavoriteByShareID(r.Context(), id.UID, shareID)
+		isFav := favErr == nil
+		entries, complete := syncShareRootAfterOpen(r.Context(), deps, client, id.UID, shareID,
+			info.PassCodeToken, info, isFav)
 
 		// 分享收藏夹 never walks a share on open; the background indexer does
 		// it when the cached tree is missing or stale.
-		if _, err := deps.Store.ShareFavoriteByShareID(r.Context(), id.UID, shareID); err == nil {
+		if isFav {
 			deps.ShareCache.Ensure(deps, id.UID, shareID, false)
 			deps.ShareCache.EnsureChildren(deps, id.UID, shareID, entries, shareCachePriorityRecent)
 		}
@@ -99,14 +98,34 @@ func registerShareRoutes(mux *http.ServeMux, deps Deps) {
 		if title == "" {
 			title = shareID
 		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"share_id":        shareID,
-			"title":           title,
-			"owner":           info.Owner,
-			"protected":       passCode != "",
-			"items":           shareCacheItems(entries),
-			"next_page_token": info.NextPageToken,
-		})
+		payload := map[string]any{
+			"share_id":  shareID,
+			"title":     title,
+			"owner":     info.Owner,
+			"protected": passCode != "",
+		}
+		if dir, rows, next, total, partial, err := deps.Store.GetShareCacheDirPage(
+			r.Context(), id.UID, shareID, "", "", shareCachePageSize); err == nil {
+			for k, v := range shareDirPageFields(dir, shareCacheItems(rows), next, total,
+				partial || !shareCacheDirFresh(dir.FetchedAt, time.Now())) {
+				payload[k] = v
+			}
+		} else {
+			// Degraded: the cache write failed, but the open itself worked.
+			items := shareCacheItems(entries)
+			total := len(items)
+			if len(items) > shareCachePageSize {
+				items = items[:shareCachePageSize]
+			}
+			payload["items"] = items
+			payload["next_page_token"] = ""
+			payload["total"] = total
+			payload["truncated"] = !complete || total > len(items)
+			payload["stale"] = false
+			payload["fetched_at"] = ""
+			payload["generation"] = 0
+		}
+		writeJSON(w, http.StatusOK, payload)
 	})
 
 	mux.HandleFunc("GET /api/share/files", func(w http.ResponseWriter, r *http.Request) {
@@ -125,55 +144,88 @@ func registerShareRoutes(mux *http.ServeMux, deps Deps) {
 		}
 		refresh := strings.TrimSpace(r.URL.Query().Get("refresh")) == "1"
 		folderID := strings.TrimSpace(r.URL.Query().Get("parent_id"))
+		pageToken := strings.TrimSpace(r.URL.Query().Get("page_token"))
+		now := time.Now()
 
 		// Cache first: a complete fresh directory needs no pass-code token and
-		// no upstream call. A stale one still shows its rows and queues that
-		// directory's background task; a fresh but partial one is completed
-		// below. A cache read failure is a miss, never an error: the live
-		// listing can still be fetched.
+		// no upstream call. A stale favourite still shows its rows and queues
+		// that directory's background task; a stale link is fetched again below.
+		// A cache read failure is a miss, never an error: the live listing can
+		// still be fetched.
 		if !refresh {
-			dir, entries, err := deps.Store.GetShareCacheDir(r.Context(), id.UID, shareID, folderID)
+			dir, entries, next, total, partial, err := deps.Store.GetShareCacheDirPage(
+				r.Context(), id.UID, shareID, folderID, pageToken, shareCachePageSize)
 			switch {
-			case err == nil && dir.Complete && shareCacheDirFresh(dir.FetchedAt, time.Now()):
-				items, total := capShareCacheItems(entries)
-				writeShareDir(w, items, total, true)
-				return
-			case err == nil && !shareCacheDirFresh(dir.FetchedAt, time.Now()):
-				// A favourite serves its old rows and queues exactly this
-				// directory. A link-opened share is never crawled, so stale
-				// rows are a miss and are fetched synchronously instead of
-				// being served forever.
-				if _, favErr := deps.Store.ShareFavoriteByShareID(r.Context(), id.UID, shareID); favErr == nil {
-					items, total := capShareCacheItems(entries)
-					writeShareDir(w, items, total, dir.Complete)
-					deps.ShareCache.EnsureDir(deps, id.UID, shareID, folderID, shareCachePriorityInteractive)
+			case err == nil:
+				isFav := shareCacheIsFavorite(r.Context(), deps, id.UID, shareID)
+				stale := partial || !shareCacheDirFresh(dir.FetchedAt, now)
+				// A favourite serves stale rows while it refreshes behind the
+				// page. A link's stale snapshot is a miss on its first page, but
+				// a walk already in flight keeps its cursor: the generation
+				// guard stops it if the snapshot changes under it.
+				if isFav || !stale || pageToken != "" {
+					if stale || !dir.Complete {
+						queueShareDirRefresh(deps, id.UID, shareID, folderID, isFav)
+					}
+					writeShareDirPage(w, dir, shareCacheItems(entries), next, total, stale)
 					return
 				}
-			case err != nil && !errors.Is(err, store.ErrNotFound):
-				logShareCacheIssue(deps, "share cache: read directory", err)
+			case errors.Is(err, store.ErrShareCachePageStale):
+				writeSharePageStale(w)
+				return
+			case errors.Is(err, store.ErrShareCachePageCursor):
+				writeError(w, http.StatusBadRequest, "bad_page_token", "分页游标不合法")
+				return
+			case errors.Is(err, store.ErrNotFound):
+				if pageToken != "" {
+					writeSharePageStale(w)
+					return
+				}
+			case err != nil:
+				logShareCacheIssue(deps, "share cache: read directory page", err)
 			}
+		}
+
+		if pageToken != "" {
+			// A cursor with no snapshot behind it cannot be continued by a new
+			// walk; the client must restart from the first page.
+			writeSharePageStale(w)
+			return
 		}
 
 		token, ok := shareToken(w, deps, id.UID, acct.ID, shareID)
 		if !ok {
 			return
 		}
-		items, complete, err := fetchShareDirAll(r.Context(), client, shareID, folderID, token, shareDirFetchPages)
+		items, complete, nextUpstream, pagesFetched, err := fetchShareDirFirst(
+			r.Context(), client, shareID, folderID, token, "", shareDirFirstPages)
 		if err != nil {
 			writeUpstreamError(w, err)
 			return
 		}
 		entries := shareCacheEntriesFromFiles(r.Context(), deps, id.UID, shareID, folderID, items)
-		if _, err := deps.Store.ReplaceShareCacheDir(r.Context(), id.UID, shareID, folderID, time.Now(), complete, entries); err != nil {
+		if _, err := deps.Store.ReplaceShareCacheDir(r.Context(), id.UID, shareID, folderID, now, complete, entries); err != nil {
 			// The listing was fetched; a broken cache must not fail it.
 			logShareCacheIssue(deps, "share cache: record fetched directory", err)
+		}
+		isFav := shareCacheIsFavorite(r.Context(), deps, id.UID, shareID)
+		if !complete {
+			queueShareDirContinuation(deps, r.Context(), id.UID, shareID, folderID, isFav, entries,
+				store.CacheJobCheckpoint{PageToken: nextUpstream, PagesDone: pagesFetched, EntriesDone: len(entries)})
 		}
 		if !refresh {
 			ensureShareCacheForFavorite(r.Context(), deps, id.UID, shareID)
 			deps.ShareCache.EnsureChildren(deps, id.UID, shareID, entries, shareCachePriorityRecent)
 		}
-		responseItems, total := capShareCacheItems(entries)
-		writeShareDir(w, responseItems, total, complete)
+		// Answer from the cache page so rows and cursor come from the same
+		// snapshot; a failed cache write degrades to the in-memory rows.
+		if dir, rows, next, total, partial, err := deps.Store.GetShareCacheDirPage(
+			r.Context(), id.UID, shareID, folderID, "", shareCachePageSize); err == nil {
+			writeShareDirPage(w, dir, shareCacheItems(rows), next, total,
+				partial || !shareCacheDirFresh(dir.FetchedAt, time.Now()))
+			return
+		}
+		writeShareDirDegraded(w, entries, complete)
 	})
 
 	mux.HandleFunc("GET /api/share/file", func(w http.ResponseWriter, r *http.Request) {
@@ -355,14 +407,13 @@ func resolveShareTarget(w http.ResponseWriter, r *http.Request, deps Deps, uid i
 	return shareID, "", passCode, true
 }
 
-// shareDirFetchPages bounds one cache-first browse's synchronous walk. The
-// upstream caps a page at 100 entries, so 20 pages is the 2000-entry limit the
-// response reports truncated against.
-const shareDirFetchPages = 20
+// shareDirFirstPages bounds the synchronous first-screen fill. Three upstream
+// pages (100 entries each) are enough to paint the first screen; the rest of a
+// large directory continues in a P0 directory task.
+const shareDirFirstPages = 3
 
-// shareDirItemsLimit is the entry count at which a directory response is
-// marked truncated even when every page was fetched.
-const shareDirItemsLimit = 2000
+// shareCachePageSize is the maximum rows one directory response carries.
+const shareCachePageSize = store.ShareCachePageSize
 
 // shareFavoriteTarget resolves the favourite named by ?favorite_id, when there
 // is one. resolveShareTarget already validated and resolved it; this second
@@ -395,7 +446,7 @@ func shareOpenComplete(info pikpak.ShareInfo) bool {
 // shareCacheRootComplete reports whether a complete root row is already on
 // record, so an open that only saw a partial first page does not downgrade it.
 func shareCacheRootComplete(ctx context.Context, deps Deps, uid int, shareID string) bool {
-	dir, _, err := deps.Store.GetShareCacheDir(ctx, uid, shareID, "")
+	dir, err := deps.Store.GetShareCacheDirMeta(ctx, uid, shareID, "")
 	return err == nil && dir.Complete
 }
 
@@ -434,27 +485,29 @@ func shareCacheTitle(fav store.ShareFavorite, state store.ShareCacheState, share
 // (exactly the call the old handler made) and its root cache refreshed.
 func serveCachedShareRoot(ctx context.Context, w http.ResponseWriter, deps Deps, uid int, client *pikpak.Client, acct store.PikPakAccount, fav store.ShareFavorite) bool {
 	now := time.Now()
-	dir, entries, err := deps.Store.GetShareCacheDir(ctx, uid, fav.ShareID, "")
-	if err != nil || !dir.Complete {
+	dir, entries, next, total, partial, err := deps.Store.GetShareCacheDirPage(
+		ctx, uid, fav.ShareID, "", "", shareCachePageSize)
+	if err != nil {
 		return false
 	}
-	fresh := shareCacheDirFresh(dir.FetchedAt, now)
+	fresh := shareCacheDirFresh(dir.FetchedAt, now) && !partial
 	state, _ := deps.Store.GetShareCacheState(ctx, uid, fav.ShareID)
 	title := shareCacheTitle(fav, state, fav.ShareID)
 	owner := strings.TrimSpace(state.Owner)
 	if owner == "" {
 		owner = strings.TrimSpace(fav.OwnerName)
 	}
+	write := func(owner string) {
+		payload := shareDirPageFields(dir, shareCacheItems(entries), next, total, !fresh)
+		payload["share_id"] = fav.ShareID
+		payload["title"] = title
+		payload["owner"] = owner
+		payload["protected"] = fav.Protected
+		writeJSON(w, http.StatusOK, payload)
+	}
 
 	if _, _, ok := deps.ShareSessions.get(uid, acct.ID, fav.ShareID, now); ok {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"share_id":        fav.ShareID,
-			"title":           title,
-			"owner":           owner,
-			"protected":       fav.Protected,
-			"items":           shareCacheItems(entries),
-			"next_page_token": "",
-		})
+		write(owner)
 		if fresh {
 			deps.ShareCache.Ensure(deps, uid, fav.ShareID, false)
 		} else {
@@ -480,7 +533,11 @@ func serveCachedShareRoot(ctx context.Context, w http.ResponseWriter, deps Deps,
 		writeError(w, http.StatusNotFound, "share_unavailable", "分享已失效或已被取消")
 		return true
 	case err != nil:
-		writeUpstreamError(w, err)
+		// The upstream is unavailable, but the cached rows are still a usable
+		// first screen; the queued refresh finishes when it recovers.
+		logShareCacheIssue(deps, "share cache: seed session for cached root", err)
+		write(owner)
+		deps.ShareCache.EnsureDir(deps, uid, fav.ShareID, "", shareCachePriorityRoot)
 		return true
 	}
 	deps.ShareSessions.put(uid, acct.ID, fav.ShareID, info.PassCodeToken, fav.PassCode, now)
@@ -490,24 +547,19 @@ func serveCachedShareRoot(ctx context.Context, w http.ResponseWriter, deps Deps,
 	// response that omitted files) must not wipe the good rows loaded above or
 	// shrink the response to nothing.
 	if shareOpenComplete(info) {
-		fresh := shareCacheEntriesFromFiles(ctx, deps, uid, fav.ShareID, "", info.Files)
-		if _, err := deps.Store.ReplaceShareCacheDir(ctx, uid, fav.ShareID, "", now, true, fresh); err != nil {
+		freshRows := shareCacheEntriesFromFiles(ctx, deps, uid, fav.ShareID, "", info.Files)
+		if _, err := deps.Store.ReplaceShareCacheDir(ctx, uid, fav.ShareID, "", now, true, freshRows); err != nil {
 			logShareCacheIssue(deps, "share cache: refresh root after session seed", err)
-		} else {
-			entries = fresh
+		} else if nextDir, rows, n, tot, part, err := deps.Store.GetShareCacheDirPage(
+			ctx, uid, fav.ShareID, "", "", shareCachePageSize); err == nil {
+			dir, entries, next, total, partial = nextDir, rows, n, tot, part
+			fresh = shareCacheDirFresh(nextDir.FetchedAt, now) && !part
 		}
 	}
 	if strings.TrimSpace(owner) == "" {
 		owner = strings.TrimSpace(info.Owner)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"share_id":        fav.ShareID,
-		"title":           title,
-		"owner":           owner,
-		"protected":       fav.Protected,
-		"items":           shareCacheItems(entries),
-		"next_page_token": "",
-	})
+	write(owner)
 	// Seeding the session says nothing about the rest of the directory (an
 	// open only carries the first page), so the root is queued as a directory
 	// task; the executor skips it when it is already complete and fresh.
@@ -540,51 +592,163 @@ func shareCacheItems(entries []store.ShareCacheEntry) []map[string]any {
 	return out
 }
 
-// fetchShareDirAll reads a whole directory, following page tokens until the
-// listing ends or maxPages is spent. complete is true only when the last page
-// carried no next token.
-func fetchShareDirAll(ctx context.Context, client *pikpak.Client, shareID, folderID, token string, maxPages int) (items []pikpak.File, complete bool, err error) {
+// fetchShareDirFirst reads up to maxPages of one directory, starting at
+// startToken ("" for the first page). complete is true only when the last page
+// carried no next token; nextToken is where a continuation job resumes.
+func fetchShareDirFirst(ctx context.Context, client *pikpak.Client, shareID, folderID, token, startToken string, maxPages int) (items []pikpak.File, complete bool, nextToken string, pages int, err error) {
 	if maxPages <= 0 {
-		return nil, false, nil
+		return nil, false, startToken, 0, nil
 	}
-	pageToken := ""
-	for pages := 0; pages < maxPages; pages++ {
+	pageToken := startToken
+	for ; pages < maxPages; pages++ {
 		page, err := client.ListShareFiles(ctx, shareID, folderID, token, pageToken)
 		if err != nil {
-			return nil, false, err
+			return nil, false, pageToken, pages, err
 		}
 		items = append(items, page.Items...)
 		if page.NextPageToken == "" {
-			return items, true, nil
+			return items, true, "", pages + 1, nil
 		}
 		pageToken = page.NextPageToken
 	}
-	return items, false, nil
+	return items, false, pageToken, pages, nil
 }
 
-// capShareCacheItems applies the directory response's 2000-row cap. total is
-// the full cached count, reported even when rows are dropped; the store's
-// deterministic order (name_lower, file_id) means the rows kept are stable.
-func capShareCacheItems(entries []store.ShareCacheEntry) ([]map[string]any, int) {
-	total := len(entries)
-	if total > shareDirItemsLimit {
-		entries = entries[:shareDirItemsLimit]
+// shareCacheIsFavorite reports whether this share is in 分享收藏夹. It decides
+// whether a directory hint may use the share queue or the link queue.
+func shareCacheIsFavorite(ctx context.Context, deps Deps, uid int, shareID string) bool {
+	_, err := deps.Store.ShareFavoriteByShareID(ctx, uid, shareID)
+	return err == nil
+}
+
+// queueShareDirRefresh asks the background queue to refresh one directory. A
+// favourite uses the normal directory task; a link uses the link task, which
+// only finishes the directory on screen.
+func queueShareDirRefresh(deps Deps, uid int, shareID, folderID string, isFav bool) {
+	if deps.ShareCache == nil {
+		return
 	}
-	return shareCacheItems(entries), total
+	if isFav {
+		deps.ShareCache.EnsureDir(deps, uid, shareID, folderID, shareCachePriorityInteractive)
+		return
+	}
+	deps.ShareCache.EnsureLinkDir(deps, uid, shareID, folderID)
 }
 
-// writeShareDir answers a directory. total is the row count before the
-// 2000-row cap; truncated reports a partial walk or rows dropped by the cap.
-func writeShareDir(w http.ResponseWriter, items []map[string]any, total int, complete bool) {
-	if total < len(items) {
-		total = len(items)
+// queueShareDirContinuation queues the rest of a directory whose first pages
+// were just fetched synchronously, then hands those pages to the job staging
+// so the worker resumes after them instead of fetching them twice.
+func queueShareDirContinuation(deps Deps, ctx context.Context, uid int, shareID, folderID string, isFav bool, entries []store.ShareCacheEntry, cp store.CacheJobCheckpoint) {
+	if deps.ShareCache == nil {
+		return
+	}
+	var (
+		job store.CacheJob
+		ok  bool
+	)
+	if isFav {
+		job, ok = deps.ShareCache.EnsureDir(deps, uid, shareID, folderID, shareCachePriorityInteractive)
+	} else {
+		job, ok = deps.ShareCache.EnsureLinkDir(deps, uid, shareID, folderID)
+	}
+	if !ok {
+		return
+	}
+	if err := deps.Store.SeedCacheJobStage(ctx, job, entries, cp); err != nil && !errors.Is(err, store.ErrCacheDisabled) {
+		logShareCacheIssue(deps, "share cache: seed first pages", err)
+	}
+}
+
+// shareDirPageFields is the directory payload every browse-shaped response
+// shares. truncated says this response is not the whole directory: a cursor
+// exists, or the cached snapshot itself is still filling.
+func shareDirPageFields(dir store.ShareCacheDir, items []map[string]any, next string, total int, stale bool) map[string]any {
+	fetchedAt := ""
+	if !dir.FetchedAt.IsZero() {
+		fetchedAt = dir.FetchedAt.UTC().Format(time.RFC3339Nano)
+	}
+	return map[string]any{
+		"items":           items,
+		"next_page_token": next,
+		"total":           total,
+		"truncated":       next != "" || !dir.Complete,
+		"stale":           stale,
+		"fetched_at":      fetchedAt,
+		"generation":      dir.Generation,
+	}
+}
+
+// writeShareDirPage answers one directory page.
+func writeShareDirPage(w http.ResponseWriter, dir store.ShareCacheDir, items []map[string]any, next string, total int, stale bool) {
+	writeJSON(w, http.StatusOK, shareDirPageFields(dir, items, next, total, stale))
+}
+
+// writeShareDirDegraded answers a browse whose cache write failed: the live
+// rows are still a valid first page, they just carry no useful cursor.
+func writeShareDirDegraded(w http.ResponseWriter, entries []store.ShareCacheEntry, complete bool) {
+	items := shareCacheItems(entries)
+	total := len(items)
+	if len(items) > shareCachePageSize {
+		items = items[:shareCachePageSize]
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"items":           items,
 		"next_page_token": "",
 		"total":           total,
 		"truncated":       !complete || total > len(items),
+		"stale":           false,
+		"fetched_at":      "",
+		"generation":      0,
 	})
+}
+
+// writeSharePageStale tells a client its cursor no longer belongs to the
+// directory snapshot. The code is the retry signal: load page one again.
+func writeSharePageStale(w http.ResponseWriter) {
+	writeError(w, http.StatusConflict, "share_cache_page_stale", "目录已刷新，请从第一页重新加载")
+}
+
+// syncShareRootAfterOpen fills the root's first screen after a live open and
+// records it. A partial open never downgrades an existing complete root; in
+// that case the rows are left untouched and the cached snapshot answers.
+func syncShareRootAfterOpen(ctx context.Context, deps Deps, client *pikpak.Client, uid int, shareID, passToken string, info pikpak.ShareInfo, isFav bool) ([]store.ShareCacheEntry, bool) {
+	openEntries := shareCacheEntriesFromFiles(ctx, deps, uid, shareID, "", info.Files)
+	trusted := shareOpenComplete(info)
+	if !trusted && shareCacheRootComplete(ctx, deps, uid, shareID) {
+		return openEntries, false
+	}
+	entries := openEntries
+	complete := trusted
+	nextToken := info.NextPageToken
+	pages := 1
+	switch {
+	case len(info.Files) == 0 && info.NextPageToken == "":
+		// Some PikPak responses omit the files array while still ending the
+		// page; read the listing rather than trusting an empty root.
+		entries = nil
+		pages = 0
+		if fetched, done, tok, n, err := fetchShareDirFirst(ctx, client, shareID, "", passToken, "", shareDirFirstPages); err != nil {
+			logShareCacheIssue(deps, "share cache: fetch opened root", err)
+		} else {
+			entries, complete, nextToken, pages = shareCacheEntriesFromFiles(ctx, deps, uid, shareID, "", fetched), done, tok, n
+		}
+	case !trusted:
+		if extra, done, tok, n, err := fetchShareDirFirst(ctx, client, shareID, "", passToken, info.NextPageToken, shareDirFirstPages-1); err != nil {
+			// Keep the open's own rows and let the queued task continue.
+			logShareCacheIssue(deps, "share cache: finish opened root", err)
+		} else {
+			entries = append(entries, shareCacheEntriesFromFiles(ctx, deps, uid, shareID, "", extra)...)
+			complete, nextToken, pages = done, tok, pages+n
+		}
+	}
+	if _, err := deps.Store.ReplaceShareCacheDir(ctx, uid, shareID, "", time.Now(), complete, entries); err != nil {
+		logShareCacheIssue(deps, "share cache: record opened root", err)
+	}
+	if !complete {
+		queueShareDirContinuation(deps, ctx, uid, shareID, "", isFav, entries,
+			store.CacheJobCheckpoint{PageToken: nextToken, PagesDone: pages, EntriesDone: len(entries)})
+	}
+	return entries, complete
 }
 
 // ensureShareCacheForFavorite queues the background indexer only for shares the

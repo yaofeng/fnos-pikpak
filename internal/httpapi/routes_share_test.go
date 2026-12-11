@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -778,9 +779,10 @@ func TestShareCacheFilesStaleDirNonFavoriteFetchesSynchronously(t *testing.T) {
 	}
 }
 
-// A cache hit is capped at 2000 rows, reports the full count, and says it was
-// truncated. Both the fresh and stale cache paths must do this.
-func TestShareCacheFilesCapsCacheHitAt2000(t *testing.T) {
+// A cache hit is one keyset page: at most 200 rows, the directory's full
+// total, a cursor, and truncated=true. Both the fresh and stale cache paths
+// must do this.
+func TestShareCacheFilesPagesCacheHits(t *testing.T) {
 	manyEntries := func(n int) []store.ShareCacheEntry {
 		out := make([]store.ShareCacheEntry, 0, n)
 		for i := 0; i < n; i++ {
@@ -790,17 +792,31 @@ func TestShareCacheFilesCapsCacheHitAt2000(t *testing.T) {
 		}
 		return out
 	}
-	check := func(t *testing.T, body map[string]any) {
+	check := func(t *testing.T, h http.Handler, shareID string) {
 		t.Helper()
+		rec, body := getJSON(t, h, "/api/share/files?share_id="+shareID, "1000")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("browse: %d %v", rec.Code, body)
+		}
 		items, _ := body["items"].([]any)
-		if len(items) != shareDirItemsLimit {
-			t.Fatalf("items = %d, want %d", len(items), shareDirItemsLimit)
+		next, _ := body["next_page_token"].(string)
+		if len(items) != shareCachePageSize {
+			t.Fatalf("items = %d, want %d", len(items), shareCachePageSize)
 		}
-		if body["total"] != float64(shareDirItemsLimit+1) {
-			t.Fatalf("total = %v, want %d", body["total"], shareDirItemsLimit+1)
+		if body["total"] != float64(shareCachePageSize+1) {
+			t.Fatalf("total = %v, want %d", body["total"], shareCachePageSize+1)
 		}
-		if body["truncated"] != true {
-			t.Fatalf("truncated = %v, want true", body["truncated"])
+		if body["truncated"] != true || next == "" {
+			t.Fatalf("truncated/token = %v/%q, want true and a token", body["truncated"], next)
+		}
+		// The cursor reaches the final row of the same snapshot.
+		rec, body = getJSON(t, h, "/api/share/files?share_id="+shareID+"&page_token="+url.QueryEscape(next), "1000")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("second page: %d %v", rec.Code, body)
+		}
+		items, _ = body["items"].([]any)
+		if len(items) != 1 || body["next_page_token"] != "" {
+			t.Fatalf("second page = %d items token=%v", len(items), body["next_page_token"])
 		}
 	}
 
@@ -809,15 +825,11 @@ func TestShareCacheFilesCapsCacheHitAt2000(t *testing.T) {
 		deps, st, _ := newShareCacheRouteDeps(t, up)
 		ctx := context.Background()
 		shareID := "share-cap-cache"
-		if _, err := st.ReplaceShareCacheDir(ctx, 1000, shareID, "", time.Now(), true, manyEntries(shareDirItemsLimit+1)); err != nil {
+		if _, err := st.ReplaceShareCacheDir(ctx, 1000, shareID, "", time.Now(), true, manyEntries(shareCachePageSize+1)); err != nil {
 			t.Fatalf("seed dir: %v", err)
 		}
 		h := NewMux(deps)
-		rec, body := getJSON(t, h, "/api/share/files?share_id="+shareID, "1000")
-		if rec.Code != http.StatusOK {
-			t.Fatalf("browse: %d %v", rec.Code, body)
-		}
-		check(t, body)
+		check(t, h, shareID)
 	})
 
 	t.Run("stale", func(t *testing.T) {
@@ -828,7 +840,7 @@ func TestShareCacheFilesCapsCacheHitAt2000(t *testing.T) {
 		if err != nil {
 			t.Fatalf("seed favorite: %v", err)
 		}
-		if _, err := st.ReplaceShareCacheDir(ctx, 1000, fav.ShareID, "", time.Now().Add(-25*time.Hour), true, manyEntries(shareDirItemsLimit+1)); err != nil {
+		if _, err := st.ReplaceShareCacheDir(ctx, 1000, fav.ShareID, "", time.Now().Add(-25*time.Hour), true, manyEntries(shareCachePageSize+1)); err != nil {
 			t.Fatalf("seed stale dir: %v", err)
 		}
 		// A failure attempt within the hour keeps the stale path from queuing a
@@ -839,11 +851,7 @@ func TestShareCacheFilesCapsCacheHitAt2000(t *testing.T) {
 			t.Fatalf("seed state: %v", err)
 		}
 		h := NewMux(deps)
-		rec, body := getJSON(t, h, "/api/share/files?share_id="+fav.ShareID, "1000")
-		if rec.Code != http.StatusOK {
-			t.Fatalf("browse: %d %v", rec.Code, body)
-		}
-		check(t, body)
+		check(t, h, fav.ShareID)
 	})
 }
 
@@ -1010,7 +1018,11 @@ func TestShareCacheFilesFetchesEveryPage(t *testing.T) {
 }
 
 // A listing that never ends stops at the 20-page cap and says it was truncated.
-func TestShareCacheFilesTruncatesAtThePageCap(t *testing.T) {
+// A directory that never ends is filled with exactly three upstream pages for
+// the first screen; the response is one 200-row page with a cursor and the
+// snapshot stays partial so the queue can finish it.
+func TestShareCacheFilesFillsFirstScreenOnly(t *testing.T) {
+	t.Setenv(shareCacheJobsEnv, "off")
 	up := newCacheUpstream(t, func(parent, page string) map[string]any {
 		files := make([]map[string]any, 0, 100)
 		for i := 0; i < 100; i++ {
@@ -1034,16 +1046,20 @@ func TestShareCacheFilesTruncatesAtThePageCap(t *testing.T) {
 		t.Fatalf("browse: %d %v", rec.Code, body)
 	}
 	_, afterList := up.counts()
-	if afterList-beforeList != shareDirFetchPages {
-		t.Fatalf("capped fetch listed %d pages, want %d", afterList-beforeList, shareDirFetchPages)
+	if afterList-beforeList != shareDirFirstPages {
+		t.Fatalf("first-screen fetch listed %d pages, want %d", afterList-beforeList, shareDirFirstPages)
 	}
 	items, _ := body["items"].([]any)
-	if len(items) != 2000 || body["total"] != float64(2000) || body["truncated"] != true {
-		t.Fatalf("capped response = total %v truncated %v items %d", body["total"], body["truncated"], len(items))
+	next, _ := body["next_page_token"].(string)
+	if len(items) != shareCachePageSize || next == "" {
+		t.Fatalf("first screen = %d items token=%q", len(items), next)
+	}
+	if body["total"] != float64(shareDirFirstPages*100) || body["truncated"] != true {
+		t.Fatalf("first screen = total %v truncated %v", body["total"], body["truncated"])
 	}
 	dir, rows, err := st.GetShareCacheDir(ctx, 1000, "share-cap", "")
-	if err != nil || dir.Complete || len(rows) != 2000 {
-		t.Fatalf("cached capped dir = %+v rows=%d err=%v", dir, len(rows), err)
+	if err != nil || dir.Complete || len(rows) != shareDirFirstPages*100 {
+		t.Fatalf("cached first screen = %+v rows=%d err=%v", dir, len(rows), err)
 	}
 }
 

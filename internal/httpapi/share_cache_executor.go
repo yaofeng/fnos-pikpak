@@ -68,15 +68,22 @@ func (c *shareCacheCrawler) runJob(ctx context.Context, shareCtx context.Context
 		return nil
 	}
 
-	fav, err := deps.Store.ShareFavoriteByShareID(ctx, job.UID, job.ShareID)
-	if errors.Is(err, store.ErrNotFound) {
-		// The favourite was deleted while the task waited; no late write may
-		// repopulate its cache.
-		c.cancelJob(deps, job)
-		return nil
-	}
-	if err != nil {
-		return c.failJob(deps, job, err, startedAt, job.Checkpoint, 0)
+	linkJob := job.Kind == store.CacheJobKindLink
+	var (
+		fav store.ShareFavorite
+		err error
+	)
+	if !linkJob {
+		fav, err = deps.Store.ShareFavoriteByShareID(ctx, job.UID, job.ShareID)
+		if errors.Is(err, store.ErrNotFound) {
+			// The favourite was deleted while the task waited; no late write may
+			// repopulate its cache.
+			c.cancelJob(deps, job)
+			return nil
+		}
+		if err != nil {
+			return c.failJob(deps, job, err, startedAt, job.Checkpoint, 0)
+		}
 	}
 
 	client, err := deps.Sessions.ClientForAccount(ctx, job.UID, "")
@@ -92,7 +99,7 @@ func (c *shareCacheCrawler) runJob(ctx context.Context, shareCtx context.Context
 	var opened *pikpak.ShareInfo
 	if !cached {
 		code := fav.PassCode
-		if code == "" {
+		if code == "" && fav.ID != 0 {
 			if saved, err := deps.Store.SharePassCode(ctx, job.UID, job.ShareID); err == nil {
 				code = saved
 			}
@@ -106,22 +113,26 @@ func (c *shareCacheCrawler) runJob(ctx context.Context, shareCtx context.Context
 			deps.ShareSessions.put(job.UID, acctID, job.ShareID, token, code, time.Now())
 		}
 		opened = &info
-		if info.Title != "" {
-			fav.Title = info.Title
+		// A link job has no favourite row to carry the share's metadata; the
+		// next open of the share refreshes it in place.
+		if !linkJob {
+			if info.Title != "" {
+				fav.Title = info.Title
+			}
+			if info.Owner != "" {
+				fav.OwnerName = info.Owner
+			}
+			_ = deps.Store.UpdateShareFavoriteMeta(ctx, job.UID, fav.ID, store.ShareFavoriteMeta{
+				OwnerName:      info.Owner,
+				OwnerAvatar:    info.Avatar,
+				ShareCreatedAt: info.CreatedAt,
+				ExpireAt:       info.ExpireAt,
+				// -1 means "leave the remembered totals alone": opening a share
+				// must not reset a previous crawl's count to zero.
+				FileCount: -1,
+				TotalSize: -1,
+			})
 		}
-		if info.Owner != "" {
-			fav.OwnerName = info.Owner
-		}
-		_ = deps.Store.UpdateShareFavoriteMeta(ctx, job.UID, fav.ID, store.ShareFavoriteMeta{
-			OwnerName:      info.Owner,
-			OwnerAvatar:    info.Avatar,
-			ShareCreatedAt: info.CreatedAt,
-			ExpireAt:       info.ExpireAt,
-			// -1 means "leave the remembered totals alone": opening a share
-			// must not reset a previous crawl's count to zero.
-			FileCount: -1,
-			TotalSize: -1,
-		})
 	}
 
 	// A complete, fresh directory needs no upstream call. Resume and refresh
@@ -131,6 +142,15 @@ func (c *shareCacheCrawler) runJob(ctx context.Context, shareCtx context.Context
 		if dirErr == nil && dir.Complete && shareCacheDirFresh(dir.FetchedAt, time.Now()) {
 			if err := deps.Store.FinishCacheJobNoop(ctx, job, startedAt, "skipped"); err != nil {
 				return err
+			}
+			// A first browse can complete the root before the favourite has
+			// ever been counted, and a remembered total is only trusted for a
+			// day. Count before expanding children so their swaps cannot race
+			// this recount.
+			if !linkJob && job.FolderID == "" && !shareFavoriteStatsFresh(fav.StatsAt, time.Now()) {
+				if err := deps.Store.RecalculateShareFavoriteStats(ctx, job.UID, job.ShareID); err != nil {
+					logShareCacheIssue(deps, "share cache: count totals after root skip", err)
+				}
 			}
 			c.expandChildren(deps, job, entries)
 			return nil
@@ -255,11 +275,14 @@ func (c *shareCacheCrawler) completeJob(ctx context.Context, shareCtx context.Co
 		p.FoldersDone++
 		p.EntriesDone = int64(cp.EntriesDone)
 	})
-	// Read the just-swapped rows from the store rather than only the current
-	// page: after a resume this job never saw the pages staged before it.
-	if _, entries, err := deps.Store.GetShareCacheDir(context.Background(), job.UID, job.ShareID, job.FolderID); err == nil {
-		c.expandChildren(deps, job, entries)
+	if job.Kind == store.CacheJobKindLink {
+		// A link-opened directory is indexed for browsing, not as the root of a
+		// whole-share crawl: expanding children would cache a share the user
+		// never saved.
+		return nil
 	}
+	// Settle the favourite totals before expanding children: a child swap that
+	// lands first would be counted twice if the root then recounted the cache.
 	if job.FolderID == "" {
 		// The root is where a crawl starts, so its completion is the point to
 		// rebuild the remembered total from the cache rather than trust a
@@ -270,6 +293,11 @@ func (c *shareCacheCrawler) completeJob(ctx context.Context, shareCtx context.Co
 	} else if err := deps.Store.AddShareFavoriteStats(context.Background(), job.UID, job.ShareID,
 		swap.NewFiles-swap.OldFiles, swap.NewSize-swap.OldSize); err != nil {
 		logShareCacheIssue(deps, "share cache: update favourite totals", err)
+	}
+	// Read the just-swapped rows from the store rather than only the current
+	// page: after a resume this job never saw the pages staged before it.
+	if _, entries, err := deps.Store.GetShareCacheDir(context.Background(), job.UID, job.ShareID, job.FolderID); err == nil {
+		c.expandChildren(deps, job, entries)
 	}
 	return nil
 }
