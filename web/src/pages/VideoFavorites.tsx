@@ -553,6 +553,7 @@ export default function VideoFavorites() {
                     }}
                     onPointerEnter={(e) =>
                       hover.enter(e, toFileItem(f), {
+                        layout: 'list',
                         thumb: `${basePath}/api/${thumbPath(f.file_id, f.share_id)}`,
                         share: f.share_title,
                       })

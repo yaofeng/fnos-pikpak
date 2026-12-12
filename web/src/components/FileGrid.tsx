@@ -62,8 +62,9 @@ export default function FileGrid({ items, selected, onSelect, onOpen, onMenu, on
           onDoubleClick={() => onOpen(f)}
           onContextMenu={(e) => onMenu(e, f)}
           onPointerEnter={(e) =>
+            // The icon view's card is text-only: no thumbnail is handed over.
             hover.enter(e, f, {
-              thumb: isFolder(f) ? undefined : thumbSrc?.(f),
+              layout: 'grid',
               ...(hoverInfo?.(f) ?? {}),
             })
           }
