@@ -49,20 +49,22 @@ describe('appendSharePage', () => {
 })
 
 describe('shareBadgeKind', () => {
-  test('a saved video keeps its star even when a copy also exists', () => {
-    expect(shareBadgeKind(true, true)).toBe('star')
+  test('已下载 wins over 已收藏 and 已转存', () => {
+    expect(shareBadgeKind(true, true, true)).toBe('downloaded')
+    expect(shareBadgeKind(true, false, false)).toBe('downloaded')
+  })
+
+  test('without a download a favourite keeps its star', () => {
+    expect(shareBadgeKind(false, true, true)).toBe('star')
+    expect(shareBadgeKind(false, true, false)).toBe('star')
   })
 
   test('a restored video without a favourite shows the check', () => {
-    expect(shareBadgeKind(true, false)).toBe('restored')
+    expect(shareBadgeKind(false, false, true)).toBe('restored')
   })
 
-  test('a favourite without a copy shows the star', () => {
-    expect(shareBadgeKind(false, true)).toBe('star')
-  })
-
-  test('neither flag shows nothing', () => {
-    expect(shareBadgeKind(false, false)).toBeNull()
+  test('no flag shows nothing', () => {
+    expect(shareBadgeKind(false, false, false)).toBeNull()
   })
 })
 

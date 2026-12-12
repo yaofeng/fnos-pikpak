@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from './api'
-import { downloadErrorMessage, queueDownloads } from './downloads'
+import { downloadErrorMessage, markActionLabel, markDownloads, queueDownloads } from './downloads'
 
 const post = vi.hoisted(() => vi.fn())
 
@@ -69,5 +69,38 @@ describe('downloadErrorMessage（en）', () => {
     expect(downloadErrorMessage(err, 'en')).toBe(
       'No default download folder is set. Pick one under Settings → Transfers.',
     )
+  })
+})
+
+describe('markDownloads', () => {
+  it('posts both identity shapes', async () => {
+    post.mockResolvedValue({ ok: true, updated: 2 })
+    await markDownloads(
+      [
+        { share_id: 'VO1', file_id: 'sf1', name: 'a.mp4', owner: 'alice' },
+        { copy_file_id: 'df1' },
+      ],
+      true,
+    )
+    expect(post).toHaveBeenCalledWith('download-history/mark', {
+      downloaded: true,
+      items: [
+        { share_id: 'VO1', file_id: 'sf1', name: 'a.mp4', owner: 'alice' },
+        { copy_file_id: 'df1' },
+      ],
+    })
+  })
+
+  it('says when the mark was cleared', async () => {
+    post.mockResolvedValue({ ok: true, updated: 1 })
+    await expect(markDownloads([{ copy_file_id: 'df1' }], false)).resolves.toBe('已标记为未下载')
+  })
+})
+
+describe('markActionLabel', () => {
+  it('picks 未下载 only when every item is downloaded', () => {
+    expect(markActionLabel([])).toBeNull()
+    expect(markActionLabel([{ downloaded: true }, { downloaded: true }])).toBe('标记为未下载')
+    expect(markActionLabel([{ downloaded: true }, {}])).toBe('标记为已下载')
   })
 })

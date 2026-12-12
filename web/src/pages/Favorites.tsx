@@ -20,6 +20,7 @@ import {
   BookmarkIcon,
   CheckIcon,
   DownloadIcon,
+  DownloadedIcon,
   FolderIcon,
   GlobeIcon,
   PlayIcon,
@@ -31,6 +32,7 @@ import {
   TrashIcon,
 } from '../components/icons'
 import { isFolder, previewMode, type FileItem } from '../files'
+import { markActionLabel, markDownloads } from '../downloads'
 import { openInIINA } from '../iina'
 import { seedShareSession, shareRequest } from '../shareSession'
 import {
@@ -118,9 +120,12 @@ type ShareFileURLs = {
 // The search route returns every favourite's hits when no share_id pins it to
 // one share. total and truncated describe a page cut short by the limit.
 
-// hitBadge marks the local state the index already knows about. 视频收藏 wins
-// over 已转存, matching the share browser's own badge.
+// hitBadge marks the local state the index already knows about. 已下载 wins
+// over 视频收藏 and 已转存, matching the share browser's own badge.
 function hitBadge(f: FileItem, t: (key: string) => string) {
+  if (f.downloaded) {
+    return { icon: <DownloadedIcon size={13} />, title: t('share.badge_downloaded'), kind: 'downloaded' as const }
+  }
   if (f.favorited) {
     return { icon: <StarIcon size={13} filled />, title: t('share.badge_star'), kind: 'star' as const }
   }
@@ -177,7 +182,7 @@ export default function Favorites() {
   const statusBusy = useRef(false)
   // hitAction names the search-row action in flight, so its button shows the
   // progress word and the rest stay disabled until it settles.
-  const [hitAction, setHitAction] = useState<'' | 'preview' | 'prepare' | 'restore' | 'favorite'>('')
+  const [hitAction, setHitAction] = useState<'' | 'preview' | 'prepare' | 'restore' | 'favorite' | 'mark'>('')
   // playing carries a signed stream for the built-in player; video preview
   // and 完整播放 both land here.
   const [playing, setPlaying] = useState<{ file_id: string; name: string; stream_url: string } | null>(null)
@@ -528,6 +533,33 @@ export default function Favorites() {
 
   // 收藏视频 saves the selected videos. A favourite share already holds its
   // sealed pass code, so the request leaves it out and the server reads it.
+  // 人工标记已下载 / 未下载 on search results; owner comes from the favourite
+  // rows the hits were searched across.
+  async function markHits(list: ShareSearchHit[]) {
+    if (list.length === 0) return
+    const downloaded = !list.every((h) => h.downloaded)
+    setHitAction('mark')
+    try {
+      const ownerOf = (shareID: string) =>
+        (items ?? []).find((row) => row.share_id === shareID)?.owner_name ?? ''
+      notify(
+        await markDownloads(
+          list.map((h) => ({ share_id: h.share_id, file_id: h.id, name: h.name, owner: ownerOf(h.share_id) })),
+          downloaded,
+          getLang(),
+        ),
+        'info',
+      )
+      const ids = new Set(list.map((h) => h.id))
+      setHits((prev) => (prev ? prev.map((row) => (ids.has(row.id) ? { ...row, downloaded } : row)) : prev))
+      clearHits()
+    } catch (err) {
+      if (!(err instanceof ApiError)) notifyError((err as Error).message)
+    } finally {
+      setHitAction('')
+    }
+  }
+
   async function favoriteHits(list: ShareSearchHit[]) {
     if (list.length === 0) return
     setHitAction('favorite')
@@ -666,6 +698,16 @@ export default function Favorites() {
             >
               <RestoreIcon />
               {t('share.restore')}
+            </button>
+            <button
+              className="btn-icon"
+              type="button"
+              disabled={pickedHits.length === 0 || hitAction !== ''}
+              onClick={() => void markHits(pickedHits)}
+              title={t('share.badge_downloaded')}
+            >
+              <DownloadedIcon />
+              {markActionLabel(pickedHits, getLang()) ?? t('download.mark_downloaded')}
             </button>
             <button
               className="btn-icon"

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { apiDelete, apiGet, apiGetQuiet, apiPost, basePath, ApiError } from '../api'
 import { accountLabel } from '../accounts'
 import { useAccounts } from '../AccountContext'
-import { downloadErrorMessage, queueDownloads, type DownloadItem } from '../downloads'
+import { downloadErrorMessage, markActionLabel, markDownloads, queueDownloads, type DownloadItem } from '../downloads'
 import { reopenKey, shouldSkipReopen } from '../reopen'
 import { iinaURL } from '../iina'
 import { waitForVideoJob } from '../videoPrepare'
@@ -30,6 +30,7 @@ import StatusBar from './StatusBar'
 import {
   CheckIcon,
   DownloadIcon,
+  DownloadedIcon,
   GridIcon,
   HomeIcon,
   ListIcon,
@@ -71,10 +72,12 @@ type Crumb = { id: string; name: string }
 
 export type ShareState = { title: string; passCode: string; protected: boolean; owner: string }
 
-// shareBadge marks the videos the app already knows. 已收藏 wins over
-// 已转存: see shareBadgeKind.
+// shareBadge marks the videos the app already knows. 已下载 wins over 已收藏
+// and 已转存: only one badge is drawn, see shareBadgeKind.
 function shareBadge(f: FileItem, t: (key: string) => string) {
-  switch (shareBadgeKind(Boolean(f.restored), Boolean(f.favorited))) {
+  switch (shareBadgeKind(Boolean(f.downloaded), Boolean(f.favorited), Boolean(f.restored))) {
+    case 'downloaded':
+      return { icon: <DownloadedIcon size={13} />, title: t('share.badge_downloaded'), kind: 'downloaded' as const }
     case 'star':
       return { icon: <StarIcon size={13} filled />, title: t('share.badge_star'), kind: 'star' as const }
     case 'restored':
@@ -741,12 +744,47 @@ export default function ShareBrowser({
         const job = await waitForVideoJob(started.job_id, {
           get: (id) => apiGet(`videos/jobs/${encodeURIComponent(id)}`),
         })
-        if (job.file_id) copies.push({ file_id: job.file_id, account_id: job.account_id ?? '' })
+        if (job.file_id)
+          copies.push({
+            file_id: job.file_id,
+            account_id: job.account_id ?? '',
+            share_id: shareId,
+            share_file_id: f.id,
+            share_name: f.name,
+            share_owner: owner,
+          })
       }
       notify(await queueDownloads(copies, lang), 'info')
       clearSelection()
     } catch (err) {
       if (!(err instanceof ApiError)) notifyError(downloadErrorMessage(err, lang))
+    } finally {
+      setBusy('')
+    }
+  }
+
+  // 人工标记已下载 / 未下载 acts on the share identity of the selected files;
+  // the server records or clears the history and the rows update in place.
+  async function markPicked(list: FileItem[]) {
+    const files = list.filter((f) => !isFolder(f))
+    if (files.length === 0) return
+    const downloaded = !files.every((f) => f.downloaded)
+    setBusy('mark')
+    try {
+      notify(
+        await markDownloads(
+          files.map((f) => ({ share_id: shareId, file_id: f.id, name: f.name, owner })),
+          downloaded,
+          lang,
+        ),
+        'info',
+      )
+      const ids = new Set(files.map((f) => f.id))
+      setItems((prev) => (prev ?? []).map((f) => (ids.has(f.id) ? { ...f, downloaded } : f)))
+      setHits((prev) => (prev ? prev.map((f) => (ids.has(f.id) ? { ...f, downloaded } : f)) : prev))
+      clearSelection()
+    } catch (err) {
+      if (!(err instanceof ApiError)) notifyError((err as Error).message)
     } finally {
       setBusy('')
     }
@@ -953,6 +991,16 @@ export default function ShareBrowser({
             >
               <DownloadIcon />
               {busy === 'download' ? t('vfav.preparing_download') : t('common.download')}
+            </button>
+            <button
+              className="btn-icon"
+              type="button"
+              disabled={pickedFiles.length === 0 || busy === 'mark'}
+              onClick={() => void markPicked(pickedFiles)}
+              title={t('share.badge_downloaded')}
+            >
+              <DownloadedIcon />
+              {markActionLabel(pickedFiles, lang) ?? t('download.mark_downloaded')}
             </button>
             <button
               className="btn-icon"

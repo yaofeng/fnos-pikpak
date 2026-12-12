@@ -17,7 +17,7 @@ type Props = {
   thumbSrc?: (f: FileItem) => string
   // badge draws a local status in the tile's bottom-left corner: a check for
   // 已转存, a star for a video in 视频收藏夹. The caller decides which one wins.
-  badge?: (f: FileItem) => { icon: ReactNode; title: string; kind: 'restored' | 'star' } | null
+  badge?: (f: FileItem) => { icon: ReactNode; title: string; kind: 'restored' | 'star' | 'downloaded' } | null
   // accountOf names the account a merged row came from, shown as muted small
   // text under the tile name. Merged pages pass it; single-account views omit.
   accountOf?: (f: FileItem) => string

@@ -20,6 +20,18 @@ function stroke(size: number): SVGProps<SVGSVGElement> {
   }
 }
 
+// DownloadedIcon is the 已下载 badge: a down arrow above a baseline, drawn in
+// the same 1.8px stroke as the rest of the set.
+export function DownloadedIcon({ size = 16 }: IconProps) {
+  return (
+    <svg {...stroke(size)}>
+      <path d="M12 4v11" />
+      <path d="m7 10 5 5 5-5" />
+      <path d="M5 20h14" />
+    </svg>
+  )
+}
+
 export function ChevronLeft({ size = 16 }: IconProps) {
   return (
     <svg {...stroke(size)}>
