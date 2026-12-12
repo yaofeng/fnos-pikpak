@@ -2,36 +2,36 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ApiError, apiGet, apiGetQuiet, basePath } from '../api'
 import type { FileItem } from '../files'
 import { getLang, makeT } from '../i18n'
+import { imageSourcePath, normalizeImageURLs, type ImageURLPayload, type ImageURLs } from '../imageSource'
 import { imageWindow } from '../shareSearch'
 import { notifyError } from '../toast'
 import { CloseIcon, DownloadIcon } from './icons'
 
-// ShareImageUrls is the share/file answer the overlay needs: the signed
-// stream for the <img> and the signed download for the header link. Images
-// are never handed to IINA, so direct_url is ignored even when present.
-type ShareImageUrls = {
-  file_id: string
-  name: string
-  mime: string
-  size: number
-  stream_url: string
-  download_url: string
+// cacheKey names one picture by source and account: a share id pins the
+// share's session, a drive file spends its row's own account. Two accounts
+// may serve the same file id, so the id alone is not unique.
+function cacheKey(f: FileItem, shareId?: string, accountOf?: (f: FileItem) => string | undefined): string {
+  return shareId ? `share:${shareId}|${f.id}` : `drive:${accountOf?.(f) ?? ''}|${f.id}`
 }
 
-// ImageViewer is the share browser's image overlay. It cycles through the
-// images among the rows the caller displays (a folder's rows, or the search
-// hits), fetching each one's signed URLs through share/file and caching them by
-// file id so stepping back is instant. Arrow keys and the side buttons wrap at
-// both ends; Escape or a click on the dark backdrop closes it. Clicks on the
-// header or the picture itself do not.
+// ImageViewer is the image overlay for share files and drive files. It cycles
+// through the images among the rows the caller displays (a folder's rows, or
+// the search hits), fetching each one's signed URLs through share/file or the
+// drive play route and caching them by source + account + file id so stepping
+// back is instant. Arrow keys and the side buttons wrap at both ends; Escape
+// or a click on the dark backdrop closes it. Clicks on the header or the
+// picture itself do not.
 export default function ImageViewer({
   shareId,
+  accountOf,
   items,
   startId,
   onClose,
   onSessionMissing,
 }: {
-  shareId: string
+  shareId?: string
+  // accountOf names the account that served a drive row; share rows ignore it.
+  accountOf?: (f: FileItem) => string | undefined
   items: FileItem[]
   startId: string
   onClose: () => void
@@ -51,35 +51,37 @@ export default function ImageViewer({
   // Loaded URLs and failures live in state so the picture paints as soon as
   // its fetch settles; inflight keeps a neighbour prefetch and a fast arrow
   // press from firing the same request twice.
-  const [urls, setUrls] = useState<Record<string, ShareImageUrls>>({})
+  const [urls, setUrls] = useState<Record<string, ImageURLs>>({})
   const [failures, setFailures] = useState<Record<string, true>>({})
   const inflight = useRef(new Set<string>())
   // brokenId records a stream that answered but failed to decode; stepping
   // away and back retries the <img>.
   const [brokenId, setBrokenId] = useState<string | null>(null)
 
-  const info = file ? urls[file.id] : undefined
-  const failed = Boolean(file && (failures[file.id] || brokenId === file.id))
+  const key = file ? cacheKey(file, shareId, accountOf) : ''
+  const info = file ? urls[key] : undefined
+  const failed = Boolean(file && (failures[key] || brokenId === key))
 
   const load = useCallback(
-    (fileID: string): Promise<void> => {
-      if (urls[fileID] || failures[fileID] || inflight.current.has(fileID)) return Promise.resolve()
-      inflight.current.add(fileID)
-      const path = `share/file?share_id=${encodeURIComponent(shareId)}&file_id=${encodeURIComponent(fileID)}`
+    (f: FileItem): Promise<void> => {
+      const at = cacheKey(f, shareId, accountOf)
+      if (urls[at] || failures[at] || inflight.current.has(at)) return Promise.resolve()
+      inflight.current.add(at)
+      const path = imageSourcePath({ shareId, account: accountOf?.(f) }, f.id)
       // A caller that can reseed the session gets a quiet first attempt, so
       // the expected miss raises no toast; every other caller keeps the api
       // layer's own reporting.
-      const first = onSessionMissing ? apiGetQuiet<ShareImageUrls>(path) : apiGet<ShareImageUrls>(path)
+      const first = onSessionMissing ? apiGetQuiet<ImageURLPayload>(path) : apiGet<ImageURLPayload>(path)
       return first
         .then((got) => {
-          setUrls((prev) => ({ ...prev, [fileID]: got }))
+          setUrls((prev) => ({ ...prev, [at]: normalizeImageURLs(got) }))
         })
         .catch(async (err) => {
           if (onSessionMissing && err instanceof ApiError && err.code === 'share_session_missing') {
             try {
               await onSessionMissing()
-              const got = await apiGet<ShareImageUrls>(path)
-              setUrls((prev) => ({ ...prev, [fileID]: got }))
+              const got = await apiGet<ImageURLPayload>(path)
+              setUrls((prev) => ({ ...prev, [at]: normalizeImageURLs(got) }))
               return
             } catch {
               // The reseed or the retry already raised its own toast.
@@ -92,30 +94,30 @@ export default function ImageViewer({
           }
           // The overlay shows its own line and stays open so the arrows keep
           // working.
-          setFailures((prev) => ({ ...prev, [fileID]: true }))
+          setFailures((prev) => ({ ...prev, [at]: true }))
         })
         .finally(() => {
-          inflight.current.delete(fileID)
+          inflight.current.delete(at)
         })
     },
-    [shareId, urls, failures, onSessionMissing],
+    [shareId, accountOf, urls, failures, onSessionMissing],
   )
 
   // The neighbours in arrow order, wrapping at both ends.
-  const neighborIds = useMemo(() => {
+  const neighborFiles = useMemo(() => {
     if (index < 0 || images.length < 2) return []
     const n = images.length
-    return [images[(index + 1) % n].id, images[(index - 1 + n) % n].id].filter((id) => id !== currentId)
+    return [images[(index + 1) % n], images[(index - 1 + n) % n]].filter((f) => f.id !== currentId)
   }, [images, index, currentId])
 
   // Load the current image, then its live neighbours: stepping either way is
   // then instant, and the neighbour rule matches the arrows' wraparound.
   useEffect(() => {
-    if (index < 0) return
-    void load(currentId).then(() => {
-      for (const id of neighborIds) void load(id)
+    if (!file) return
+    void load(file).then(() => {
+      for (const n of neighborFiles) void load(n)
     })
-  }, [index, currentId, neighborIds, load])
+  }, [index, currentId, file, neighborFiles, load])
 
   const step = useCallback(
     (delta: number) => {
@@ -208,7 +210,7 @@ export default function ImageViewer({
             src={`${basePath}${info.stream_url}`}
             alt={file.name}
             onClick={(e) => e.stopPropagation()}
-            onError={() => setBrokenId(file.id)}
+            onError={() => setBrokenId(key)}
           />
         )}
         {file && !info && !failed && <p className="muted">{t('player.loading')}</p>}
