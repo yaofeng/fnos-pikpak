@@ -42,10 +42,9 @@ func registerDownloadHistoryRoutes(mux *http.ServeMux, deps Deps) {
 		id, _ := fnos.IdentityFrom(r.Context())
 
 		var (
-			refs     []store.ShareDownloadRef
-			records  []store.ShareDownloadRecord
-			copyIDs  []string
-			byCopyID = map[string]string{} // copy id -> share identity's file id? kept for order
+			refs    []store.ShareDownloadRef
+			records []store.ShareDownloadRecord
+			copyIDs []string
 		)
 		for _, item := range body.Items {
 			shareID := strings.TrimSpace(item.ShareID)
@@ -90,8 +89,6 @@ func registerDownloadHistoryRoutes(mux *http.ServeMux, deps Deps) {
 				})
 			}
 		}
-		_ = byCopyID
-
 		distinct := make(map[store.ShareDownloadRef]bool, len(refs))
 		unique := refs[:0]
 		for _, ref := range refs {
