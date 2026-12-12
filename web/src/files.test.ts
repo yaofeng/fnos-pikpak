@@ -8,6 +8,7 @@ import {
   isImage,
   isVideo,
   mergeFolderRows,
+  openAction,
   previewMode,
   sortFiles,
   thumbPath,
@@ -245,6 +246,26 @@ describe('helpers', () => {
       expect(previewMode(file('3', 'a.bin'))).toBeNull()
       expect(previewMode(folder('4', 'dir'))).toBeNull()
       expect(previewMode(folder('5', 'album.JPG'))).toBeNull()
+    })
+  })
+
+  describe('openAction', () => {
+    test('文件夹优先返回 folder，即使名字像视频', () => {
+      expect(openAction(folder('d1', 'movie.mp4'))).toBe('folder')
+    })
+    test('视频按 category、mime、扩展名三种线索识别', () => {
+      expect(openAction(file('v1', 'a.bin', { category: 'VIDEO' }))).toBe('video')
+      expect(openAction(file('v2', 'a.bin', { mime_type: 'video/mp4' }))).toBe('video')
+      expect(openAction(file('v3', 'a.MKV'))).toBe('video')
+    })
+    test('图片按 category、mime、扩展名识别', () => {
+      expect(openAction(file('i1', 'a.bin', { category: 'IMAGE' }))).toBe('image')
+      expect(openAction(file('i2', 'a.bin', { mime_type: 'image/png' }))).toBe('image')
+      expect(openAction(file('i3', 'a.JPG'))).toBe('image')
+    })
+    test('其他文件返回 none', () => {
+      expect(openAction(file('x1', 'a.zip'))).toBe('none')
+      expect(openAction(file('x2', 'a.pdf'))).toBe('none')
     })
   })
 

@@ -183,6 +183,16 @@ export function previewMode(f: FileItem): 'video' | 'image' | null {
   return null
 }
 
+export type OpenAction = 'folder' | 'video' | 'image' | 'none'
+
+// openAction is the one double-click rule every file list follows: a folder
+// navigates, a video full-plays, an image previews, anything else does
+// nothing. previewMode still names what the share browser can preview.
+export function openAction(f: FileItem): OpenAction {
+  if (isFolder(f)) return 'folder'
+  return previewMode(f) ?? 'none'
+}
+
 export type FileKind = 'folder' | 'video' | 'audio' | 'image' | 'archive' | 'doc' | 'other'
 
 const videoExtensions = ['mkv', 'mp4', 'avi', 'mov', 'wmv', 'flv', 'webm', 'ts', 'm4v', 'mpg', 'mpeg']
