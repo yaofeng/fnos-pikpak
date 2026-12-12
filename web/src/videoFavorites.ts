@@ -26,11 +26,39 @@ export type VideoFavoriteGroup = { key: string; label: string; items: VideoFavor
 // from it, so it must never change; the UI translates it at render time.
 export const unknownShareKey = '未知分享'
 
+// ungroupedKey is the reserved group_label meaning "no group". It is stored
+// like any other label, so an old favourite with an empty group_label keeps
+// grouping by its sharing user — only an explicit choice lands here.
+export const ungroupedKey = '__ungrouped__'
+
 // groupLabelOf is the name a saved video shows under: the local label if one
 // was chosen, else the sharing user, else the share title, else 未知分享. The
 // server builds the same name.
 export function groupLabelOf(item: VideoFavorite): string {
-  return item.group_label.trim() || item.owner.trim() || item.share_title.trim() || unknownShareKey
+  const label = item.group_label.trim()
+  if (label === ungroupedKey) return ungroupedKey
+  return label || item.owner.trim() || item.share_title.trim() || unknownShareKey
+}
+
+// groupLabelText turns a group key into the text the interface shows: the two
+// reserved names are translated, every user-chosen name is shown as typed.
+export function groupLabelText(label: string, t: (key: string) => string): string {
+  if (label === ungroupedKey) return t('videoFavorites.ungrouped')
+  if (label === unknownShareKey) return t('videoFavorites.unknown_share')
+  return label
+}
+
+// groupNameFromInput maps the rename prompt's answer to the stored label: a
+// blank answer means Ungrouped, not "fall back to the share".
+export function groupNameFromInput(raw: string): string {
+  const name = raw.trim()
+  return name === '' ? ungroupedKey : name
+}
+
+// isReservedGroupName reports a typed reserved name, so the UI can refuse it
+// instead of silently writing a label it translates.
+export function isReservedGroupName(raw: string): boolean {
+  return raw.trim() === ungroupedKey
 }
 
 // groupKeyOf names the group a saved video sits in. It is built from the

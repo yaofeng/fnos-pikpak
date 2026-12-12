@@ -11,9 +11,12 @@ import { iinaURL } from '../iina'
 import { useFileSelection } from '../useFileSelection'
 import {
   groupKeyOf,
+  groupLabelText,
+  groupNameFromInput,
   groupVideoFavorites,
+  isReservedGroupName,
   selectedFileIDs,
-  unknownShareKey,
+  ungroupedKey,
   type VideoFavorite,
   type VideoFavoriteGroup,
 } from '../videoFavorites'
@@ -174,15 +177,49 @@ export default function VideoFavorites() {
   // Groups are local: renaming one labels every video in it, and dragging a
   // video between groups writes its label. PikPak knows nothing about either.
   async function renameGroup(group: VideoFavoriteGroup) {
-    const next = window.prompt(t('vfav.group_rename_prompt'), group.label)
+    // The ungrouped card starts empty so confirming it does not fold the
+    // whole group back into "derive from the share".
+    const next = window.prompt(
+      t('vfav.group_rename_prompt'),
+      group.label === ungroupedKey ? '' : group.label,
+    )
     if (next === null) return
-    const label = next.trim()
-    if (!label || label === group.label) return
+    if (isReservedGroupName(next)) {
+      notifyError(t('vfav.reserved_group_name'))
+      return
+    }
+    const label = groupNameFromInput(next)
+    if (label === group.label) return
     setBusy('group')
     try {
       await apiPatch('video-favorites/groups', { from_key: group.key, label })
       await load()
-      notify(t('vfav.group_renamed').replace('{label}', label), 'info')
+      notify(t('vfav.group_renamed').replace('{label}', groupLabelText(label, t)), 'info')
+    } catch (err) {
+      if (!(err instanceof ApiError)) notifyError((err as Error).message)
+    } finally {
+      setBusy('')
+    }
+  }
+
+  // 重命名分组 merges every picked video into one group: cross-group picks
+  // collapse, and a blank answer files them under 未分组.
+  async function renamePickedGroup() {
+    if (picked.length === 0) return
+    const raw = window.prompt(t('vfav.rename_group_prompt'), '')
+    if (raw === null) return
+    if (isReservedGroupName(raw)) {
+      notifyError(t('vfav.reserved_group_name'))
+      return
+    }
+    const target = groupNameFromInput(raw)
+    setBusy('group')
+    try {
+      for (const f of picked) await apiPatch(`video-favorites/${f.id}`, { group_label: target })
+      const ids = new Set(picked.map((f) => f.id))
+      setItems((prev) => (prev ?? []).map((f) => (ids.has(f.id) ? { ...f, group_label: target } : f)))
+      notify(t('vfav.group_renamed').replace('{label}', groupLabelText(target, t)), 'info')
+      clear()
     } catch (err) {
       if (!(err instanceof ApiError)) notifyError((err as Error).message)
     } finally {
@@ -275,6 +312,14 @@ export default function VideoFavorites() {
         <button type="button" disabled={!one || busy !== ''} onClick={() => one && void rename(one)}>
           {t('account.rename')}
         </button>
+        <button
+          type="button"
+          disabled={picked.length === 0 || busy !== ''}
+          onClick={() => void renamePickedGroup()}
+          title={t('vfav.rename_group_title')}
+        >
+          {t('vfav.rename_group')}
+        </button>
         <button type="button" className="danger" disabled={picked.length === 0 || busy !== ''} onClick={() => void remove(picked)}>
           <TrashIcon size={14} /> {t('vfav.remove_favorite')}
         </button>
@@ -327,7 +372,7 @@ export default function VideoFavorites() {
             }}
           >
             <h3 className="vgroup-head">
-              {group.label === unknownShareKey ? t('videoFavorites.unknown_share') : group.label}
+              {groupLabelText(group.label, t)}
               <span className="muted small">{t('vfav.group_count').replace('{n}', String(group.items.length))}</span>
               <button
                 type="button"
@@ -395,7 +440,7 @@ export default function VideoFavorites() {
                   }}
                 >
                   <td colSpan={4}>
-                    {group.label === unknownShareKey ? t('videoFavorites.unknown_share') : group.label}
+                    {groupLabelText(group.label, t)}
                     <span className="muted small"> · {t('vfav.group_count').replace('{n}', String(group.items.length))}</span>
                     <button
                       type="button"

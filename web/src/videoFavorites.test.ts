@@ -1,5 +1,16 @@
 import { describe, expect, test } from 'vitest'
-import { groupKeyOf, groupVideoFavorites, selectedFileIDs, type VideoFavorite } from './videoFavorites'
+import {
+  groupKeyOf,
+  groupLabelOf,
+  groupLabelText,
+  groupNameFromInput,
+  groupVideoFavorites,
+  isReservedGroupName,
+  selectedFileIDs,
+  ungroupedKey,
+  unknownShareKey,
+  type VideoFavorite,
+} from './videoFavorites'
 
 function fav(id: number, extra: Partial<VideoFavorite> = {}): VideoFavorite {
   return {
@@ -88,5 +99,31 @@ describe('local groups', () => {
     expect(groups).toHaveLength(1)
     expect(groups[0].label).toBe('bob')
     expect(groups[0].items.map((f) => f.id)).toEqual([3, 2, 1])
+  })
+})
+
+describe('group name helpers', () => {
+  test('empty group_label still falls back to the sharing user', () => {
+    expect(groupLabelOf(fav(1, { owner: 'alice', group_label: '' }))).toBe('alice')
+  })
+
+  test('the ungrouped sentinel does not fall back', () => {
+    expect(groupLabelOf(fav(1, { owner: 'alice', group_label: ungroupedKey }))).toBe(ungroupedKey)
+    expect(groupKeyOf(fav(1, { group_label: ungroupedKey }))).toBe('label:__ungrouped__')
+  })
+
+  test('groupLabelText translates the reserved labels only', () => {
+    const t = (key: string) =>
+      ({ 'videoFavorites.ungrouped': '未分组', 'videoFavorites.unknown_share': '未知分享' })[key] ?? key
+    expect(groupLabelText(ungroupedKey, t)).toBe('未分组')
+    expect(groupLabelText(unknownShareKey, t)).toBe('未知分享')
+    expect(groupLabelText('我的功夫片', t)).toBe('我的功夫片')
+  })
+
+  test('groupNameFromInput maps blank to ungrouped and trims names', () => {
+    expect(groupNameFromInput('  ')).toBe(ungroupedKey)
+    expect(groupNameFromInput(' 新分组 ')).toBe('新分组')
+    expect(isReservedGroupName(ungroupedKey)).toBe(true)
+    expect(isReservedGroupName('')).toBe(false)
   })
 })
