@@ -199,6 +199,15 @@ type shareCacheGenerationKey struct{}
 var (
 	errShareCacheCanceled = errors.New("share cache crawl canceled")
 	errShareCacheDeadline = errors.New("share cache crawl deadline")
+	// errShareCacheUserCanceled carries a clear/delete through the share
+	// context: the task must be retired, never recorded as an indexing failure.
+	errShareCacheUserCanceled = errors.New("share cache crawl canceled by user")
+	// errShareCacheStopped carries a worker shutdown: the task keeps its
+	// checkpoint and returns to the queue instead of losing progress.
+	errShareCacheStopped = errors.New("share cache crawler stopped")
+	// errShareCacheShareReleased marks the normal end of a share's last task;
+	// it retires the context, not the work.
+	errShareCacheShareReleased = errors.New("share cache share context released")
 )
 
 // shareCacheCheck distinguishes a user cancellation from a job's own budget.

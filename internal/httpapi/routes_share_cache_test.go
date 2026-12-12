@@ -425,7 +425,7 @@ func TestShareCacheClearOneShareKeepsOthers(t *testing.T) {
 
 	cancelled := false
 	crawler.mu.Lock()
-	crawler.cancels[shareCacheKey(1000, "VO1")] = func() { cancelled = true }
+	crawler.cancels[shareCacheKey(1000, "VO1")] = func(error) { cancelled = true }
 	crawler.mu.Unlock()
 
 	rec, body := deleteJSON(t, h, "/api/share-cache?share_id=VO1", "1000")

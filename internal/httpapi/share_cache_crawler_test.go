@@ -1,16 +1,19 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -833,6 +836,255 @@ func TestCacheExecutorCancelDiscardsStaging(t *testing.T) {
 	if _, _, err := st.GetShareCacheDir(ctx, 1000, "S1", ""); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("a canceled crawl wrote a directory: %v", err)
 	}
+	// A clear is not an indexing failure: nothing may surface on the share's
+	// state row.
+	if state, err := st.GetShareCacheState(ctx, 1000, "S1"); err == nil && (state.Error != "" || state.ErrorKind != "") {
+		t.Fatalf("canceled crawl recorded error %q/%q", state.ErrorKind, state.Error)
+	}
+}
+
+// claimStagedCacheJob seeds a favourite, enqueues and claims its root task and
+// stages one page, so the failure/cancellation paths have durable state to
+// preserve or discard.
+func claimStagedCacheJob(t *testing.T, st *store.Store, uid int, shareID string) (store.CacheJob, store.CacheJobCheckpoint) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := st.AddShareFavorite(ctx, uid, shareID, "测试", ""); err != nil {
+		t.Fatalf("favorite: %v", err)
+	}
+	if _, err := st.EnqueueCacheJob(ctx, store.CacheJob{UID: uid, ShareID: shareID, Priority: 0}); err != nil {
+		t.Fatalf("enqueue: %v", err)
+	}
+	job, ok, err := st.ClaimCacheJob(ctx, 0, time.Now(), shareCacheJobLease)
+	if err != nil || !ok {
+		t.Fatalf("claim: ok=%v err=%v", ok, err)
+	}
+	cp := store.CacheJobCheckpoint{PageToken: "p2", PagesDone: 1, EntriesDone: 1}
+	if err := st.StageCacheJobPage(ctx, job, []store.ShareCacheEntry{
+		{ID: "f1", ParentID: "", Name: "a.bin", Kind: "drive#file", Size: 1},
+	}, cp); err != nil {
+		t.Fatalf("stage: %v", err)
+	}
+	return job, cp
+}
+
+// A worker shutdown is not an indexing failure: the task goes back to pending
+// with its checkpoint and staging, ready for the next process to resume.
+func TestFailJobReleasesOnShutdownInsteadOfRecordingFailure(t *testing.T) {
+	up := newCacheUpstream(t, cacheTreeAnswer)
+	deps, st := newCrawlerTestDeps(t, up.srv.URL)
+	ctx := context.Background()
+	c := newShareCacheCrawler()
+	c.mu.Lock()
+	c.store = st
+	c.mu.Unlock()
+
+	job, cp := claimStagedCacheJob(t, st, 1000, "S1")
+	shareCtx, cancel := context.WithCancelCause(context.Background())
+	cancel(errShareCacheStopped)
+	if err := c.failJob(ctx, shareCtx, deps, job, errors.New("boom"), time.Now(), cp, 1); err != nil {
+		t.Fatalf("failJob: %v", err)
+	}
+
+	after, err := st.CacheJobByID(ctx, job.ID)
+	if err != nil {
+		t.Fatalf("job: %v", err)
+	}
+	if after.State != store.CacheJobPending {
+		t.Fatalf("state = %s, want pending after shutdown", after.State)
+	}
+	if after.Checkpoint.PageToken != "p2" || after.Checkpoint.PagesDone != 1 {
+		t.Fatalf("checkpoint = %+v, want the staged first page", after.Checkpoint)
+	}
+	if n, err := st.CacheJobStageCount(ctx, job.ID); err != nil || n != 1 {
+		t.Fatalf("staged rows = %d err=%v, want 1 preserved", n, err)
+	}
+	if state, err := st.GetShareCacheState(ctx, 1000, "S1"); err == nil && (state.Error != "" || state.ErrorKind != "") {
+		t.Fatalf("shutdown recorded failure %q/%q", state.ErrorKind, state.Error)
+	}
+}
+
+// A user clear retires the task and its staging without recording a failure.
+func TestFailJobCancelsOnUserClear(t *testing.T) {
+	up := newCacheUpstream(t, cacheTreeAnswer)
+	deps, st := newCrawlerTestDeps(t, up.srv.URL)
+	ctx := context.Background()
+	c := newShareCacheCrawler()
+	c.mu.Lock()
+	c.store = st
+	c.mu.Unlock()
+
+	job, cp := claimStagedCacheJob(t, st, 1000, "S1")
+	shareCtx, cancel := context.WithCancelCause(context.Background())
+	cancel(errShareCacheUserCanceled)
+	if err := c.failJob(ctx, shareCtx, deps, job, errors.New("boom"), time.Now(), cp, 1); err != nil {
+		t.Fatalf("failJob: %v", err)
+	}
+
+	after, err := st.CacheJobByID(ctx, job.ID)
+	if err != nil {
+		t.Fatalf("job: %v", err)
+	}
+	if after.State != store.CacheJobCanceled {
+		t.Fatalf("state = %s, want canceled", after.State)
+	}
+	if n, err := st.CacheJobStageCount(ctx, job.ID); err != nil || n != 0 {
+		t.Fatalf("staged rows = %d err=%v, want 0", n, err)
+	}
+	if state, err := st.GetShareCacheState(ctx, 1000, "S1"); err == nil && (state.Error != "" || state.ErrorKind != "") {
+		t.Fatalf("user clear recorded failure %q/%q", state.ErrorKind, state.Error)
+	}
+}
+
+// A real failure still lands on the job and the share state, and now leaves a
+// structured log line: the database used to be the only explanation.
+func TestFailJobRecordsRealFailureAndLogsIt(t *testing.T) {
+	up := newCacheUpstream(t, cacheTreeAnswer)
+	deps, st := newCrawlerTestDeps(t, up.srv.URL)
+	ctx := context.Background()
+	var logBuf bytes.Buffer
+	deps.Logger = slog.New(slog.NewTextHandler(&logBuf, nil))
+	c := newShareCacheCrawler()
+	c.mu.Lock()
+	c.store = st
+	c.mu.Unlock()
+
+	job, cp := claimStagedCacheJob(t, st, 1000, "S1")
+	cause := &pikpak.TransportError{Err: io.ErrUnexpectedEOF}
+	if err := c.failJob(ctx, context.Background(), deps, job, cause, time.Now(), cp, 1); err != nil {
+		t.Fatalf("failJob: %v", err)
+	}
+
+	after, err := st.CacheJobByID(ctx, job.ID)
+	if err != nil {
+		t.Fatalf("job: %v", err)
+	}
+	if after.LastError == "" || after.LastErrorKind != string(shareCacheFailNetwork) {
+		t.Fatalf("job error = %q/%q, want network", after.LastErrorKind, after.LastError)
+	}
+	if n, err := st.CacheJobStageCount(ctx, job.ID); err != nil || n != 0 {
+		t.Fatalf("staged rows = %d err=%v, want 0", n, err)
+	}
+	state, err := st.GetShareCacheState(ctx, 1000, "S1")
+	if err != nil {
+		t.Fatalf("state: %v", err)
+	}
+	if state.ErrorKind != string(shareCacheFailNetwork) || state.Error == "" {
+		t.Fatalf("state error = %q/%q, want network", state.ErrorKind, state.Error)
+	}
+	logged := logBuf.String()
+	if !strings.Contains(logged, "job_id=") || !strings.Contains(logged, "error_kind=network") {
+		t.Fatalf("failure log = %q, want job_id and error_kind", logged)
+	}
+}
+
+// Stopping the worker mid-page must keep the committed checkpoint: the next
+// process resumes at page two instead of re-listing page one, and the
+// interruption is not recorded as a failure.
+func TestCacheExecutorShutdownKeepsCheckpoint(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	var mu sync.Mutex
+	var listed []string
+	up := newCacheUpstream(t, cacheTreeAnswer)
+	up.setBefore(func(shareID, parent, page string) {
+		mu.Lock()
+		listed = append(listed, parent+"/"+page)
+		mu.Unlock()
+		if parent == "" && page == "p2" {
+			once.Do(func() { close(entered) })
+			<-release
+		}
+	})
+	deps, st := newCrawlerTestDeps(t, up.srv.URL)
+	ctx := context.Background()
+	if _, err := st.AddShareFavorite(ctx, 1000, "S1", "停机", ""); err != nil {
+		t.Fatalf("favorite: %v", err)
+	}
+	c := newShareCacheCrawler()
+	deps.ShareCache = c
+	c.Start(deps)
+	c.Ensure(deps, 1000, "S1", true)
+
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the crawl never reached page two")
+	}
+
+	stopped := make(chan struct{})
+	go func() {
+		c.Stop()
+		close(stopped)
+	}()
+	// Wait until the cancellation reached the executor and the task was
+	// released, then let the blocked test handler finish.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		job, err := st.CacheJobByID(ctx, activeRootJobID(t, st, 1000, "S1"))
+		if err == nil && job.State == store.CacheJobPending {
+			break
+		}
+		if time.Now().After(deadline) {
+			close(release)
+			t.Fatal("the stopped task was never released")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	close(release)
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Stop did not return")
+	}
+
+	jobs, err := st.ListActiveCacheJobs(ctx, 1000, "S1")
+	if err != nil {
+		t.Fatalf("jobs: %v", err)
+	}
+	if len(jobs) != 1 {
+		t.Fatalf("active jobs = %d, want the released root", len(jobs))
+	}
+	if jobs[0].State != store.CacheJobPending || jobs[0].Checkpoint.PagesDone != 1 || jobs[0].Checkpoint.PageToken != "p2" {
+		t.Fatalf("released job = %s %+v, want pending after page one", jobs[0].State, jobs[0].Checkpoint)
+	}
+	if state, err := st.GetShareCacheState(ctx, 1000, "S1"); err == nil && state.Error != "" {
+		t.Fatalf("shutdown recorded error %q", state.Error)
+	}
+
+	// A fresh process picks the task up and continues from page two.
+	c2 := newShareCacheCrawler()
+	deps.ShareCache = c2
+	c2.Start(deps)
+	t.Cleanup(c2.Stop)
+	waitForCrawlerIdle(t, c2, deps, 1000, "S1")
+
+	mu.Lock()
+	pageOne, pages := 0, fmt.Sprintf("%v", listed)
+	for _, call := range listed {
+		if call == "/" {
+			pageOne++
+		}
+	}
+	mu.Unlock()
+	if pageOne != 1 {
+		t.Fatalf("page one listed %d times, want 1 (resume must start at page two); pages %s", pageOne, pages)
+	}
+	dir, rows, err := st.GetShareCacheDir(ctx, 1000, "S1", "")
+	if err != nil || !dir.Complete || len(rows) != 3 {
+		t.Fatalf("root after resume = complete %v rows %d err %v, want complete/3", dir.Complete, len(rows), err)
+	}
+}
+
+// activeRootJobID returns the id of the share's active root task.
+func activeRootJobID(t *testing.T, st *store.Store, uid int, shareID string) int64 {
+	t.Helper()
+	jobs, err := st.ListActiveCacheJobs(context.Background(), uid, shareID)
+	if err != nil || len(jobs) == 0 {
+		t.Fatalf("active jobs: %v %d", err, len(jobs))
+	}
+	return jobs[0].ID
 }
 
 // The rollback switch stops the queue without touching the synchronous path.

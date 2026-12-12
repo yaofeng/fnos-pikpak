@@ -136,7 +136,7 @@ type shareCacheCrawler struct {
 	// checkpoint. cancels mirrors the cancel half for the tests that observe
 	// cancellation directly.
 	shareCtxs map[string]context.Context
-	cancels   map[string]context.CancelFunc
+	cancels   map[string]context.CancelCauseFunc
 	// shareActive counts the executors currently running for a share, so the
 	// share context and progress row are only dropped when the last one ends.
 	shareActive map[string]int
@@ -146,7 +146,7 @@ type shareCacheCrawler struct {
 
 	started bool
 	root    context.Context
-	stop    context.CancelFunc
+	stop    context.CancelCauseFunc
 	wg      sync.WaitGroup
 	notify  chan struct{}
 
@@ -168,7 +168,7 @@ func newShareCacheCrawler() *shareCacheCrawler {
 		progress:    map[string]shareCacheProgress{},
 		generations: map[int]int64{},
 		shareCtxs:   map[string]context.Context{},
-		cancels:     map[string]context.CancelFunc{},
+		cancels:     map[string]context.CancelCauseFunc{},
 		shareActive: map[string]int{},
 		reruns:      map[int64]string{},
 		root:        context.Background(),
@@ -206,7 +206,7 @@ func (c *shareCacheCrawler) Start(deps Deps) {
 	}
 	c.started = true
 	c.store = deps.Store
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancelCause(context.Background())
 	c.root = ctx
 	c.stop = cancel
 	workers := shareCacheWorkers
@@ -472,10 +472,10 @@ func (c *shareCacheCrawler) auditDueDirs(ctx context.Context, deps Deps, now tim
 func (c *shareCacheCrawler) Stop() {
 	c.mu.Lock()
 	if c.stop != nil {
-		c.stop()
+		c.stop(errShareCacheStopped)
 	}
 	for key, cancel := range c.cancels {
-		cancel()
+		cancel(errShareCacheStopped)
 		delete(c.cancels, key)
 		delete(c.shareCtxs, key)
 	}
@@ -608,7 +608,7 @@ func (c *shareCacheCrawler) shareContext(parent context.Context, uid int, shareI
 			return ctx
 		}
 	}
-	ctx, cancel := context.WithCancel(parent)
+	ctx, cancel := context.WithCancelCause(parent)
 	c.shareCtxs[key] = ctx
 	c.cancels[key] = cancel
 	return ctx
@@ -638,7 +638,7 @@ func (c *shareCacheCrawler) releaseShare(uid int, shareID string) {
 	}
 	c.mu.Lock()
 	if cancel, ok := c.cancels[key]; ok {
-		cancel()
+		cancel(errShareCacheShareReleased)
 		delete(c.cancels, key)
 	}
 	delete(c.shareCtxs, key)
@@ -929,7 +929,7 @@ func (c *shareCacheCrawler) enqueueSeeded(deps Deps, job store.CacheJob, entries
 		c.store = deps.Store
 	}
 	if _, ok := c.cancels[key]; !ok {
-		ctx, cancel := context.WithCancel(c.root)
+		ctx, cancel := context.WithCancelCause(c.root)
 		c.shareCtxs[key] = ctx
 		c.cancels[key] = cancel
 	}
@@ -958,7 +958,7 @@ func (c *shareCacheCrawler) CancelShare(uid int, shareID string) {
 	key := shareCacheKey(uid, shareID)
 	c.mu.Lock()
 	if cancel, ok := c.cancels[key]; ok {
-		cancel()
+		cancel(errShareCacheUserCanceled)
 	}
 	store := c.store
 	c.mu.Unlock()
@@ -980,7 +980,7 @@ func (c *shareCacheCrawler) CancelUser(uid int) {
 	store := c.store
 	for key, cancel := range c.cancels {
 		if strings.HasPrefix(key, prefix) {
-			cancel()
+			cancel(errShareCacheUserCanceled)
 			delete(c.cancels, key)
 			delete(c.shareCtxs, key)
 		}
