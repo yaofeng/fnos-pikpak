@@ -22,6 +22,7 @@ function item(overrides: Partial<CacheStatusItem> = {}): CacheStatusItem {
     crawling: false,
     folders_done: 0,
     entries_done: 0,
+    last_failure_run_id: 0,
     ...overrides,
   }
 }
