@@ -681,6 +681,11 @@ const messages: Record<string, Entry> = {
     en: 'Group name (this device only)',
   },
   'vfav.group_renamed': { 'zh-CN': '分组已改为「{label}」', en: 'Group renamed to "{label}"' },
+  'vfav.drag_group_title': { 'zh-CN': '拖到分组卡片上松开', en: 'Drop on a group card' },
+  'vfav.moved_count': {
+    'zh-CN': '已把 {n} 个视频移到「{target}」',
+    en: 'Moved {n} video(s) to "{target}"',
+  },
   'vfav.moved_to': {
     'zh-CN': '「{name}」已移到「{target}」',
     en: '"{name}" moved to "{target}"',

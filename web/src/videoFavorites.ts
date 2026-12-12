@@ -22,15 +22,47 @@ export type VideoFavorite = {
 
 export type VideoFavoriteGroup = { key: string; label: string; items: VideoFavorite[] }
 
+// GroupCard is one tile in the drag dock: a group and how many videos sit in
+// it.
+export type GroupCard = { key: string; label: string; count: number }
+
 // unknownShareKey is the stable fallback label — the server builds group keys
 // from it, so it must never change; the UI translates it at render time.
 export const unknownShareKey = '未知分享'
+
+// ungroupedKey is the reserved group_label meaning "no group". It is stored
+// like any other label, so an old favourite with an empty group_label keeps
+// grouping by its sharing user — only an explicit choice lands here.
+export const ungroupedKey = '__ungrouped__'
 
 // groupLabelOf is the name a saved video shows under: the local label if one
 // was chosen, else the sharing user, else the share title, else 未知分享. The
 // server builds the same name.
 export function groupLabelOf(item: VideoFavorite): string {
-  return item.group_label.trim() || item.owner.trim() || item.share_title.trim() || unknownShareKey
+  const label = item.group_label.trim()
+  if (label === ungroupedKey) return ungroupedKey
+  return label || item.owner.trim() || item.share_title.trim() || unknownShareKey
+}
+
+// groupLabelText turns a group key into the text the interface shows: the two
+// reserved names are translated, every user-chosen name is shown as typed.
+export function groupLabelText(label: string, t: (key: string) => string): string {
+  if (label === ungroupedKey) return t('videoFavorites.ungrouped')
+  if (label === unknownShareKey) return t('videoFavorites.unknown_share')
+  return label
+}
+
+// groupNameFromInput maps the rename prompt's answer to the stored label: a
+// blank answer means Ungrouped, not "fall back to the share".
+export function groupNameFromInput(raw: string): string {
+  const name = raw.trim()
+  return name === '' ? ungroupedKey : name
+}
+
+// isReservedGroupName reports a typed reserved name, so the UI can refuse it
+// instead of silently writing a label it translates.
+export function isReservedGroupName(raw: string): boolean {
+  return raw.trim() === ungroupedKey
 }
 
 // groupKeyOf names the group a saved video sits in. It is built from the
@@ -55,9 +87,29 @@ export function groupVideoFavorites(items: VideoFavorite[]): VideoFavoriteGroup[
     group.items.push(item)
   }
   for (const group of groups) {
-    group.items.sort((a, b) => (a.created_at < b.created_at ? 1 : a.created_at > b.created_at ? -1 : 0))
+    // Order by the name the person sees (the edited favourite name first), not
+    // by when the video was saved: dragging no longer means sorting.
+    const nameOf = (f: VideoFavorite) => f.display_name.trim() || f.name
+    group.items.sort((a, b) => nameOf(a).localeCompare(nameOf(b), 'zh-CN'))
   }
   return groups
+}
+
+// groupCards lists every current group plus a 未分组 card, which is always
+// present even when empty so a video can always be dragged there.
+export function groupCards(items: VideoFavorite[]): GroupCard[] {
+  const groups = groupVideoFavorites(items)
+  const cards = groups.map((g) => ({ key: g.key, label: g.label, count: g.items.length }))
+  if (!groups.some((g) => g.label === ungroupedKey)) {
+    cards.push({ key: 'label:' + ungroupedKey, label: ungroupedKey, count: 0 })
+  }
+  return cards
+}
+
+// dragFavorites is what a drag carries: the whole selection when the dragged
+// video is part of it, otherwise just that video.
+export function dragFavorites(f: VideoFavorite, picked: VideoFavorite[]): VideoFavorite[] {
+  return picked.some((p) => p.id === f.id) ? picked : [f]
 }
 
 // FileGrid keys its tiles by file id, while the page selects favourites by
