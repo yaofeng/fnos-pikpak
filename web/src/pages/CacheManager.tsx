@@ -7,7 +7,6 @@ import { formatSize } from '../files'
 import { getLang, makeT } from '../i18n'
 import { reportCacheAlerts } from '../cacheAlerts'
 import {
-  cacheStatusKey,
   cacheUpdatedAt,
   cacheUsagePercent,
   canCleanLegacyCache,
@@ -19,6 +18,7 @@ import {
   type CacheUsage,
 } from '../settings'
 import { notify, notifyError } from '../toast'
+import CacheStatusCell from './CacheStatusCell'
 
 // CacheManager is the settings subpage at /settings/cache. It lists one row
 // per share that is favorited or has cached rows — imported cache can outlive
@@ -276,86 +276,64 @@ export default function CacheManager() {
       ) : items.length === 0 ? (
         <p className="muted">{t('cache.empty')}</p>
       ) : (
-        <table className="table">
-          <thead>
-            <tr>
-              <th>{t('cache.th_title')}</th>
-              <th>{t('cache.th_updated')}</th>
-              <th>{t('cache.dirs')}</th>
-              <th>{t('cache.entries')}</th>
-              <th>{t('cache.th_status')}</th>
-              <th>{t('cache.th_actions')}</th>
-            </tr>
-          </thead>
-          <tbody>
-            {items.map((item) => {
-              const name = item.share_title || item.share_id
-              const statusKey = cacheStatusKey(item)
-              return (
-                <tr key={item.share_id}>
-                  <td>
-                    <span>{name}</span>
-                    {!item.favorited && <span className="cache-tag">{t('cache.not_favorited')}</span>}
-                    {item.owner ? <div className="muted small">{item.owner}</div> : null}
-                  </td>
-                  <td className="muted small">
-                    {cacheUpdatedAt(item) ? dateText(cacheUpdatedAt(item)) : t('cache.never')}
-                  </td>
-                  <td className="mono">{item.dirs.toLocaleString()}</td>
-                  <td className="mono">{item.entries.toLocaleString()}</td>
-                  <td className="small">
-                    {statusKey === 'cache.indexing' ? (
-                      <span className="muted">
-                        {t('cache.indexing')
-                          .replace('{folders}', String(item.folders_done))
-                          .replace('{entries}', String(item.entries_done))}
-                      </span>
-                    ) : statusKey === 'cache.status_error' ? (
-                      <>
-                        <span className="cache-error">
-                          {t('cache.status_error').replace('{error}', item.error)}
-                        </span>
-                        {item.next_retry_at ? (
-                          <div className="muted small">
-                            {t('cache.retry_at').replace('{time}', dateText(item.next_retry_at))}
-                          </div>
-                        ) : null}
-                      </>
-                    ) : statusKey === 'cache.status_partial' ? (
-                      <span className="cache-partial">{t('cache.status_partial')}</span>
-                    ) : (
-                      <span className="muted">{t(statusKey)}</span>
-                    )}
-                  </td>
-                  <td>
-                    <div className="actions">
-                      <button
-                        className="icon-btn"
-                        type="button"
-                        disabled={item.crawling || !item.favorited || busy !== ''}
-                        title={item.favorited ? t('cache.refresh_title') : t('cache.not_favorited')}
-                        aria-label={t('cache.refresh_title')}
-                        onClick={() => setAsk(item)}
-                      >
-                        <RefreshIcon />
-                      </button>
-                      <button
-                        className="icon-btn"
-                        type="button"
-                        disabled={busy !== ''}
-                        title={t('cache.clear_one_title')}
-                        aria-label={t('cache.clear_one_title')}
-                        onClick={() => void clear(item)}
-                      >
-                        <TrashIcon />
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              )
-            })}
-          </tbody>
-        </table>
+        <div className="cache-table-wrap">
+          <table className="table cache-table">
+            <thead>
+              <tr>
+                <th>{t('cache.th_title')}</th>
+                <th>{t('cache.th_updated')}</th>
+                <th>{t('cache.dirs')}</th>
+                <th>{t('cache.entries')}</th>
+                <th className="cache-status-col">{t('cache.th_status')}</th>
+                <th>{t('cache.th_actions')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {items.map((item) => {
+                const name = item.share_title || item.share_id
+                return (
+                  <tr key={item.share_id}>
+                    <td>
+                      <span>{name}</span>
+                      {!item.favorited && <span className="cache-tag">{t('cache.not_favorited')}</span>}
+                      {item.owner ? <div className="muted small">{item.owner}</div> : null}
+                    </td>
+                    <td className="muted small">
+                      {cacheUpdatedAt(item) ? dateText(cacheUpdatedAt(item)) : t('cache.never')}
+                    </td>
+                    <td className="mono">{item.dirs.toLocaleString()}</td>
+                    <td className="mono">{item.entries.toLocaleString()}</td>
+                    <CacheStatusCell item={item} />
+                    <td>
+                      <div className="actions">
+                        <button
+                          className="icon-btn"
+                          type="button"
+                          disabled={item.crawling || !item.favorited || busy !== ''}
+                          title={item.favorited ? t('cache.refresh_title') : t('cache.not_favorited')}
+                          aria-label={t('cache.refresh_title')}
+                          onClick={() => setAsk(item)}
+                        >
+                          <RefreshIcon />
+                        </button>
+                        <button
+                          className="icon-btn"
+                          type="button"
+                          disabled={busy !== ''}
+                          title={t('cache.clear_one_title')}
+                          aria-label={t('cache.clear_one_title')}
+                          onClick={() => void clear(item)}
+                        >
+                          <TrashIcon />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
       )}
       {ask && (
         <div className="modal-backdrop" onClick={() => setAsk(null)}>
