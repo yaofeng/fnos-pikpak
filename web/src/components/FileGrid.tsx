@@ -1,6 +1,7 @@
 import { useState, type MouseEvent, type ReactNode } from 'react'
 import { formatSize, isFolder, type FileItem } from '../files'
 import { FileIcon } from './icons'
+import { useFileHoverCard, type HoverInfo } from './FileHoverCard'
 
 type Props = {
   items: FileItem[]
@@ -24,14 +25,18 @@ type Props = {
   // accountOf names the account a merged row came from, shown as muted small
   // text under the tile name. Merged pages pass it; single-account views omit.
   accountOf?: (f: FileItem) => string
+  // hoverInfo adds the account, share or path context the hover card shows.
+  hoverInfo?: (f: FileItem) => HoverInfo | undefined
 }
 
 // FileGrid is the icon view of the Finder: no card around each item, the name
 // highlighted when selected, and a single click selecting instead of a
 // checkbox.
-export default function FileGrid({ items, selected, onSelect, onOpen, onMenu, onDragStart, onDragEnd, onDropOn, thumbSrc, badge, accountOf }: Props) {
+export default function FileGrid({ items, selected, onSelect, onOpen, onMenu, onDragStart, onDragEnd, onDropOn, thumbSrc, badge, accountOf, hoverInfo }: Props) {
   const [failed, setFailed] = useState<Set<string>>(() => new Set())
+  const hover = useFileHoverCard()
   return (
+    <>
     <div className="file-grid" role="listbox" aria-multiselectable="true">
       {items.map((f, index) => {
         const mark = badge?.(f)
@@ -56,6 +61,13 @@ export default function FileGrid({ items, selected, onSelect, onOpen, onMenu, on
           onClick={(e) => onSelect(index, e)}
           onDoubleClick={() => onOpen(f)}
           onContextMenu={(e) => onMenu(e, f)}
+          onPointerEnter={(e) =>
+            hover.enter(e, f, {
+              thumb: isFolder(f) ? undefined : thumbSrc?.(f),
+              ...(hoverInfo?.(f) ?? {}),
+            })
+          }
+          onPointerLeave={hover.leave}
         >
           <div className="tile-icon">
             {thumbSrc && !isFolder(f) && !failed.has(f.id) ? (
@@ -93,5 +105,7 @@ export default function FileGrid({ items, selected, onSelect, onOpen, onMenu, on
         )
       })}
     </div>
+    {hover.card}
+    </>
   )
 }

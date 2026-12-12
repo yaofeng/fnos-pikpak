@@ -3,6 +3,7 @@ import { dateText } from '../dates'
 import { formatSize, isFolder, type FileItem } from '../files'
 import { getLang, makeT } from '../i18n'
 import { FileIcon } from './icons'
+import { useFileHoverCard, type HoverInfo } from './FileHoverCard'
 
 type Props = {
   items: FileItem[]
@@ -21,15 +22,21 @@ type Props = {
   // caller supplies them; the search results page does, other views do not.
   pathOf?: (f: FileItem) => string
   shareOf?: (f: FileItem) => string
+  // thumbSrc feeds the hover card only — the list itself draws no thumbnail.
+  // hoverInfo adds the account, share or path context the card may show.
+  thumbSrc?: (f: FileItem) => string
+  hoverInfo?: (f: FileItem) => HoverInfo | undefined
 }
 
 // FileTable renders the list view with the Finder's selection: a row is
 // selected by clicking it, there are no checkboxes. Every interaction is
 // optional, so a page such as 回收站 can show the same table read-only or
 // with its own actions.
-export default function FileTable({ items, selected, onSelect, onOpen, onMenu, onDragStart, onDropOn, badge, accountOf, pathOf, shareOf }: Props) {
+export default function FileTable({ items, selected, onSelect, onOpen, onMenu, onDragStart, onDropOn, badge, accountOf, pathOf, shareOf, thumbSrc, hoverInfo }: Props) {
   const t = makeT(getLang())
+  const hover = useFileHoverCard()
   return (
+    <>
     <table className={pathOf ? 'file-table search-results' : 'file-table'}>
       <thead>
         <tr>
@@ -64,6 +71,13 @@ export default function FileTable({ items, selected, onSelect, onOpen, onMenu, o
               onClick={(e) => onSelect?.(index, e)}
               onDoubleClick={() => onOpen?.(f)}
               onContextMenu={(e) => onMenu?.(e, f)}
+              onPointerEnter={(e) =>
+                hover.enter(e, f, {
+                  thumb: isFolder(f) ? undefined : thumbSrc?.(f),
+                  ...(hoverInfo?.(f) ?? {}),
+                })
+              }
+              onPointerLeave={hover.leave}
             >
               <td className="col-status">
                 {mark && (
@@ -98,5 +112,7 @@ export default function FileTable({ items, selected, onSelect, onOpen, onMenu, o
         })}
       </tbody>
     </table>
+    {hover.card}
+    </>
   )
 }
