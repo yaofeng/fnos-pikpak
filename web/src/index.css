@@ -296,6 +296,37 @@ button.primary {
   color: var(--warn);
 }
 
+/* Settings → cache manager: the 状态 column has one width for every row, so a
+   poll that only moves the crawl counters cannot resize the column and reflow
+   the table. Each line is capped and ellipsised instead of stretching the
+   column; the full text stays in the native title tooltip. The wrapper lets
+   the table scroll on a narrow window rather than squeezing the other
+   columns into each other. */
+.cache-table-wrap {
+  overflow-x: auto;
+}
+
+.cache-table {
+  min-width: 640px;
+  --cache-status-width: 200px;
+}
+
+.cache-table th.cache-status-col,
+.cache-table td.cache-status-col {
+  width: var(--cache-status-width);
+  max-width: var(--cache-status-width);
+}
+
+.cache-status-line {
+  /* Fixed at the cell's content width (200px minus the 8px padding on each
+     side) so the text length cannot feed back into the column width. */
+  width: calc(var(--cache-status-width) - 16px);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* Settings → cache manager: the one-time cleanup of the pre-split tables.
    Kept visually separate from the per-share table because it affects the
    whole installation, not one row. */
