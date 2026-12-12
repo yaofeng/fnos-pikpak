@@ -1,10 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { fileTypeKey, hoverCardPosition } from './hoverCard'
-import type { FileItem } from './files'
-
-function file(id: string, name: string, extra: Partial<FileItem> = {}): FileItem {
-  return { id, parent_id: '', name, kind: 'drive#file', size: 0, ...extra }
-}
+import { hoverCardPosition, pointerHoverCardPosition } from './hoverCard'
 
 describe('hoverCardPosition', () => {
   test('优先出现在条目右侧并垂直居中', () => {
@@ -44,12 +39,47 @@ describe('hoverCardPosition', () => {
   })
 })
 
-describe('fileTypeKey', () => {
-  test('按 fileKind 给出类型文案键', () => {
-    expect(fileTypeKey(file('v', 'a.mkv'))).toBe('hover.type_video')
-    expect(fileTypeKey(file('i', 'a.jpg'))).toBe('hover.type_image')
-    expect(fileTypeKey(file('a', 'a.zip'))).toBe('hover.type_archive')
-    expect(fileTypeKey(file('d', 'd', { kind: 'drive#folder' }))).toBe('hover.type_folder')
-    expect(fileTypeKey(file('x', 'a.bin'))).toBe('hover.type_other')
+describe('pointerHoverCardPosition', () => {
+  const card = { width: 450, height: 170 }
+
+  test('左上角对齐指针当前位置', () => {
+    expect(pointerHoverCardPosition({ x: 100, y: 120 }, { width: 1200, height: 800 }, card)).toEqual({
+      left: 100,
+      top: 120,
+    })
+  })
+
+  test('右侧放不下时向左收，右缘对齐指针', () => {
+    expect(pointerHoverCardPosition({ x: 1000, y: 120 }, { width: 1200, height: 800 }, card)).toEqual({
+      left: 550,
+      top: 120,
+    })
+  })
+
+  test('下方放不下时向上收，下缘对齐指针', () => {
+    expect(pointerHoverCardPosition({ x: 100, y: 700 }, { width: 1200, height: 800 }, card)).toEqual({
+      left: 100,
+      top: 530,
+    })
+  })
+
+  test('右下都放不下时同时向左上收，仍留安全边距', () => {
+    const got = pointerHoverCardPosition({ x: 1190, y: 790 }, { width: 1200, height: 800 }, card)
+    expect(got).toEqual({ left: 740, top: 620 })
+    expect(got.left + card.width).toBeLessThanOrEqual(1200 - 8)
+    expect(got.top + card.height).toBeLessThanOrEqual(800 - 8)
+  })
+
+  test('靠近左上边缘时夹到安全边距', () => {
+    expect(pointerHoverCardPosition({ x: 2, y: 3 }, { width: 1200, height: 800 }, card)).toEqual({
+      left: 8,
+      top: 8,
+    })
+  })
+
+  test('窄屏夹在视口内，不产生负坐标', () => {
+    const got = pointerHoverCardPosition({ x: 350, y: 600 }, { width: 360, height: 640 }, card)
+    expect(got.left).toBe(8)
+    expect(got.top).toBe(430)
   })
 })

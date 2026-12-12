@@ -73,6 +73,7 @@ export default function FileTable({ items, selected, onSelect, onOpen, onMenu, o
               onContextMenu={(e) => onMenu?.(e, f)}
               onPointerEnter={(e) =>
                 hover.enter(e, f, {
+                  layout: 'list',
                   thumb: isFolder(f) ? undefined : thumbSrc?.(f),
                   ...(hoverInfo?.(f) ?? {}),
                 })

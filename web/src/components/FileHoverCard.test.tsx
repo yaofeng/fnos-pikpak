@@ -7,7 +7,7 @@ import type { FileItem } from '../files'
 const video: FileItem = {
   id: 'v1',
   parent_id: '',
-  name: '演示视频.mkv',
+  name: 'clip.mkv',
   kind: 'drive#file',
   size: 1024 * 1024,
   category: 'VIDEO',
@@ -17,26 +17,54 @@ const video: FileItem = {
 beforeEach(() => setLang('zh-CN'))
 
 describe('FileHoverCard', () => {
-  test('左侧缩略图，右侧名称、类型、大小、账号', () => {
+  test('列表模式：左侧缩略图，右侧名称、大小、账号，无类型行', () => {
     const html = renderToStaticMarkup(
       <FileHoverCard
         file={video}
-        info={{ thumb: '/api/thumb?file_id=v1', account: '账号 A' }}
+        info={{ layout: 'list', thumb: '/api/thumb?file_id=v1', account: '账号 A' }}
         position={{ left: 10, top: 20 }}
       />,
     )
     expect(html).toContain('class="file-hover-card"')
     expect(html).toContain('file-hover-card-img')
-    expect(html).toContain('演示视频.mkv')
-    expect(html).toContain('视频')
+    expect(html).toContain('clip.mkv')
     expect(html).toContain('账号 A')
+    // 文件类型行已移除；clip.mkv 不含类型词，断言整段类型文案不再出现。
+    expect(html).not.toContain('>视频<')
   })
-  test('没有缩略图时回退到类型图标', () => {
+
+  test('标题固定两行：第 2 行占位始终渲染', () => {
     const html = renderToStaticMarkup(
-      <FileHoverCard file={video} info={{}} position={{ left: 10, top: 20 }} />,
+      <FileHoverCard file={video} info={{ layout: 'list' }} position={{ left: 10, top: 20 }} />,
+    )
+    expect(html).toContain('file-hover-card-name-text')
+    expect(html).toContain('file-hover-card-name-placeholder')
+  })
+
+  test('列表模式没有缩略图时回退到类型图标', () => {
+    const html = renderToStaticMarkup(
+      <FileHoverCard file={video} info={{ layout: 'list' }} position={{ left: 10, top: 20 }} />,
     )
     expect(html).not.toContain('file-hover-card-img')
     expect(html).toContain('file-hover-card-fallback')
     expect(html).toContain('<svg')
+  })
+
+  test('图标模式只有文字栏，不渲染缩略图或回退图标', () => {
+    const html = renderToStaticMarkup(
+      <FileHoverCard
+        file={video}
+        info={{ layout: 'grid', account: '账号 A' }}
+        position={{ left: 10, top: 20 }}
+      />,
+    )
+    expect(html).toContain('class="file-hover-card text-only"')
+    expect(html).not.toContain('file-hover-card-thumb')
+    expect(html).not.toContain('file-hover-card-img')
+    expect(html).not.toContain('file-hover-card-fallback')
+    expect(html).toContain('clip.mkv')
+    expect(html).toContain('账号 A')
+    expect(html).toContain('file-hover-card-name-placeholder')
+    expect(html).not.toContain('>视频<')
   })
 })

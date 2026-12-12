@@ -1,14 +1,21 @@
-import { fileKind, type FileItem, type FileKind } from './files'
-
-// Geometry for the shared hover card: the card prefers the row's right side,
-// flips left when it would overflow, and is clamped into the viewport on both
-// axes so a narrow screen never scrolls sideways.
+// Geometry for the shared hover card. A list anchors the card's top-left to
+// the pointer; an icon grid keeps card beside the tile's rect, vertically
+// centred. Both fold back when the card would overflow and are clamped into
+// the viewport on both axes so a narrow screen never scrolls sideways.
 export type HoverAnchor = { left: number; top: number; right: number; bottom: number; width: number; height: number }
+export type HoverPoint = { x: number; y: number }
 export type HoverCardBox = { width: number; height: number }
 export type Viewport = { width: number; height: number }
 
 export const HOVER_CARD_MARGIN = 8
 export const HOVER_CARD_GAP = 12
+// The rendered card's border-box size, kept in sync with index.css: a list
+// card carries a 160px thumbnail plus a 256px text column, the text-only icon
+// card is just that column, and the height covers the two-line title and the
+// optional account/share/path lines.
+export const HOVER_CARD_LIST_WIDTH = 450
+export const HOVER_CARD_GRID_WIDTH = 278
+export const HOVER_CARD_HEIGHT = 170
 
 export function hoverCardPosition(
   anchor: HoverAnchor,
@@ -28,17 +35,24 @@ export function hoverCardPosition(
   return { left, top }
 }
 
-const typeKeys: Record<FileKind, string> = {
-  folder: 'hover.type_folder',
-  video: 'hover.type_video',
-  image: 'hover.type_image',
-  audio: 'hover.type_audio',
-  archive: 'hover.type_archive',
-  doc: 'hover.type_doc',
-  other: 'hover.type_other',
-}
+// pointerHoverCardPosition puts the card's top-left corner on the pointer.
+// When the card would leave the viewport on the right or bottom it folds to
+// the other side of the pointer; the final clamp keeps the safe margin even
+// when the card itself is wider or taller than the viewport.
+export function pointerHoverCardPosition(
+  point: HoverPoint,
+  viewport: Viewport,
+  card: HoverCardBox,
+  margin: number = HOVER_CARD_MARGIN,
+): { left: number; top: number } {
+  let left = point.x
+  if (left + card.width > viewport.width - margin) left = point.x - card.width
+  const maxLeft = Math.max(margin, viewport.width - card.width - margin)
+  left = Math.min(Math.max(left, margin), maxLeft)
 
-// fileTypeKey names the type line the card shows, in the reader's language.
-export function fileTypeKey(f: FileItem): string {
-  return typeKeys[fileKind(f)]
+  let top = point.y
+  if (top + card.height > viewport.height - margin) top = point.y - card.height
+  const maxTop = Math.max(margin, viewport.height - card.height - margin)
+  top = Math.min(Math.max(top, margin), maxTop)
+  return { left, top }
 }
