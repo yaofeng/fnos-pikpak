@@ -932,9 +932,11 @@ a.btn-icon {
 }
 
 /* Keep the browser's double-tap zoom from swallowing the double-click
-   gesture on rows and tiles. */
+   gesture. touch-action does not apply to table rows, so the cells carry it,
+   and the table carries it too for the effective chain. */
 .tile,
-.file-table tbody tr {
+.file-table,
+.file-table td {
   touch-action: manipulation;
 }
 

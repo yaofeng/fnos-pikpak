@@ -141,7 +141,9 @@ export function useFileHoverCard(): {
 
   const enter = useCallback(
     (e: PointerEvent<HTMLElement>, f: FileItem, info?: HoverCardInfo) => {
-      if (e.pointerType === 'touch') return
+      // Touch never arms the card, and a held pointer button means the user
+      // is marquee-selecting or dragging — the card must not appear mid-drag.
+      if (e.pointerType === 'touch' || e.buttons !== 0) return
       clearTimer()
       const el = e.currentTarget
       timer.current = window.setTimeout(() => {
@@ -153,10 +155,11 @@ export function useFileHoverCard(): {
     [clearTimer],
   )
 
-  // While a card is up, any of these makes it stale or in the way.
+  // Any of these cancels a pending timer and drops a visible card: a card must
+  // never paint over a just-opened context menu, outlive a double-click into
+  // the viewer, or linger through a scroll or drag.
   useEffect(() => {
-    if (!state) return
-    const hide = () => setState(null)
+    const hide = () => leave()
     window.addEventListener('scroll', hide, true)
     window.addEventListener('dragstart', hide, true)
     window.addEventListener('contextmenu', hide, true)
@@ -169,7 +172,7 @@ export function useFileHoverCard(): {
       window.removeEventListener('dblclick', hide, true)
       window.removeEventListener('blur', hide)
     }
-  }, [state])
+  }, [leave])
 
   // Unmounting the list drops any pending timer.
   useEffect(() => clearTimer, [clearTimer])

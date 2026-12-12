@@ -1,4 +1,4 @@
-import { isImage, type FileItem } from './files'
+import { isFolder, isImage, type FileItem } from './files'
 
 // PathNode is one folder on the way down from a share's root: the crumb a
 // share browser shows and the path the server's cache reports for a hit.
@@ -40,6 +40,14 @@ export function relativePathLabel(path: PathNode[], current: PathNode[]): string
 // the folder itself, a file hit only opens the folder that holds it.
 export function openInitialPath(hit: ShareSearchHit, isFolder: boolean): PathNode[] {
   return isFolder ? [...hit.path, { id: hit.file_id, name: hit.name }] : hit.path
+}
+
+// openLocationPath is what 打开所在位置 lands on for any hit: a folder hit
+// opens the folder itself, a file hit opens the folder that holds it. This is
+// the location action's own semantics and stays separate from the file
+// double-click rule (video play / image preview / none).
+export function openLocationPath(hit: ShareSearchHit): PathNode[] {
+  return openInitialPath(hit, isFolder(hit))
 }
 
 // ShareSearchPayload is one /api/share-cache/search page. total counts every

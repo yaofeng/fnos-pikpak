@@ -38,6 +38,7 @@ import { seedShareSession, shareRequest } from '../shareSession'
 import {
   groupHitsByShare,
   openInitialPath,
+  openLocationPath,
   relativePathLabel,
   searchResultNote,
   type PathNode,
@@ -428,6 +429,16 @@ export default function Favorites() {
     }
   }
 
+  // 打开所在位置 always lands on the folder that holds the hit (a folder hit
+  // lands on itself), independent of the file's double-click action.
+  function openLocation(f: FileItem) {
+    const hit = f as ShareSearchHit
+    const fav = (items ?? []).find((item) => item.share_id === hit.share_id)
+    if (!fav) return
+    setOpenFav(fav)
+    setOpenPath(openLocationPath(hit))
+  }
+
   function closeShare() {
     setOpenFav(null)
     setOpenPath(null)
@@ -737,7 +748,7 @@ export default function Favorites() {
               className="btn-icon"
               type="button"
               disabled={!oneHit || hitAction !== ''}
-              onClick={() => oneHit && openHit(oneHit)}
+              onClick={() => oneHit && openLocation(oneHit)}
             >
               <FolderIcon />
               {t('favorites.open_location')}

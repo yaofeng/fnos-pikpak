@@ -4,6 +4,7 @@ import {
   groupHitsByShare,
   imageWindow,
   openInitialPath,
+  openLocationPath,
   relativePathLabel,
   searchResultNote,
   searchShowsOnlyDescendants,
@@ -112,6 +113,18 @@ describe('openInitialPath', () => {
 
   test('a file hit at the share root opens the root', () => {
     expect(openInitialPath(hit('F', 'File', []), false)).toEqual([])
+  })
+})
+
+describe('openLocationPath', () => {
+  test('a folder hit opens the folder itself', () => {
+    const folder = { ...hit('F', 'Folder', [node('A')]), kind: 'drive#folder' }
+    expect(openLocationPath(folder)).toEqual([node('A'), node('F', 'Folder')])
+  })
+
+  test('a file hit opens the folder that holds it', () => {
+    const parent = [node('A'), node('B')]
+    expect(openLocationPath(hit('F', 'File', parent))).toBe(parent)
   })
 })
 
