@@ -6,7 +6,7 @@ import { downloadErrorMessage, markActionLabel, markDownloads, queueDownloads, t
 import { reopenKey, shouldSkipReopen } from '../reopen'
 import { iinaURL } from '../iina'
 import { waitForVideoJob } from '../videoPrepare'
-import { filterFiles, isFolder, isVideo, previewMode, sortFiles, thumbPath, type FileItem, type SortDir, type SortKey } from '../files'
+import { filterFiles, isFolder, isVideo, openAction, previewMode, sortFiles, thumbPath, type FileItem, type SortDir, type SortKey } from '../files'
 import { openInitialPath, relativePathLabel, searchResultNote, searchShowsOnlyDescendants, stackFromInitialPath, type PathNode, type ShareSearchHit, type ShareSearchPayload } from '../shareSearch'
 import { appendSharePage, onlyFolderEntry, shareBadgeKind, type ShareDirPage } from '../shares'
 import { cacheShareIndexing, type CacheStatus } from '../settings'
@@ -544,22 +544,19 @@ export default function ShareBrowser({
   // the overlay, and anything else does nothing. 预览 stays the explicit toolbar
   // button.
   function openFile(f: FileItem) {
-    const mode = previewMode(f)
+    const action = openAction(f)
     if (q.trim()) {
       // A directory hit lands where the folder lives. A file hit acts in place
       // — image overlay or full playback — with the search results still
       // underneath, so closing the overlay returns to them.
-      if (isFolder(f)) {
-        openSearchHit(f as ShareSearchHit)
-        return
-      }
-      if (mode === 'image') setViewing(f.id)
-      else if (mode === 'video') void fullPlay(f)
+      if (action === 'folder') openSearchHit(f as ShareSearchHit)
+      else if (action === 'image') setViewing(f.id)
+      else if (action === 'video') void fullPlay(f)
       return
     }
-    if (isFolder(f)) enter(f)
-    else if (mode === 'video') void fullPlay(f)
-    else if (mode === 'image') void preview(f)
+    if (action === 'folder') enter(f)
+    else if (action === 'video') void fullPlay(f)
+    else if (action === 'image') void preview(f)
   }
 
   // openSearchHit lands the browser on a directory hit: the folder itself. A
@@ -1104,6 +1101,11 @@ export default function ShareBrowser({
                 onOpen={openFile}
                 badge={(f) => shareBadge(f, t)}
                 pathOf={searched ? (f) => relativePathLabel((f as ShareSearchHit).path, stack) : undefined}
+                thumbSrc={(f) => `${basePath}/api/${thumbPath(f.id, shareId)}`}
+                hoverInfo={(f) => ({
+                  share: title,
+                  path: searched ? relativePathLabel((f as ShareSearchHit).path, stack) : undefined,
+                })}
               />
             ) : (
               <FileGrid
@@ -1116,6 +1118,10 @@ export default function ShareBrowser({
                 onDragStart={() => undefined}
                 onDropOn={() => undefined}
                 badge={(f) => shareBadge(f, t)}
+                hoverInfo={(f) => ({
+                  share: title,
+                  path: searched ? relativePathLabel((f as ShareSearchHit).path, stack) : undefined,
+                })}
               />
             )}
           </div>
