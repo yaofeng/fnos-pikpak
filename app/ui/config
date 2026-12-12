@@ -1,13 +1,13 @@
 {
   ".url": {
-    "top.hypnos.pikpak.main": {
+    "pikpak.main": {
       "title": "PikPak",
       "icon": "images/icon_{0}.png",
       "type": "iframe",
       "protocol": "",
-      "gatewayPrefix": "/app/top.hypnos.pikpak",
+      "gatewayPrefix": "/app/pikpak",
       "gatewaySocket": "app.sock",
-      "url": "/app/top.hypnos.pikpak",
+      "url": "/app/pikpak",
       "allUsers": true
     }
   }

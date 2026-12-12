@@ -25,14 +25,14 @@
 
 | 内容 | 典型路径 |
 |---|---|
-| 程序 | `${TRIM_APPDEST}`，形如 `/var/apps/top.hypnos.pikpak/target` |
-| 数据（SQLite、密钥、日志） | `${TRIM_PKGVAR}`，形如 `/var/apps/top.hypnos.pikpak/var` |
+| 程序 | `${TRIM_APPDEST}`，形如 `/var/apps/pikpak/target` |
+| 数据（SQLite、密钥、日志） | `${TRIM_PKGVAR}`，形如 `/var/apps/pikpak/var` |
 | 日志 | `${TRIM_PKGVAR}/logs/app.log` |
 | 本地通信 | `${TRIM_APPDEST}/app.sock`（0600，不监听 TCP） |
 
 ## 3. 打开应用
 
-从飞牛桌面点击 **PikPak** 图标。页面挂载在统一网关下（`/app/top.hypnos.pikpak`），左侧是功能导航：
+从飞牛桌面点击 **PikPak** 图标。页面挂载在统一网关下（`/app/pikpak`），左侧是功能导航：
 
 **我的文件 · 最近 · 回收站 · 传输 · 离线任务 · 分享收藏夹 · 视频收藏夹 · 全网搜索**（设置在最下方）
 
@@ -146,7 +146,7 @@
 
 | 现象 | 处理 |
 |---|---|
-| 页面空白或 404 | 确认是从飞牛桌面打开（走 `/app/top.hypnos.pikpak` 网关），而不是直接访问端口 |
+| 页面空白或 404 | 确认是从飞牛桌面打开（走 `/app/pikpak` 网关），而不是直接访问端口 |
 | 接口返回 401 | 网关没有注入 `X-Trim-Userid`；确认从桌面内打开应用 |
 | 接口返回 400 且提示身份头重复 | 网关保留了客户端伪造的 `X-Trim-Userid`，这是安全拦截，属预期行为 |
 | 顶部提示"PikPak 授权已失效" | 在设置里重新绑定 |
@@ -164,7 +164,7 @@
 看日志（每个请求一行，含方法、路由、状态码、UID 与耗时，不记录令牌与签名地址；单文件 10 MiB，最多保留 5 份）：
 
 ```bash
-tail -n 200 /var/apps/top.hypnos.pikpak/var/logs/app.log
+tail -n 200 /var/apps/pikpak/var/logs/app.log
 ```
 
 调试页与探针接口默认关闭。需要排查网络/网关时，在启动参数里加 `--debug`（调试页入口随之出现），排查完请去掉。
