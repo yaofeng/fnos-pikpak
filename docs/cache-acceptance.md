@@ -147,7 +147,7 @@ NAS 的绝对值要在真机上用同一命令校准后再写，见 5.1。
 
 ## 5. NAS 真机验收清单（YaoFeng 一次性执行）
 
-安装 `pikpak-2.5.1-x86.fpk` 后按下表逐项确认。除特别说明外，日志看 `/var/apps/pikpak/var/logs/app.log`，状态看 **设置 → 分享索引缓存**。
+安装 `pikpak-2.5.1-x86.fpk` 后按下表逐项确认。除特别说明外，日志看 `/var/apps/top.hypnos.pikpak/var/logs/app.log`，状态看 **设置 → 分享索引缓存**。
 
 ### 5.1 升级、默认链路与回退（PR-2 遗留 + 2.5.1）
 
