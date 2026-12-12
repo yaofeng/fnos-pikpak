@@ -67,7 +67,7 @@ func main() {
 	if *listen == "" {
 		fnosClient = &fnos.Client{
 			SocketPath: "/var/run/trim_open_gateway_apiscope.socket",
-			AppName:    "pikpak",
+			AppName:    os.Getenv("TRIM_APPNAME"),
 		}
 	}
 	probes := probe.NewRegistry()
