@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -30,8 +31,11 @@ type cacheUpstream struct {
 	failDetail bool
 	failParent string
 	failOpen   bool
-	detail     func(parent, page string) map[string]any
-	before     func(shareID, parent, page string)
+	// truncateDetail cuts the next N detail responses mid-JSON, exercising the
+	// client's transport retry against a real executor crawl.
+	truncateDetail int
+	detail         func(parent, page string) map[string]any
+	before         func(shareID, parent, page string)
 }
 
 func newCacheUpstream(t *testing.T, detail func(parent, page string) map[string]any) *cacheUpstream {
@@ -66,7 +70,15 @@ func newCacheUpstream(t *testing.T, detail func(parent, page string) map[string]
 			}
 			up.mu.Lock()
 			fail := up.failDetail || (up.failParent != "" && up.failParent == r.URL.Query().Get("parent_id"))
+			truncate := up.truncateDetail > 0
+			if truncate {
+				up.truncateDetail--
+			}
 			up.mu.Unlock()
+			if truncate {
+				writeTruncatedDetail(t, w)
+				return
+			}
 			if fail {
 				w.Header().Set("Retry-After", "0")
 				w.WriteHeader(http.StatusInternalServerError)
@@ -107,6 +119,30 @@ func (u *cacheUpstream) setFailOpen(v bool) {
 	u.mu.Lock()
 	u.failOpen = v
 	u.mu.Unlock()
+}
+
+func (u *cacheUpstream) setTruncateDetail(n int) {
+	u.mu.Lock()
+	u.truncateDetail = n
+	u.mu.Unlock()
+}
+
+// writeTruncatedDetail closes one detail response mid-JSON. The client sees
+// io.ErrUnexpectedEOF while reading the body, which is the production failure
+// this test class reproduces.
+func writeTruncatedDetail(t *testing.T, w http.ResponseWriter) {
+	t.Helper()
+	hj, ok := w.(http.Hijacker)
+	if !ok {
+		t.Fatal("response writer does not support hijacking")
+	}
+	conn, buf, err := hj.Hijack()
+	if err != nil {
+		t.Fatalf("hijack: %v", err)
+	}
+	_, _ = buf.WriteString("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 4096\r\n\r\n{\"files\":[")
+	_ = buf.Flush()
+	_ = conn.Close()
 }
 
 func (u *cacheUpstream) setBefore(fn func(shareID, parent, page string)) {
@@ -270,6 +306,46 @@ func TestCacheTreeCrawlWritesTreeAndTotals(t *testing.T) {
 	}
 	if fav.FileCount != 4 || fav.TotalSize != 36 || !fav.StatsReady {
 		t.Fatalf("favorite totals = %d files / %d bytes ready=%v, want 4/36", fav.FileCount, fav.TotalSize, fav.StatsReady)
+	}
+}
+
+// A connection cut mid-page is retried inside the client, so the crawl has to
+// finish cleanly with no recorded failure and exactly one extra upstream call.
+func TestCacheCrawlerRetriesTruncatedPageOnce(t *testing.T) {
+	up := newCacheUpstream(t, cacheTreeAnswer)
+	deps, st := newCrawlerTestDeps(t, up.srv.URL)
+	ctx := context.Background()
+
+	// A clean crawl of one share establishes how many detail calls the tree
+	// needs; the truncated crawl below runs on its own share so the retry is
+	// its only difference from the first.
+	if _, err := st.AddShareFavorite(ctx, 1000, "BASE", "基线", "7f3a"); err != nil {
+		t.Fatalf("seed baseline favorite: %v", err)
+	}
+	if err := crawlShareCache(ctx, deps, 1000, "BASE", false, nil); err != nil {
+		t.Fatalf("baseline crawl: %v", err)
+	}
+	_, normal := up.counts()
+	if normal == 0 {
+		t.Fatal("baseline crawl made no detail calls")
+	}
+
+	if _, err := st.AddShareFavorite(ctx, 1000, "VOcache", "资料合集", "7f3a"); err != nil {
+		t.Fatalf("seed favorite: %v", err)
+	}
+	up.setTruncateDetail(1)
+	if err := crawlShareCache(ctx, deps, 1000, "VOcache", false, nil); err != nil {
+		t.Fatalf("crawl after truncation: %v", err)
+	}
+	if _, got := up.counts(); got != 2*normal+1 {
+		t.Fatalf("detail calls = %d (baseline %d), want %d (one extra for the retry)", got, normal, 2*normal+1)
+	}
+	state, err := st.GetShareCacheState(ctx, 1000, "VOcache")
+	if err != nil {
+		t.Fatalf("state: %v", err)
+	}
+	if state.Error != "" || state.ErrorKind != "" {
+		t.Fatalf("state error = %q/%q, want none after a successful retry", state.ErrorKind, state.Error)
 	}
 }
 
@@ -872,6 +948,8 @@ func TestShareCacheFailurePolicy(t *testing.T) {
 		{"server fault", &pikpak.APIError{Status: http.StatusBadGateway},
 			shareCacheFailServer, 30 * time.Minute},
 		{"network", &net.DNSError{Err: "no such host", Name: "api-drive.mypikpak.com"},
+			shareCacheFailNetwork, 15 * time.Minute},
+		{"truncated transport", &pikpak.TransportError{Err: io.ErrUnexpectedEOF},
 			shareCacheFailNetwork, 15 * time.Minute},
 		{"anything else", errors.New("boom"),
 			shareCacheFailOther, time.Hour},

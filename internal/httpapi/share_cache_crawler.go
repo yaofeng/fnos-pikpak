@@ -99,6 +99,10 @@ func shareCacheFailureKindOf(err error) shareCacheFailureKind {
 		}
 		return shareCacheFailOther
 	}
+	var transportErr *pikpak.TransportError
+	if errors.As(err, &transportErr) {
+		return shareCacheFailNetwork
+	}
 	var netErr net.Error
 	if errors.As(err, &netErr) || errors.Is(err, context.DeadlineExceeded) {
 		return shareCacheFailNetwork
