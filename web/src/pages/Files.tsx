@@ -8,6 +8,7 @@ import AccountSwitcher from '../components/AccountSwitcher'
 import Breadcrumb from '../components/Breadcrumb'
 import FileGrid from '../components/FileGrid'
 import FileTable from '../components/FileTable'
+import ImageViewer from '../components/ImageViewer'
 import Player from '../components/Player'
 import {
   ChevronLeft,
@@ -37,6 +38,7 @@ import {
   isFolder,
   isVideo,
   mergeFolderRows,
+  openAction,
   sortFiles,
   thumbPath,
   type FileItem,
@@ -89,6 +91,9 @@ export default function Files() {
   const [removeAsk, setRemoveAsk] = useState<string[] | null>(null)
   const [busy, setBusy] = useState(false)
   const [playing, setPlaying] = useState<FileItem | null>(null)
+  // viewing holds the image overlay's starting row and the rows it may cycle
+  // through (the current filtered/sorted listing).
+  const [viewing, setViewing] = useState<{ startId: string; items: FileItem[] } | null>(null)
 
   const reqId = useRef(0)
   // Folder keys with a refreshQuiet attempt in flight, so re-runs of the
@@ -289,11 +294,22 @@ export default function Files() {
   }, [scope, fetchPage, clearSelection])
 
   function openFile(f: FileItem) {
-    if (!isFolder(f)) return
-    // Merged rows carry no folder id that means anything across accounts:
-    // the pushed crumb holds the name only, and the names are the path.
-    setStack((prev) => [...prev, merged ? { id: '', name: f.name } : { id: f.id, name: f.name }])
-    setQ('')
+    switch (openAction(f)) {
+      case 'folder':
+        // Merged rows carry no folder id that means anything across accounts:
+        // the pushed crumb holds the name only, and the names are the path.
+        setStack((prev) => [...prev, merged ? { id: '', name: f.name } : { id: f.id, name: f.name }])
+        setQ('')
+        return
+      case 'video':
+        setPlaying(f)
+        return
+      case 'image':
+        setViewing({ startId: f.id, items: shown })
+        return
+      case 'none':
+        return
+    }
   }
 
   function navigate(index: number) {
@@ -704,6 +720,8 @@ export default function Files() {
                 ? { icon: <DownloadedIcon size={13} />, title: t('share.badge_downloaded'), kind: 'downloaded' as const }
                 : null
             }
+            thumbSrc={(f) => `${basePath}/api/${thumbPath(f.id, undefined, f.account_id || accountId)}`}
+            hoverInfo={(f) => ({ account: accountLabel(byId, f.account_id || accountId, f.account_name, lang) })}
           />
         ) : (
           <FileGrid
@@ -730,6 +748,7 @@ export default function Files() {
                 ? { icon: <DownloadedIcon size={13} />, title: t('share.badge_downloaded'), kind: 'downloaded' as const }
                 : null
             }
+            hoverInfo={(f) => ({ account: accountLabel(byId, f.account_id || accountId, f.account_name, lang) })}
           />
         )}
         {marqueeRect && (
@@ -864,6 +883,15 @@ export default function Files() {
           name={playing.name}
           account={playing.account_id || accountId}
           onClose={() => setPlaying(null)}
+        />
+      )}
+
+      {viewing && (
+        <ImageViewer
+          items={viewing.items}
+          startId={viewing.startId}
+          accountOf={(f) => f.account_id || accountId}
+          onClose={() => setViewing(null)}
         />
       )}
 

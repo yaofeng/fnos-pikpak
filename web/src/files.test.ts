@@ -8,6 +8,7 @@ import {
   isImage,
   isVideo,
   mergeFolderRows,
+  openAction,
   previewMode,
   sortFiles,
   thumbPath,
@@ -228,6 +229,10 @@ describe('helpers', () => {
     expect(thumbPath('f1', undefined, 'a2')).toBe('thumb?file_id=f1&account=a2')
   })
 
+  it('thumbPath 同时带账号、分享和文件编号', () => {
+    expect(thumbPath('f1', 'S1', 'a1')).toBe('thumb?share_id=S1&file_id=f1&account=a1')
+  })
+
   describe('previewMode', () => {
     test('videos preview and full-play', () => {
       expect(previewMode(file('1', 'a.mkv', { category: 'VIDEO' }))).toBe('video')
@@ -245,6 +250,26 @@ describe('helpers', () => {
       expect(previewMode(file('3', 'a.bin'))).toBeNull()
       expect(previewMode(folder('4', 'dir'))).toBeNull()
       expect(previewMode(folder('5', 'album.JPG'))).toBeNull()
+    })
+  })
+
+  describe('openAction', () => {
+    test('文件夹优先返回 folder，即使名字像视频', () => {
+      expect(openAction(folder('d1', 'movie.mp4'))).toBe('folder')
+    })
+    test('视频按 category、mime、扩展名三种线索识别', () => {
+      expect(openAction(file('v1', 'a.bin', { category: 'VIDEO' }))).toBe('video')
+      expect(openAction(file('v2', 'a.bin', { mime_type: 'video/mp4' }))).toBe('video')
+      expect(openAction(file('v3', 'a.MKV'))).toBe('video')
+    })
+    test('图片按 category、mime、扩展名识别', () => {
+      expect(openAction(file('i1', 'a.bin', { category: 'IMAGE' }))).toBe('image')
+      expect(openAction(file('i2', 'a.bin', { mime_type: 'image/png' }))).toBe('image')
+      expect(openAction(file('i3', 'a.JPG'))).toBe('image')
+    })
+    test('其他文件返回 none', () => {
+      expect(openAction(file('x1', 'a.zip'))).toBe('none')
+      expect(openAction(file('x2', 'a.pdf'))).toBe('none')
     })
   })
 

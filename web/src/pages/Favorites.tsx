@@ -31,13 +31,14 @@ import {
   StarIcon,
   TrashIcon,
 } from '../components/icons'
-import { isFolder, previewMode, type FileItem } from '../files'
+import { openAction, previewMode, thumbPath, type FileItem } from '../files'
 import { markActionLabel, markDownloads } from '../downloads'
 import { openInIINA } from '../iina'
 import { seedShareSession, shareRequest } from '../shareSession'
 import {
   groupHitsByShare,
   openInitialPath,
+  openLocationPath,
   relativePathLabel,
   searchResultNote,
   type PathNode,
@@ -402,15 +403,40 @@ export default function Favorites() {
     setOpenPath(null)
   }
 
-  // A search hit opens its own favourite at the hit's location: a directory
-  // hit enters that folder, a file hit opens the folder that holds it. A hit
-  // whose favourite has since been removed has nowhere to go.
+  // A double click follows the shared file rule: a directory hit opens its
+  // favourite at the hit's location, a video full-plays in place, an image
+  // opens the overlay, and anything else does nothing. File hits no longer
+  // jump to the folder that holds them. A hit whose favourite has since been
+  // removed has nowhere to go.
   function openHit(f: FileItem) {
+    const hit = f as ShareSearchHit
+    switch (openAction(hit)) {
+      case 'folder': {
+        const fav = (items ?? []).find((item) => item.share_id === hit.share_id)
+        if (!fav) return
+        setOpenFav(fav)
+        setOpenPath(openInitialPath(hit, true))
+        return
+      }
+      case 'video':
+        void fullPlayHit(hit)
+        return
+      case 'image':
+        void previewHit(hit)
+        return
+      case 'none':
+        return
+    }
+  }
+
+  // 打开所在位置 always lands on the folder that holds the hit (a folder hit
+  // lands on itself), independent of the file's double-click action.
+  function openLocation(f: FileItem) {
     const hit = f as ShareSearchHit
     const fav = (items ?? []).find((item) => item.share_id === hit.share_id)
     if (!fav) return
     setOpenFav(fav)
-    setOpenPath(openInitialPath(hit, isFolder(hit)))
+    setOpenPath(openLocationPath(hit))
   }
 
   function closeShare() {
@@ -722,7 +748,7 @@ export default function Favorites() {
               className="btn-icon"
               type="button"
               disabled={!oneHit || hitAction !== ''}
-              onClick={() => oneHit && openHit(oneHit)}
+              onClick={() => oneHit && openLocation(oneHit)}
             >
               <FolderIcon />
               {t('favorites.open_location')}
@@ -838,6 +864,11 @@ export default function Favorites() {
                 badge={(f) => hitBadge(f, t)}
                 pathOf={(f) => relativePathLabel((f as ShareSearchHit).path, [])}
                 shareOf={(f) => (f as ShareSearchHit).share_title}
+                thumbSrc={(f) => `${basePath}/api/${thumbPath(f.id, (f as ShareSearchHit).share_id)}`}
+                hoverInfo={(f) => ({
+                  share: (f as ShareSearchHit).share_title,
+                  path: relativePathLabel((f as ShareSearchHit).path, []),
+                })}
               />
             )}
           </>
