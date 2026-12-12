@@ -24,6 +24,10 @@ export type VideoFavorite = {
 
 export type VideoFavoriteGroup = { key: string; label: string; items: VideoFavorite[] }
 
+// GroupCard is one tile in the drag dock: a group and how many videos sit in
+// it.
+export type GroupCard = { key: string; label: string; count: number }
+
 // unknownShareKey is the stable fallback label — the server builds group keys
 // from it, so it must never change; the UI translates it at render time.
 export const unknownShareKey = '未知分享'
@@ -85,9 +89,29 @@ export function groupVideoFavorites(items: VideoFavorite[]): VideoFavoriteGroup[
     group.items.push(item)
   }
   for (const group of groups) {
-    group.items.sort((a, b) => (a.created_at < b.created_at ? 1 : a.created_at > b.created_at ? -1 : 0))
+    // Order by the name the person sees (the edited favourite name first), not
+    // by when the video was saved: dragging no longer means sorting.
+    const nameOf = (f: VideoFavorite) => f.display_name.trim() || f.name
+    group.items.sort((a, b) => nameOf(a).localeCompare(nameOf(b), 'zh-CN'))
   }
   return groups
+}
+
+// groupCards lists every current group plus a 未分组 card, which is always
+// present even when empty so a video can always be dragged there.
+export function groupCards(items: VideoFavorite[]): GroupCard[] {
+  const groups = groupVideoFavorites(items)
+  const cards = groups.map((g) => ({ key: g.key, label: g.label, count: g.items.length }))
+  if (!groups.some((g) => g.label === ungroupedKey)) {
+    cards.push({ key: 'label:' + ungroupedKey, label: ungroupedKey, count: 0 })
+  }
+  return cards
+}
+
+// dragFavorites is what a drag carries: the whole selection when the dragged
+// video is part of it, otherwise just that video.
+export function dragFavorites(f: VideoFavorite, picked: VideoFavorite[]): VideoFavorite[] {
+  return picked.some((p) => p.id === f.id) ? picked : [f]
 }
 
 // FileGrid keys its tiles by file id, while the page selects favourites by

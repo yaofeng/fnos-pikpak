@@ -10,12 +10,15 @@ import { formatSize, thumbPath, type FileItem } from '../files'
 import { iinaURL } from '../iina'
 import { useFileSelection } from '../useFileSelection'
 import {
-  groupKeyOf,
+  dragFavorites,
+  groupCards,
+  groupLabelOf,
   groupLabelText,
   groupNameFromInput,
   groupVideoFavorites,
   isReservedGroupName,
   selectedFileIDs,
+  type GroupCard,
   ungroupedKey,
   type VideoFavorite,
   type VideoFavoriteGroup,
@@ -57,9 +60,10 @@ export default function VideoFavorites() {
   const [playing, setPlaying] = useState<PlayTarget | null>(null)
   // 我的文件 opens in the large-icon view; 视频收藏夹 does the same.
   const [view, setView] = useState<'list' | 'grid'>('grid')
-  // A tile being dragged toward another group; drop files it under that
-  // group's local label.
-  const [dragging, setDragging] = useState<VideoFavorite | null>(null)
+  // What a drag carries (the whole selection or one video) and which dock
+  // card it is hovering.
+  const [dragging, setDragging] = useState<VideoFavorite[] | null>(null)
+  const [overCard, setOverCard] = useState('')
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -82,6 +86,7 @@ export default function VideoFavorites() {
   const order = useMemo(() => (items ?? []).map((f) => String(f.id)), [items])
   const { selected, select, clear } = useFileSelection(order)
   const picked = (items ?? []).filter((f) => selected.has(String(f.id)))
+  const cards = useMemo(() => groupCards(items ?? []), [items])
   const one = picked.length === 1 ? picked[0] : null
   // The grid keys its tiles by file id; the page selects favourites by row id.
   const gridSelected = selectedFileIDs(picked)
@@ -261,20 +266,23 @@ export default function VideoFavorites() {
     }
   }
 
-  async function dropOnGroup(target: VideoFavoriteGroup) {
-    const fav = dragging
+  // moveToGroup files the dragged videos under one group label. Videos
+  // already there are skipped, so dropping on the current group sends
+  // nothing. A blank drag (a drag that never set state) is a no-op.
+  async function moveToGroup(list: VideoFavorite[], target: string) {
+    const changed = list.filter((f) => groupLabelOf(f) !== target)
     setDragging(null)
-    if (!fav || groupKeyOf(fav) === target.key) return
+    setOverCard('')
+    if (changed.length === 0) return
     setBusy('group')
     try {
-      await apiPatch(`video-favorites/${fav.id}`, { group_label: target.label })
-      setItems((prev) =>
-        (prev ?? []).map((f) => (f.id === fav.id ? { ...f, group_label: target.label } : f)),
-      )
+      for (const f of changed) await apiPatch(`video-favorites/${f.id}`, { group_label: target })
+      const ids = new Set(changed.map((f) => f.id))
+      setItems((prev) => (prev ?? []).map((f) => (ids.has(f.id) ? { ...f, group_label: target } : f)))
       notify(
-        t('vfav.moved_to')
-          .replace('{name}', fav.display_name || fav.name)
-          .replace('{target}', target.label),
+        t('vfav.moved_count')
+          .replace('{n}', String(changed.length))
+          .replace('{target}', groupLabelText(target, t)),
         'info',
       )
     } catch (err) {
@@ -282,6 +290,23 @@ export default function VideoFavorites() {
     } finally {
       setBusy('')
     }
+  }
+
+  function startDrag(f: VideoFavorite) {
+    setDragging(dragFavorites(f, picked))
+  }
+
+  function endDrag() {
+    setDragging(null)
+    setOverCard('')
+  }
+
+  function dropOnGroup(target: VideoFavoriteGroup) {
+    void moveToGroup(dragging ?? [], target.label)
+  }
+
+  function dropOnCard(card: GroupCard) {
+    void moveToGroup(dragging ?? [], card.label)
   }
 
   // Renaming is local only: it changes how this list shows the video, never
@@ -443,8 +468,9 @@ export default function VideoFavorites() {
               onMenu={() => undefined}
               onDragStart={(f) => {
                 const fav = group.items.find((g) => g.file_id === f.id)
-                if (fav) setDragging(fav)
+                if (fav) startDrag(fav)
               }}
+              onDragEnd={endDrag}
               onDropOn={() => undefined}
               badge={(f) =>
                 f.downloaded
@@ -505,6 +531,9 @@ export default function VideoFavorites() {
                   <tr
                     key={f.id}
                     className={selected.has(String(f.id)) ? 'selected' : ''}
+                    draggable
+                    onDragStart={() => startDrag(f)}
+                    onDragEnd={endDrag}
                     onClick={(e) => select(order.indexOf(String(f.id)), e)}
                     onDoubleClick={() => void fullPlay(f)}
                   >
@@ -544,6 +573,28 @@ export default function VideoFavorites() {
         </table>
       )}
       </div>
+
+      {dragging && (
+        <div className="vgroup-dock" role="toolbar" aria-label={t('vfav.drag_group_title')}>
+          {cards.map((card) => (
+            <button
+              key={card.key}
+              type="button"
+              className={overCard === card.key ? 'vgroup-card active' : 'vgroup-card'}
+              onDragOver={(e) => e.preventDefault()}
+              onDragEnter={() => setOverCard(card.key)}
+              onDragLeave={() => setOverCard('')}
+              onDrop={(e) => {
+                e.preventDefault()
+                dropOnCard(card)
+              }}
+            >
+              <span className="vgroup-card-name">{groupLabelText(card.label, t)}</span>
+              <span className="muted small">{t('vfav.group_count').replace('{n}', String(card.count))}</span>
+            </button>
+          ))}
+        </div>
+      )}
 
       <StatusBar selected={picked.length} total={(items ?? []).length} />
 

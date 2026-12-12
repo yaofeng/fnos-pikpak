@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'vitest'
 import {
+  dragFavorites,
+  groupCards,
   groupKeyOf,
   groupLabelOf,
   groupLabelText,
@@ -39,13 +41,13 @@ describe('groupVideoFavorites', () => {
     expect(groups.map((g) => g.label)).toEqual(['alice', '资料', '未知分享'])
   })
 
-  test('keeps newest first inside a group', () => {
+  test('sorts a group by the edited display name, not by save time', () => {
     const groups = groupVideoFavorites([
-      fav(1, { owner: 'alice', created_at: '2026-11-01T00:00:00Z' }),
-      fav(2, { owner: 'alice', created_at: '2026-11-20T00:00:00Z' }),
+      fav(1, { owner: 'alice', name: 'b.mp4', created_at: '2026-11-20T00:00:00Z' }),
+      fav(2, { owner: 'alice', name: 'a.mp4', created_at: '2026-11-01T00:00:00Z' }),
+      fav(3, { owner: 'alice', name: 'c.mp4', display_name: '000-intro.mp4' }),
     ])
-    expect(groups).toHaveLength(1)
-    expect(groups[0].items.map((f) => f.id)).toEqual([2, 1])
+    expect(groups[0].items.map((f) => f.id)).toEqual([3, 2, 1])
   })
 
   test('keeps the owner groups in the order they first appear', () => {
@@ -97,7 +99,7 @@ describe('local groups', () => {
     ])
     expect(groups).toHaveLength(1)
     expect(groups[0].label).toBe('bob')
-    expect(groups[0].items.map((f) => f.id)).toEqual([3, 2, 1])
+    expect(groups[0].items.map((f) => f.id)).toEqual([1, 2, 3])
   })
 })
 
@@ -124,5 +126,31 @@ describe('group name helpers', () => {
     expect(groupNameFromInput(' 新分组 ')).toBe('新分组')
     expect(isReservedGroupName(ungroupedKey)).toBe(true)
     expect(isReservedGroupName('')).toBe(false)
+  })
+})
+
+describe('drag grouping', () => {
+  test('groupCards includes every group plus an empty ungrouped card', () => {
+    const cards = groupCards([fav(1, { owner: 'alice' }), fav(2, { owner: 'bob' })])
+    expect(cards.map((c) => c.label)).toEqual(['alice', 'bob', '__ungrouped__'])
+    expect(cards.at(-1)?.count).toBe(0)
+  })
+
+  test('groupCards counts ungrouped items when the group exists', () => {
+    const cards = groupCards([
+      fav(1, { group_label: ungroupedKey }),
+      fav(2, { group_label: ungroupedKey }),
+      fav(3, { owner: 'alice' }),
+    ])
+    expect(cards.find((c) => c.label === ungroupedKey)?.count).toBe(2)
+  })
+
+  test('dragging a selected item moves the whole selection', () => {
+    const a = fav(1)
+    const b = fav(2)
+    const c = fav(3)
+    expect(dragFavorites(a, [a, b])).toEqual([a, b])
+    expect(dragFavorites(c, [a, b])).toEqual([c])
+    expect(dragFavorites(a, [])).toEqual([a])
   })
 })

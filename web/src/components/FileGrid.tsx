@@ -11,6 +11,9 @@ type Props = {
   // Omitting onDragStart also drops the draggable attribute, the way
   // FileTable treats it: a read-only page passes neither.
   onDragStart?: (f: FileItem) => void
+  // onDragEnd fires on the source element however the drag ended, including a
+  // drop on empty space; the page uses it to dismiss its drag overlay.
+  onDragEnd?: () => void
   onDropOn: (folderId: string) => void
   // thumbSrc maps a file to a thumbnail URL. A tile falls back to its icon
   // when the request fails (no thumbnail, expired link, offline).
@@ -26,7 +29,7 @@ type Props = {
 // FileGrid is the icon view of the Finder: no card around each item, the name
 // highlighted when selected, and a single click selecting instead of a
 // checkbox.
-export default function FileGrid({ items, selected, onSelect, onOpen, onMenu, onDragStart, onDropOn, thumbSrc, badge, accountOf }: Props) {
+export default function FileGrid({ items, selected, onSelect, onOpen, onMenu, onDragStart, onDragEnd, onDropOn, thumbSrc, badge, accountOf }: Props) {
   const [failed, setFailed] = useState<Set<string>>(() => new Set())
   return (
     <div className="file-grid" role="listbox" aria-multiselectable="true">
@@ -41,6 +44,7 @@ export default function FileGrid({ items, selected, onSelect, onOpen, onMenu, on
           className={selected.has(f.id) ? 'tile selected' : 'tile'}
           draggable={Boolean(onDragStart)}
           onDragStart={() => onDragStart?.(f)}
+          onDragEnd={onDragEnd}
           onDragOver={(e) => {
             if (isFolder(f)) e.preventDefault()
           }}
