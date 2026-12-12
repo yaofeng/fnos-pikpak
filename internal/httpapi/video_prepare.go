@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"sort"
 	"strings"
@@ -97,12 +98,10 @@ func prepareVideo(ctx context.Context, deps Deps, uid int, req videoPrepareReque
 	}
 	// 转存后的文件名 uses the local rename when there is one.
 	targetName := link.Name
-	var restoredID string
 	if source.favorite != nil {
 		if name := strings.TrimSpace(source.favorite.DisplayName); name != "" {
 			targetName = name
 		}
-		restoredID = source.favorite.RestoredFileID
 	}
 	if source.favorite != nil {
 		// Refresh the saved metadata so the favourites list shows the real
@@ -114,14 +113,12 @@ func prepareVideo(ctx context.Context, deps Deps, uid int, req videoPrepareReque
 		})
 	}
 
-	// 跨账号复用：任何账号的既有副本（先按记住的 id，再按名字+大小）都能
-	// 短路整个转存。
-	if found, foundAcct, ok := findCopyAcross(packCopies(ctx, deps, uid), restoredID, targetName, link.Name, link.Size); ok {
-		copyClient, err := deps.Sessions.ClientForAccount(ctx, uid, foundAcct)
-		if err != nil {
-			return videoPrepareResult{}, errSessionLoad
-		}
-		return reuseRestoredCopy(ctx, deps, copyClient, uid, foundAcct, source, found, targetName)
+	// 复用关系表里的副本：完整播放不再按名字/大小在盘里猜。没有可用副本
+	// 时才进入转存轮换。
+	if res, ok, err := reuseShareFileCopy(ctx, deps, uid, source, targetName); err != nil {
+		return videoPrepareResult{}, err
+	} else if ok {
+		return res, nil
 	}
 
 	accounts, err := deps.Store.ListAccounts(ctx, uid)
@@ -202,36 +199,52 @@ func restoreOnAccount(ctx context.Context, deps Deps, uid int, acct store.PikPak
 		}
 		return videoPrepareResult{}, rotateReason(err), nil
 	}
-	restoreTask, err := client.RestoreShare(ctx, source.shareID, token, []string{source.fileID})
+	restoreTaskID, err := client.RestoreShare(ctx, source.shareID, token, []string{source.fileID})
 	if err != nil {
 		if !isAccountLevelErr(err) {
 			return videoPrepareResult{}, "", videoUpstreamMessage(err)
 		}
 		return videoPrepareResult{}, rotateReason(err), nil
 	}
-	if err := waitTask(ctx, client, restoreTask); err != nil {
+	task, err := waitTask(ctx, client, restoreTaskID)
+	if err != nil {
 		return videoPrepareResult{}, rotateReason(err), nil
 	}
+	noteRestoreTask(task, source.shareID, acct.ID)
 
 	// 从这里开始 restore 任务已经落定：副本已存在，之后的失败只报告，不
 	// 再换号重试——别的账号再转存只会造成重复。
-	afterRoot, err := client.ListAllFiles(ctx, "")
-	if err != nil {
-		return videoPrepareResult{}, "", videoUpstreamMessage(err)
+	//
+	// 任务返回的 file_id 是最便宜的答案：非空就直接按它登记，不列 after
+	// 目录、不看名字。为空才退回「转存前快照 + 差集 + 唯一名称」——这是
+	// PikPak 不返回 id 时让播放继续的唯一机制，绝不能因此报错（只有差集
+	// 里完全找不到新增文件时才报）。
+	var restored pikpak.File
+	if task.FileID != "" {
+		if f, err := client.FileDetail(ctx, task.FileID); err == nil {
+			restored = f
+		}
 	}
-	var afterPack []pikpak.File
-	if pack, ok := findFolder(afterRoot, packFromSharedName); ok {
-		afterPack, err = client.ListAllFiles(ctx, pack.ID)
+	if restored.ID == "" {
+		afterRoot, err := client.ListAllFiles(ctx, "")
 		if err != nil {
 			return videoPrepareResult{}, "", videoUpstreamMessage(err)
 		}
-	}
-	restored, ok := findRestoredFile(afterPack, knownPack, link.Name)
-	if !ok {
-		restored, ok = findRestoredFile(afterRoot, knownRoot, link.Name)
-	}
-	if !ok {
-		return videoPrepareResult{}, "", errors.New("转存已完成，但没有找到该视频")
+		var afterPack []pikpak.File
+		if pack, ok := findFolder(afterRoot, packFromSharedName); ok {
+			afterPack, err = client.ListAllFiles(ctx, pack.ID)
+			if err != nil {
+				return videoPrepareResult{}, "", videoUpstreamMessage(err)
+			}
+		}
+		var ok bool
+		restored, ok = findRestoredFile(afterPack, knownPack, link.Name)
+		if !ok {
+			restored, ok = findRestoredFile(afterRoot, knownRoot, link.Name)
+		}
+		if !ok {
+			return videoPrepareResult{}, "", errors.New("转存已完成，但没有找到该视频")
+		}
 	}
 	if restored.Name != targetName {
 		if err := client.Rename(ctx, restored.ID, targetName); err != nil {
@@ -239,7 +252,7 @@ func restoreOnAccount(ctx context.Context, deps Deps, uid int, acct store.PikPak
 		}
 		restored.Name = targetName
 	}
-	recordRestoredCopy(ctx, deps, uid, source, restored.ID, acct.ID)
+	recordShareFileCopy(ctx, deps, uid, source.shareID, source.fileID, acct.ID, restored.ID, link.Name, source.owner)
 	res, err := finishedVideoResult(ctx, deps, client, uid, acct.ID, restored)
 	return res, "", err
 }
@@ -251,30 +264,89 @@ func rotateReason(err error) string {
 	return strings.TrimSpace(probe.Redact(err.Error()))
 }
 
-// reuseRestoredCopy plays a copy an earlier 完整播放 left in Pack From Shared
-// (on any account), renaming it to the local name when that changed since.
-func reuseRestoredCopy(ctx context.Context, deps Deps, client *pikpak.Client, uid int, accountID string, source videoSource, file pikpak.File, targetName string) (videoPrepareResult, error) {
+// reuseShareFileCopy answers from the share-copy relation table: when the
+// share file's current copy is still reachable (after untrashing it if
+// needed), 完整播放 plays that copy instead of restoring again. A copy that is
+// permanently gone — or whose account was unbound — drops the relation; a read
+// that merely failed keeps it, so a transient outage cannot cause a duplicate
+// restore.
+func reuseShareFileCopy(ctx context.Context, deps Deps, uid int, source videoSource, targetName string) (videoPrepareResult, bool, error) {
+	rel, err := deps.Store.GetShareFileCopy(ctx, uid, source.shareID, source.fileID)
+	if errors.Is(err, store.ErrNotFound) {
+		return videoPrepareResult{}, false, nil
+	}
+	if err != nil {
+		return videoPrepareResult{}, false, err
+	}
+	client, err := deps.Sessions.ClientForAccount(ctx, uid, rel.AccountID)
+	if err != nil {
+		if errors.Is(err, pikpak.ErrNotBound) {
+			_ = deps.Store.DeleteShareFileCopy(ctx, uid, source.shareID, source.fileID)
+			return videoPrepareResult{}, false, nil
+		}
+		return videoPrepareResult{}, false, errSessionLoad
+	}
+
+	file, err := client.FileDetail(ctx, rel.CopyID)
+	trashed := false
+	if err != nil {
+		if !fileGone(err) {
+			// Network, auth or upstream failure: the copy may still exist, so
+			// keep the relation and report instead of restoring a duplicate.
+			return videoPrepareResult{}, false, videoUpstreamMessage(err)
+		}
+		// A 404 can mean the copy sits in the trash. Only a trash listing
+		// that also lacks it proves the copy is gone for good.
+		f, ok, terr := findFileInTrash(ctx, client, rel.CopyID)
+		if terr != nil {
+			return videoPrepareResult{}, false, videoUpstreamMessage(terr)
+		}
+		if !ok {
+			_ = deps.Store.DeleteShareFileCopy(ctx, uid, source.shareID, source.fileID)
+			return videoPrepareResult{}, false, nil
+		}
+		file, trashed = f, true
+	}
+	if file.Trashed {
+		trashed = true
+	}
+	if trashed {
+		taskID, err := client.BatchUntrash(ctx, []string{rel.CopyID})
+		if err != nil {
+			return videoPrepareResult{}, false, videoUpstreamMessage(err)
+		}
+		if _, err := waitTask(ctx, client, taskID); err != nil {
+			return videoPrepareResult{}, false, err
+		}
+		if f, err := client.FileDetail(ctx, rel.CopyID); err == nil {
+			file = f
+		}
+		file.Trashed = false
+	}
+	if file.ID == "" {
+		file.ID = rel.CopyID
+	}
 	if file.Name != targetName {
-		if err := client.Rename(ctx, file.ID, targetName); err != nil {
-			return videoPrepareResult{}, videoUpstreamMessage(err)
+		if err := client.Rename(ctx, rel.CopyID, targetName); err != nil {
+			return videoPrepareResult{}, false, videoUpstreamMessage(err)
 		}
 		file.Name = targetName
 	}
-	recordRestoredCopy(ctx, deps, uid, source, file.ID, accountID)
-	return finishedVideoResult(ctx, deps, client, uid, accountID, file)
+	res, err := finishedVideoResult(ctx, deps, client, uid, rel.AccountID, file)
+	return res, true, err
 }
 
-// recordRestoredCopy remembers which account's drive file backs the
-// favourite; the list then marks it ✅ and the next play skips the restore.
-func recordRestoredCopy(ctx context.Context, deps Deps, uid int, source videoSource, fileID, accountID string) {
-	// The cache badge belongs to the share file, not the saved favourite: a
-	// restore started from a plain share tab needs it too.
-	restored := true
-	markShareCacheBadges(ctx, deps, uid, source.shareID, source.fileID, &restored, nil)
-	if source.favorite == nil {
+// recordShareFileCopy records where the share file's copy now lives. The old
+// share-cache restored flag is no longer written: every response computes the
+// badge from this table.
+func recordShareFileCopy(ctx context.Context, deps Deps, uid int, shareID, fileID, accountID, copyID, name, owner string) {
+	if deps.Store == nil {
 		return
 	}
-	_ = deps.Store.SetVideoFavoriteRestoredID(ctx, uid, source.favorite.ID, fileID, accountID)
+	_ = deps.Store.PutShareFileCopy(ctx, uid, store.ShareFileCopy{
+		ShareID: shareID, FileID: fileID, AccountID: accountID, CopyID: copyID,
+		Name: name, Owner: owner,
+	})
 }
 
 // finishedVideoResult signs the proxy URL under the copy's own account and,
@@ -432,18 +504,6 @@ func findFolder(files []pikpak.File, name string) (pikpak.File, bool) {
 	return pikpak.File{}, false
 }
 
-func findSameVideo(files []pikpak.File, name string, size int64) (pikpak.File, bool) {
-	for _, f := range files {
-		if f.Kind != "drive#file" || f.Name != name {
-			continue
-		}
-		if size == 0 || f.Size == size {
-			return f, true
-		}
-	}
-	return pikpak.File{}, false
-}
-
 // makeRoom frees enough quota for need bytes. It purges the oldest files in
 // 我的视频/临时 first, then the oldest files in the root Pack From Shared
 // folder, re-reading the quota after each settled delete because PikPak's
@@ -529,7 +589,7 @@ func purgeOldest(ctx context.Context, client *pikpak.Client, parentID string, ne
 		if err != nil {
 			return videoUpstreamMessage(err)
 		}
-		if err := waitTask(ctx, client, task); err != nil {
+		if _, err := waitTask(ctx, client, task); err != nil {
 			return err
 		}
 	}
@@ -576,18 +636,18 @@ func findRestoredFile(after []pikpak.File, known map[string]bool, name string) (
 	return first, first.ID != ""
 }
 
-func waitTask(ctx context.Context, client *pikpak.Client, taskID string) error {
+func waitTask(ctx context.Context, client *pikpak.Client, taskID string) (pikpak.Task, error) {
 	if taskID == "" {
-		return nil
+		return pikpak.Task{}, nil
 	}
-	_, ok, err := client.WaitTaskSettled(ctx, taskID, videoTaskTimeout, videoTaskInterval)
+	task, ok, err := client.WaitTaskSettled(ctx, taskID, videoTaskTimeout, videoTaskInterval)
 	if err != nil {
-		return videoUpstreamMessage(err)
+		return pikpak.Task{}, videoUpstreamMessage(err)
 	}
 	if !ok {
-		return errors.New("PikPak 任务超时，请稍后重试")
+		return pikpak.Task{}, errors.New("PikPak 任务超时，请稍后重试")
 	}
-	return nil
+	return task, nil
 }
 
 // signVideoResult signs the proxy URL under the copy's own account: the
@@ -606,12 +666,38 @@ func signVideoResult(deps Deps, uid int, accountID string, file pikpak.File) (vi
 	}, nil
 }
 
-// findFileByID returns the file with the given id from one folder listing.
-func findFileByID(files []pikpak.File, id string) (pikpak.File, bool) {
-	for _, f := range files {
-		if f.ID == id {
-			return f, true
-		}
+// fileGone reports whether the upstream definitively says the file is not
+// there. Only then may a relation be dropped: a 5xx or a network failure says
+// nothing about the copy.
+func fileGone(err error) bool {
+	var apiErr *pikpak.APIError
+	if errors.As(err, &apiErr) {
+		return apiErr.Status == http.StatusNotFound || apiErr.Status == http.StatusGone
 	}
-	return pikpak.File{}, false
+	return false
+}
+
+// findFileInTrash pages through the drive trash looking for one id.
+func findFileInTrash(ctx context.Context, client *pikpak.Client, id string) (pikpak.File, bool, error) {
+	pageToken := ""
+	for pages := 0; pages < 50; pages++ {
+		page, err := client.ListFiles(ctx, "", pikpak.ListOptions{
+			PageToken: pageToken,
+			Limit:     100,
+			Filters:   trashFilters,
+		})
+		if err != nil {
+			return pikpak.File{}, false, err
+		}
+		for _, f := range page.Items {
+			if f.ID == id {
+				return f, true, nil
+			}
+		}
+		if page.NextPageToken == "" {
+			return pikpak.File{}, false, nil
+		}
+		pageToken = page.NextPageToken
+	}
+	return pikpak.File{}, false, nil
 }

@@ -2,10 +2,10 @@ import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import StatusBar from '../components/StatusBar'
 import { ApiError, apiDelete, apiGet, apiPatch, apiPost, basePath } from '../api'
 import { dateText } from '../dates'
-import { downloadErrorMessage, queueDownloads, type DownloadItem } from '../downloads'
+import { downloadErrorMessage, markActionLabel, markDownloads, queueDownloads, type DownloadItem } from '../downloads'
 import Player from '../components/Player'
 import FileGrid from '../components/FileGrid'
-import { CheckIcon, FileIcon, GridIcon, ListIcon, RefreshIcon, StarIcon, TrashIcon } from '../components/icons'
+import { CheckIcon, DownloadedIcon, FileIcon, GridIcon, ListIcon, RefreshIcon, StarIcon, TrashIcon } from '../components/icons'
 import { formatSize, thumbPath, type FileItem } from '../files'
 import { iinaURL } from '../iina'
 import { useFileSelection } from '../useFileSelection'
@@ -14,9 +14,12 @@ import {
   groupCards,
   groupLabelOf,
   groupLabelText,
+  groupNameFromInput,
   groupVideoFavorites,
+  isReservedGroupName,
   selectedFileIDs,
   type GroupCard,
+  ungroupedKey,
   type VideoFavorite,
   type VideoFavoriteGroup,
 } from '../videoFavorites'
@@ -38,6 +41,7 @@ function toFileItem(f: VideoFavorite): FileItem {
     kind: 'drive#file',
     size: f.size,
     restored: f.restored,
+    downloaded: f.downloaded,
   }
 }
 
@@ -164,7 +168,15 @@ export default function VideoFavorites() {
         const job = await waitForVideoJob(started.job_id, {
           get: (id) => apiGet(`videos/jobs/${encodeURIComponent(id)}`),
         })
-        if (job.file_id) copies.push({ file_id: job.file_id, account_id: job.account_id ?? '' })
+        if (job.file_id)
+          copies.push({
+            file_id: job.file_id,
+            account_id: job.account_id ?? '',
+            share_id: f.share_id,
+            share_file_id: f.file_id,
+            share_name: f.name,
+            share_owner: f.owner,
+          })
       }
       notify(await queueDownloads(copies, lang), 'info')
       clear()
@@ -176,18 +188,77 @@ export default function VideoFavorites() {
     }
   }
 
+  // 人工标记已下载 / 未下载 corrects the history for the selected videos. It is
+  // not a blacklist: a later successful download records the state again.
+  async function markPicked(list: VideoFavorite[]) {
+    if (list.length === 0) return
+    const downloaded = !list.every((f) => f.downloaded)
+    setBusy('mark')
+    try {
+      notify(
+        await markDownloads(
+          list.map((f) => ({ share_id: f.share_id, file_id: f.file_id, name: f.name, owner: f.owner })),
+          downloaded,
+          lang,
+        ),
+        'info',
+      )
+      const ids = new Set(list.map((f) => f.id))
+      setItems((prev) => (prev ?? []).map((f) => (ids.has(f.id) ? { ...f, downloaded } : f)))
+      clear()
+    } catch (err) {
+      if (!(err instanceof ApiError)) notifyError((err as Error).message)
+    } finally {
+      setBusy('')
+    }
+  }
+
   // Groups are local: renaming one labels every video in it, and dragging a
   // video between groups writes its label. PikPak knows nothing about either.
   async function renameGroup(group: VideoFavoriteGroup) {
-    const next = window.prompt(t('vfav.group_rename_prompt'), group.label)
+    // The ungrouped card starts empty so confirming it does not fold the
+    // whole group back into "derive from the share".
+    const next = window.prompt(
+      t('vfav.group_rename_prompt'),
+      group.label === ungroupedKey ? '' : group.label,
+    )
     if (next === null) return
-    const label = next.trim()
-    if (!label || label === group.label) return
+    if (isReservedGroupName(next)) {
+      notifyError(t('vfav.reserved_group_name'))
+      return
+    }
+    const label = groupNameFromInput(next)
+    if (label === group.label) return
     setBusy('group')
     try {
       await apiPatch('video-favorites/groups', { from_key: group.key, label })
       await load()
-      notify(t('vfav.group_renamed').replace('{label}', label), 'info')
+      notify(t('vfav.group_renamed').replace('{label}', groupLabelText(label, t)), 'info')
+    } catch (err) {
+      if (!(err instanceof ApiError)) notifyError((err as Error).message)
+    } finally {
+      setBusy('')
+    }
+  }
+
+  // 重命名分组 merges every picked video into one group: cross-group picks
+  // collapse, and a blank answer files them under 未分组.
+  async function renamePickedGroup() {
+    if (picked.length === 0) return
+    const raw = window.prompt(t('vfav.rename_group_prompt'), '')
+    if (raw === null) return
+    if (isReservedGroupName(raw)) {
+      notifyError(t('vfav.reserved_group_name'))
+      return
+    }
+    const target = groupNameFromInput(raw)
+    setBusy('group')
+    try {
+      for (const f of picked) await apiPatch(`video-favorites/${f.id}`, { group_label: target })
+      const ids = new Set(picked.map((f) => f.id))
+      setItems((prev) => (prev ?? []).map((f) => (ids.has(f.id) ? { ...f, group_label: target } : f)))
+      notify(t('vfav.group_renamed').replace('{label}', groupLabelText(target, t)), 'info')
+      clear()
     } catch (err) {
       if (!(err instanceof ApiError)) notifyError((err as Error).message)
     } finally {
@@ -297,8 +368,24 @@ export default function VideoFavorites() {
         >
           {busy === 'download' ? t('vfav.preparing_download') : t('common.download')}
         </button>
+        <button
+          type="button"
+          disabled={picked.length === 0 || busy !== ''}
+          onClick={() => void markPicked(picked)}
+          title={t('share.badge_downloaded')}
+        >
+          <DownloadedIcon /> {markActionLabel(picked, lang) ?? t('download.mark_downloaded')}
+        </button>
         <button type="button" disabled={!one || busy !== ''} onClick={() => one && void rename(one)}>
           {t('account.rename')}
+        </button>
+        <button
+          type="button"
+          disabled={picked.length === 0 || busy !== ''}
+          onClick={() => void renamePickedGroup()}
+          title={t('vfav.rename_group_title')}
+        >
+          {t('vfav.rename_group')}
         </button>
         <button type="button" className="danger" disabled={picked.length === 0 || busy !== ''} onClick={() => void remove(picked)}>
           <TrashIcon size={14} /> {t('vfav.remove_favorite')}
@@ -386,13 +473,19 @@ export default function VideoFavorites() {
               onDragEnd={endDrag}
               onDropOn={() => undefined}
               badge={(f) =>
-                f.restored
+                f.downloaded
                   ? {
-                      icon: <CheckIcon size={13} />,
-                      title: t('vfav.restored_badge'),
-                      kind: 'restored' as const,
+                      icon: <DownloadedIcon size={13} />,
+                      title: t('share.badge_downloaded'),
+                      kind: 'downloaded' as const,
                     }
-                  : null
+                  : f.restored
+                    ? {
+                        icon: <CheckIcon size={13} />,
+                        title: t('vfav.restored_badge'),
+                        kind: 'restored' as const,
+                      }
+                    : null
               }
             />
           </section>
@@ -445,10 +538,16 @@ export default function VideoFavorites() {
                     onDoubleClick={() => void fullPlay(f)}
                   >
                     <td className="col-status">
-                      {f.restored && (
-                        <span className="list-badge restored" title={t('vfav.restored_badge')}>
-                          <CheckIcon size={14} />
+                      {f.downloaded ? (
+                        <span className="list-badge downloaded" title={t('share.badge_downloaded')}>
+                          <DownloadedIcon size={14} />
                         </span>
+                      ) : (
+                        f.restored && (
+                          <span className="list-badge restored" title={t('vfav.restored_badge')}>
+                            <CheckIcon size={14} />
+                          </span>
+                        )
                       )}
                     </td>
                     <td>

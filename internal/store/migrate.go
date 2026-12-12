@@ -259,4 +259,50 @@ CREATE INDEX idx_share_cache_entries_parent
 -- everything. The retry time is derived from this, never stored beside it.
 ALTER TABLE share_cache_state ADD COLUMN error_kind TEXT NOT NULL DEFAULT '';
 `,
+	`
+-- share_file_copies is the one authoritative answer to "where is the copy of
+-- this share file". (uid, share_id, share_file_id) identifies the share file;
+-- the row names the account whose drive holds its current copy. A re-restore
+-- on another account updates the row instead of adding a second one. The row
+-- is deleted only when the copy is permanently gone (permanent delete, empty
+-- trash, unbind); moving it to the trash keeps the row so the badge returns
+-- after a restore.
+CREATE TABLE share_file_copies (
+  uid             INTEGER NOT NULL,
+  share_id        TEXT NOT NULL,
+  share_file_id   TEXT NOT NULL,
+  account_id      TEXT NOT NULL DEFAULT '',
+  copy_file_id    TEXT NOT NULL,
+  share_file_name TEXT NOT NULL DEFAULT '',
+  share_owner     TEXT NOT NULL DEFAULT '',
+  created_at      TEXT NOT NULL,
+  updated_at      TEXT NOT NULL,
+  PRIMARY KEY (uid, share_id, share_file_id)
+);
+CREATE INDEX idx_share_file_copies_uid_copy ON share_file_copies(uid, copy_file_id);
+CREATE INDEX idx_share_file_copies_uid_account ON share_file_copies(uid, account_id);
+
+-- share_downloads remembers "this share file was downloaded once". It is
+-- independent of the copy relation: deleting the copy never deletes history,
+-- which is what keeps the 已下载 badge after the copy is purged.
+CREATE TABLE share_downloads (
+  uid                 INTEGER NOT NULL,
+  share_owner         TEXT NOT NULL DEFAULT '',
+  share_id            TEXT NOT NULL,
+  share_file_id       TEXT NOT NULL,
+  share_file_name     TEXT NOT NULL DEFAULT '',
+  first_downloaded_at TEXT NOT NULL,
+  last_downloaded_at  TEXT NOT NULL,
+  PRIMARY KEY (uid, share_id, share_file_id)
+);
+CREATE INDEX idx_share_downloads_uid_file ON share_downloads(uid, share_file_id);
+
+-- A download job carries the share file it came from, so a successful
+-- transfer can record its history and copy relation in the same transaction.
+-- Jobs queued before this migration have empty values and never record.
+ALTER TABLE download_jobs ADD COLUMN source_share_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE download_jobs ADD COLUMN source_share_file_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE download_jobs ADD COLUMN source_share_name TEXT NOT NULL DEFAULT '';
+ALTER TABLE download_jobs ADD COLUMN source_share_owner TEXT NOT NULL DEFAULT '';
+`,
 }

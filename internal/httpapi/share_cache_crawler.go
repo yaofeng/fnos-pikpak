@@ -261,7 +261,7 @@ func shareAnnotationEntries(folderID string, files []pikpak.File, annotations sh
 			MimeType:     f.MimeType,
 			ModifiedTime: f.ModifiedTime,
 			Phase:        f.Phase,
-			Restored:     annotations.restoredFor(f),
+			Restored:     false, // computed per response from share_file_copies
 			Favorited:    annotations.favoritedFor(f),
 		})
 	}

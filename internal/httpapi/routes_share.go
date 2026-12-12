@@ -108,14 +108,14 @@ func registerShareRoutes(mux *http.ServeMux, deps Deps) {
 			r.Context(), id.UID, shareID, "", "", shareCachePageSize); err == nil {
 			now := time.Now()
 			touchShareCacheDirAccess(r.Context(), deps, id.UID, shareID, "", now)
-			for k, v := range shareDirPageFields(dir, shareCacheItems(rows), next, total,
+			for k, v := range shareDirPageFields(dir, shareCacheItems(r.Context(), deps, id.UID, shareID, rows), next, total,
 				partial || shareCacheDirDue(dir, now),
 				shareCacheDirRefreshing(r.Context(), deps, id.UID, shareID, "", now)) {
 				payload[k] = v
 			}
 		} else {
 			// Degraded: the cache write failed, but the open itself worked.
-			items := shareCacheItems(entries)
+			items := shareCacheItems(r.Context(), deps, id.UID, shareID, entries)
 			total := len(items)
 			if len(items) > shareCachePageSize {
 				items = items[:shareCachePageSize]
@@ -174,7 +174,7 @@ func registerShareRoutes(mux *http.ServeMux, deps Deps) {
 					if stale || !dir.Complete {
 						queueShareDirRefresh(deps, id.UID, shareID, folderID, isFav)
 					}
-					writeShareDirPage(w, dir, shareCacheItems(entries), next, total, stale,
+					writeShareDirPage(w, dir, shareCacheItems(r.Context(), deps, id.UID, shareID, entries), next, total, stale,
 						shareCacheDirRefreshing(r.Context(), deps, id.UID, shareID, folderID, now))
 					return
 				}
@@ -230,12 +230,12 @@ func registerShareRoutes(mux *http.ServeMux, deps Deps) {
 		if dir, rows, next, total, partial, err := deps.Store.GetShareCacheDirPage(
 			r.Context(), id.UID, shareID, folderID, "", shareCachePageSize); err == nil {
 			touchShareCacheDirAccess(r.Context(), deps, id.UID, shareID, folderID, now)
-			writeShareDirPage(w, dir, shareCacheItems(rows), next, total,
+			writeShareDirPage(w, dir, shareCacheItems(r.Context(), deps, id.UID, shareID, rows), next, total,
 				partial || shareCacheDirDue(dir, now),
 				shareCacheDirRefreshing(r.Context(), deps, id.UID, shareID, folderID, now))
 			return
 		}
-		writeShareDirDegraded(w, entries, complete,
+		writeShareDirDegraded(w, r.Context(), deps, id.UID, shareID, entries, complete,
 			shareCacheDirRefreshing(r.Context(), deps, id.UID, shareID, folderID, now))
 	})
 
@@ -344,7 +344,15 @@ func registerShareRoutes(mux *http.ServeMux, deps Deps) {
 				})
 				continue
 			}
-			if _, err := nc.C.RestoreShare(r.Context(), shareID, token, body.FileIDs); err != nil {
+			// Snapshot before the restore so an empty task file_id still has
+			// a diff to identify the new copies. The snapshot only covers the
+			// account about to restore, and only when a restore really runs.
+			before, snapErr := snapshotRestoreTargets(r.Context(), nc.C)
+			if snapErr != nil {
+				slog.Warn("share restore: snapshot targets", "share_id", shareID, "account_id", nc.Account.ID, "err", snapErr)
+			}
+			taskID, err := nc.C.RestoreShare(r.Context(), shareID, token, body.FileIDs)
+			if err != nil {
 				if !isAccountLevelErr(err) {
 					writeUpstreamError(w, err)
 					return
@@ -355,14 +363,14 @@ func registerShareRoutes(mux *http.ServeMux, deps Deps) {
 				})
 				continue
 			}
+			// Registration waits for the task in the background; the route
+			// answers now. Failures there are logged and change nothing here.
+			go registerRestoredCopies(context.Background(), deps, id.UID, shareID,
+				nc.Account.ID, nc.C, taskID, append([]string(nil), body.FileIDs...), before)
 			resp := map[string]any{"ok": true}
 			if nc.Account.ID != "" {
 				resp["account_id"] = nc.Account.ID
 				resp["account_name"] = accountLabel(nc.Account)
-			}
-			restored := true
-			for _, fileID := range body.FileIDs {
-				markShareCacheBadges(r.Context(), deps, id.UID, shareID, fileID, &restored, nil)
 			}
 			writeJSON(w, http.StatusOK, resp)
 			return
@@ -524,7 +532,7 @@ func serveCachedShareRoot(ctx context.Context, w http.ResponseWriter, deps Deps,
 		owner = strings.TrimSpace(fav.OwnerName)
 	}
 	write := func(owner string) {
-		payload := shareDirPageFields(dir, shareCacheItems(entries), next, total, !fresh,
+		payload := shareDirPageFields(dir, shareCacheItems(ctx, deps, uid, fav.ShareID, entries), next, total, !fresh,
 			shareCacheDirRefreshing(ctx, deps, uid, fav.ShareID, "", time.Now()))
 		payload["share_id"] = fav.ShareID
 		payload["title"] = title
@@ -598,7 +606,7 @@ func serveCachedShareRoot(ctx context.Context, w http.ResponseWriter, deps Deps,
 
 // shareCacheItems renders cached rows in the same JSON shape a live listing
 // uses, so the browser cannot tell a cached listing from a live one.
-func shareCacheItems(entries []store.ShareCacheEntry) []map[string]any {
+func shareCacheItems(ctx context.Context, deps Deps, uid int, shareID string, entries []store.ShareCacheEntry) []map[string]any {
 	out := make([]map[string]any, 0, len(entries))
 	for _, e := range entries {
 		raw, _ := json.Marshal(pikpak.File{
@@ -614,10 +622,11 @@ func shareCacheItems(entries []store.ShareCacheEntry) []map[string]any {
 		})
 		var item map[string]any
 		_ = json.Unmarshal(raw, &item)
-		item["restored"] = e.Restored
+		item["restored"] = false
 		item["favorited"] = e.Favorited
 		out = append(out, item)
 	}
+	markShareItems(ctx, deps, uid, shareID, out)
 	return out
 }
 
@@ -734,8 +743,8 @@ func writeShareDirPage(w http.ResponseWriter, dir store.ShareCacheDir, items []m
 
 // writeShareDirDegraded answers a browse whose cache write failed: the live
 // rows are still a valid first page, they just carry no useful cursor.
-func writeShareDirDegraded(w http.ResponseWriter, entries []store.ShareCacheEntry, complete, refreshing bool) {
-	items := shareCacheItems(entries)
+func writeShareDirDegraded(w http.ResponseWriter, ctx context.Context, deps Deps, uid int, shareID string, entries []store.ShareCacheEntry, complete, refreshing bool) {
+	items := shareCacheItems(ctx, deps, uid, shareID, entries)
 	total := len(items)
 	if len(items) > shareCachePageSize {
 		items = items[:shareCachePageSize]
@@ -1108,7 +1117,6 @@ type shareVideoKey struct {
 // 视频收藏夹. The listing writes them, and the crawler stores them, from the
 // same snapshot: one pass listing and one video-favourite read per share.
 type shareAnnotations struct {
-	copies          []packListing
 	favorited       map[string]bool
 	favoritedByName map[shareVideoKey]bool
 }
@@ -1126,16 +1134,7 @@ func loadShareAnnotations(ctx context.Context, deps Deps, uid int, shareID strin
 			}
 		}
 	}
-	ann.copies = packCopies(ctx, deps, uid)
 	return ann
-}
-
-func (a shareAnnotations) restoredFor(f pikpak.File) bool {
-	if f.Kind != "drive#file" {
-		return false
-	}
-	_, _, ok := findCopyAcross(a.copies, "", f.Name, f.Name, f.Size)
-	return ok
 }
 
 func (a shareAnnotations) favoritedFor(f pikpak.File) bool {

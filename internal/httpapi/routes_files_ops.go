@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"fnos-pikpak/internal/fnos"
 )
 
 const maxBatchIDs = 200
@@ -152,7 +154,7 @@ func registerBatch(mux *http.ServeMux, deps Deps, op string, needTarget bool) {
 		if !ok {
 			return
 		}
-		client, _, ok := accountClient(w, r, deps)
+		client, acct, ok := accountClient(w, r, deps)
 		if !ok {
 			return
 		}
@@ -182,6 +184,13 @@ func registerBatch(mux *http.ServeMux, deps Deps, op string, needTarget bool) {
 		if err != nil {
 			writeUpstreamError(w, err)
 			return
+		}
+		// A permanent delete removes the copies' relation rows; the download
+		// history stays (曾下载). A pending task has not deleted anything yet,
+		// so the relation is kept for the next self-heal to drop.
+		if op == "delete" && resp["ok"] == true && resp["pending"] == false {
+			identity, _ := fnos.IdentityFrom(r.Context())
+			_ = deps.Store.DeleteShareFileCopiesByCopies(r.Context(), identity.UID, acct.ID, body.IDs)
 		}
 		writeJSON(w, http.StatusOK, resp)
 	})

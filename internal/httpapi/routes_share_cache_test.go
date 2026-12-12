@@ -818,6 +818,13 @@ func TestShareCacheExportImportRoundTrip(t *testing.T) {
 		}
 	}
 
+	// The restored flag is computed from the relation table, not from the
+	// imported cache column; seed the relation the import cannot carry.
+	if err := st.PutShareFileCopy(ctx, 1000, store.ShareFileCopy{
+		ShareID: "VO1", FileID: "f1", AccountID: "acct-a", CopyID: "df1",
+	}); err != nil {
+		t.Fatalf("relation: %v", err)
+	}
 	rec, body := getJSON(t, h, "/api/share-cache/search?q=needle", "1000")
 	if rec.Code != http.StatusOK || body["total"] != float64(3) {
 		t.Fatalf("search after import = %d %v", rec.Code, body)

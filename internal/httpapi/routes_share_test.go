@@ -520,8 +520,14 @@ func TestShareCacheOpenServesFreshRootWithoutUpstream(t *testing.T) {
 		t.Fatalf("crawl: %v", err)
 	}
 	yes := true
-	if err := st.UpdateShareCacheBadges(ctx, 1000, fav.ShareID, "f1", &yes, &yes); err != nil {
+	if err := st.UpdateShareCacheBadges(ctx, 1000, fav.ShareID, "f1", nil, &yes); err != nil {
 		t.Fatalf("badge: %v", err)
+	}
+	// restored is computed from the relation table on every response.
+	if err := st.PutShareFileCopy(ctx, 1000, store.ShareFileCopy{
+		ShareID: fav.ShareID, FileID: "f1", AccountID: "acct-a", CopyID: "df1",
+	}); err != nil {
+		t.Fatalf("relation: %v", err)
 	}
 	h := NewMux(deps)
 

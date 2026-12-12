@@ -734,6 +734,10 @@ a.btn-icon {
   color: #e6a100;
 }
 
+.tile-badge.downloaded {
+  color: #12a150;
+}
+
 .list-badge {
   display: inline-flex;
   align-items: center;
@@ -746,6 +750,10 @@ a.btn-icon {
 
 .list-badge.star {
   color: #e6a100;
+}
+
+.list-badge.downloaded {
+  color: #12a150;
 }
 
 .tile-thumb {

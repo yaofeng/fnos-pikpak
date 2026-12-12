@@ -21,7 +21,7 @@ func registerVideoFavoriteRoutes(mux *http.ServeMux, deps Deps) {
 			writeError(w, http.StatusInternalServerError, "internal", "读取视频收藏失败")
 			return
 		}
-		markRestoredCopies(r.Context(), deps, id.UID, items)
+		markVideoFavoriteStates(r.Context(), deps, id.UID, items)
 		writeJSON(w, http.StatusOK, map[string]any{"items": items})
 	})
 
@@ -192,33 +192,26 @@ func writeVideoFavoriteError(w http.ResponseWriter, err error, fallback string) 
 	writeError(w, http.StatusInternalServerError, "internal", fallback)
 }
 
-// markRestoredCopies sets Restored on the favourites whose copy from an earlier
-// 完整播放 still exists — in any account's Pack From Shared, or the root for
-// older accounts. One parallel listing round answers for the whole page. The
-// badge claims a copy exists, so when the drives cannot be read it stays off:
-// the stored id says where a copy once was, not that it survived a later
-// delete.
-func markRestoredCopies(ctx context.Context, deps Deps, uid int, items []store.VideoFavorite) {
-	wanted := false
-	for _, fav := range items {
-		if fav.RestoredFileID != "" {
-			wanted = true
-			break
-		}
-	}
-	if !wanted {
+// markVideoFavoriteStates sets Restored on the favourites from the share-copy
+// relation table: a row means a copy still exists upstream. One query answers
+// the whole page, and a failed read leaves the badge off (it claims a copy
+// exists, so it must not be assumed).
+func markVideoFavoriteStates(ctx context.Context, deps Deps, uid int, items []store.VideoFavorite) {
+	if len(items) == 0 {
 		return
 	}
-	present := map[string]bool{}
-	for _, listing := range packCopies(ctx, deps, uid) {
-		for id := range fileIDs(listing.Root) {
-			present[id] = true
-		}
-		for id := range fileIDs(listing.Pack) {
-			present[id] = true
+	refs := make([]store.ShareDownloadRef, 0, len(items))
+	for _, f := range items {
+		refs = append(refs, store.ShareDownloadRef{ShareID: f.ShareID, FileID: f.FileID})
+	}
+	if set, err := deps.Store.ShareFileCopies(ctx, uid, refs); err == nil {
+		for i := range items {
+			items[i].Restored = set[refs[i]].CopyID != ""
 		}
 	}
-	for i := range items {
-		items[i].Restored = items[i].RestoredFileID != "" && present[items[i].RestoredFileID]
+	if downloaded, err := deps.Store.ShareDownloadsSet(ctx, uid, refs); err == nil {
+		for i := range items {
+			items[i].Downloaded = downloaded[refs[i]]
+		}
 	}
 }

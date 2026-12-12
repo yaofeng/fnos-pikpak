@@ -3,6 +3,7 @@ package transfer
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"sort"
 	"sync"
 	"time"
@@ -333,38 +334,59 @@ func (q *Queue) runDownload(parent context.Context, job store.DownloadJob) {
 		// Deleted while it ran; there is no row left to update.
 		return
 	}
-	switch {
-	case err == nil:
+	if err == nil {
 		cur.Status = "done"
 		cur.Downloaded = cur.Size
 		cur.ErrorCode = ""
 		cur.ErrorMessage = ""
-	case errors.Is(err, context.Canceled):
-		switch {
-		case cur.Status != "running":
-			// Pause/cancel already wrote the status.
-		case parent.Err() != nil:
-			// The service is stopping. Put the job back in the queue so the
-			// next start resumes it instead of showing a canceled transfer.
-			cur.Status = "queued"
-		default:
-			cur.Status = "canceled"
+		// done + download history + copy relation commit together. A job row
+		// deleted while it ran is never resurrected.
+		if q.completeDownload(parent, cur) {
+			return
 		}
-	case errors.Is(err, ErrInsufficientSpace):
-		cur.Status = "failed"
-		cur.ErrorCode = "insufficient_space"
-		cur.ErrorMessage = "磁盘剩余空间不足"
-	case errors.Is(err, ErrSizeMismatch):
-		cur.Status = "failed"
-		cur.ErrorCode = "size_mismatch"
-		cur.ErrorMessage = "下载大小与文件不一致"
-	default:
-		cur.Status = "failed"
-		cur.ErrorCode = "download_failed"
-		cur.ErrorMessage = probe.Redact(err.Error())
+	} else {
+		switch {
+		case errors.Is(err, context.Canceled):
+			switch {
+			case cur.Status != "running":
+				// Pause/cancel already wrote the status.
+			case parent.Err() != nil:
+				// The service is stopping. Put the job back in the queue so the
+				// next start resumes it instead of showing a canceled transfer.
+				cur.Status = "queued"
+			default:
+				cur.Status = "canceled"
+			}
+		case errors.Is(err, ErrInsufficientSpace):
+			cur.Status = "failed"
+			cur.ErrorCode = "insufficient_space"
+			cur.ErrorMessage = "磁盘剩余空间不足"
+		case errors.Is(err, ErrSizeMismatch):
+			cur.Status = "failed"
+			cur.ErrorCode = "size_mismatch"
+			cur.ErrorMessage = "下载大小与文件不一致"
+		default:
+			cur.Status = "failed"
+			cur.ErrorCode = "download_failed"
+			cur.ErrorMessage = probe.Redact(err.Error())
+		}
 	}
 	_ = q.Store.FinishDownloadJob(context.WithoutCancel(parent), cur.UID, cur.ID,
 		cur.Status, cur.ErrorCode, cur.ErrorMessage, cur.Downloaded)
+}
+
+// completeDownload records a successful transfer in one transaction, retrying
+// once. If the record still fails, the caller falls back to a plain done write
+// so the job is not left running forever.
+func (q *Queue) completeDownload(parent context.Context, job store.DownloadJob) bool {
+	for attempt := 0; attempt < 2; attempt++ {
+		ok, err := q.Store.CompleteDownloadJob(context.WithoutCancel(parent), job)
+		if err == nil {
+			return ok
+		}
+		slog.Warn("download completion: recording failed", "job", job.ID, "attempt", attempt+1, "err", err)
+	}
+	return false
 }
 
 func (q *Queue) downloader(uid int, job *store.DownloadJob) (*Downloader, error) {

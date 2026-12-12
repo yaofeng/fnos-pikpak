@@ -27,12 +27,14 @@ type VideoFavorite struct {
 	GroupLabel string    `json:"group_label"`
 	CreatedAt  time.Time `json:"created_at"`
 
-	// RestoredFileID is the copy left in Pack From Shared by an earlier
-	// 完整播放; RestoredAccountID names the account whose drive holds it and
-	// Restored says whether that copy still exists upstream.
-	RestoredFileID    string `json:"restored_file_id"`
-	RestoredAccountID string `json:"restored_account_id"`
-	Restored          bool   `json:"restored"`
+	// Restored is computed per response from the share-copy relation table;
+	// it says a copy still exists upstream. The old persisted
+	// restored_file_id / restored_account_id columns are no longer read or
+	// written (the physical columns stay for an in-place upgrade).
+	Restored bool `json:"restored"`
+	// Downloaded is computed per response from share_downloads: the share file
+	// was downloaded at least once.
+	Downloaded bool `json:"downloaded"`
 
 	PassCode string `json:"-"`
 	encPass  []byte
@@ -77,7 +79,7 @@ ON CONFLICT(uid, share_id, file_id) DO UPDATE SET
 
 func (s *Store) videoFavoriteByKey(ctx context.Context, uid int, shareID, fileID string) (VideoFavorite, error) {
 	row := s.db.QueryRowContext(ctx, `
-SELECT id, uid, share_id, file_id, name, size, owner, share_title, display_name, group_label, restored_file_id, restored_account_id, pass_code_enc, created_at
+SELECT id, uid, share_id, file_id, name, size, owner, share_title, display_name, group_label, pass_code_enc, created_at
 FROM video_favorites WHERE uid = ? AND share_id = ? AND file_id = ?`, uid, shareID, fileID)
 	return scanVideoFavorite(row)
 }
@@ -106,7 +108,7 @@ WHERE uid = ? AND share_id = ? AND length(pass_code_enc) > 0 LIMIT 1`, uid, shar
 // ListVideoFavorites returns the user's saved videos, newest first.
 func (s *Store) ListVideoFavorites(ctx context.Context, uid int) ([]VideoFavorite, error) {
 	rows, err := s.db.QueryContext(ctx, `
-SELECT id, uid, share_id, file_id, name, size, owner, share_title, display_name, group_label, restored_file_id, restored_account_id, pass_code_enc, created_at
+SELECT id, uid, share_id, file_id, name, size, owner, share_title, display_name, group_label, pass_code_enc, created_at
 FROM video_favorites WHERE uid = ? ORDER BY created_at DESC`, uid)
 	if err != nil {
 		return nil, err
@@ -127,7 +129,7 @@ FROM video_favorites WHERE uid = ? ORDER BY created_at DESC`, uid)
 // GetVideoFavorite returns one saved video with its pass code decrypted.
 func (s *Store) GetVideoFavorite(ctx context.Context, uid int, id int64) (VideoFavorite, error) {
 	row := s.db.QueryRowContext(ctx, `
-SELECT id, uid, share_id, file_id, name, size, owner, share_title, display_name, group_label, restored_file_id, restored_account_id, pass_code_enc, created_at
+SELECT id, uid, share_id, file_id, name, size, owner, share_title, display_name, group_label, pass_code_enc, created_at
 FROM video_favorites WHERE uid = ? AND id = ?`, uid, id)
 	fav, err := scanVideoFavorite(row)
 	if err != nil {
@@ -159,7 +161,7 @@ func (s *Store) RenameVideoFavorite(ctx context.Context, uid int, id int64, name
 		return VideoFavorite{}, ErrNotFound
 	}
 	row := s.db.QueryRowContext(ctx, `
-SELECT id, uid, share_id, file_id, name, size, owner, share_title, display_name, group_label, restored_file_id, restored_account_id, pass_code_enc, created_at
+SELECT id, uid, share_id, file_id, name, size, owner, share_title, display_name, group_label, pass_code_enc, created_at
 FROM video_favorites WHERE uid = ? AND id = ?`, uid, id)
 	fav, err := scanVideoFavorite(row)
 	if err != nil {
@@ -188,8 +190,8 @@ func scanVideoFavorite(row rowScanner) (VideoFavorite, error) {
 	var fav VideoFavorite
 	var created string
 	if err := row.Scan(&fav.ID, &fav.UID, &fav.ShareID, &fav.FileID, &fav.Name, &fav.Size,
-		&fav.Owner, &fav.ShareTitle, &fav.DisplayName, &fav.GroupLabel, &fav.RestoredFileID,
-		&fav.RestoredAccountID, &fav.encPass, &created); err != nil {
+		&fav.Owner, &fav.ShareTitle, &fav.DisplayName, &fav.GroupLabel,
+		&fav.encPass, &created); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return VideoFavorite{}, ErrNotFound
 		}
@@ -237,7 +239,7 @@ func (s *Store) MoveVideoFavoriteGroup(ctx context.Context, uid int, id int64, l
 		return VideoFavorite{}, ErrNotFound
 	}
 	row := s.db.QueryRowContext(ctx, `
-SELECT id, uid, share_id, file_id, name, size, owner, share_title, display_name, group_label, restored_file_id, restored_account_id, pass_code_enc, created_at
+SELECT id, uid, share_id, file_id, name, size, owner, share_title, display_name, group_label, pass_code_enc, created_at
 FROM video_favorites WHERE uid = ? AND id = ?`, uid, id)
 	fav, err := scanVideoFavorite(row)
 	if err != nil {
@@ -269,33 +271,12 @@ func (s *Store) RenameVideoGroup(ctx context.Context, uid int, fromKey, label st
 	return len(ids), nil
 }
 
-// SetVideoFavoriteRestoredID remembers the copy 完整播放 left in Pack From
-// Shared and the account whose drive holds it, so the next play reuses that
-// exact copy instead of restoring again. An empty id forgets the copy (it no
-// longer exists upstream).
-func (s *Store) SetVideoFavoriteRestoredID(ctx context.Context, uid int, id int64, fileID, accountID string) error {
-	res, err := s.db.ExecContext(ctx,
-		`UPDATE video_favorites SET restored_file_id = ?, restored_account_id = ? WHERE uid = ? AND id = ?`,
-		fileID, accountID, uid, id)
-	if err != nil {
-		return err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if n == 0 {
-		return ErrNotFound
-	}
-	return nil
-}
-
 // VideoFavoritesInShare returns every video this user saved from one share,
 // with its pass code still sealed. The share listing uses the file id to badge
 // them, and falls back to name and size when PikPak reports a new id.
 func (s *Store) VideoFavoritesInShare(ctx context.Context, uid int, shareID string) ([]VideoFavorite, error) {
 	rows, err := s.db.QueryContext(ctx, `
-SELECT id, uid, share_id, file_id, name, size, owner, share_title, display_name, group_label, restored_file_id, restored_account_id, pass_code_enc, created_at
+SELECT id, uid, share_id, file_id, name, size, owner, share_title, display_name, group_label, pass_code_enc, created_at
 FROM video_favorites WHERE uid = ? AND share_id = ?`, uid, shareID)
 	if err != nil {
 		return nil, err

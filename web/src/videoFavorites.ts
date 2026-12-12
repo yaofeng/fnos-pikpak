@@ -16,7 +16,9 @@ export type VideoFavorite = {
   // restored says a copy already sits in Pack From Shared; 完整播放 reuses it
   // instead of restoring again, and the tile shows the check badge.
   restored: boolean
-  restored_file_id: string
+  // downloaded says the share file was downloaded at least once (computed per
+  // response); its badge outranks the star and the check.
+  downloaded?: boolean
   created_at: string
 }
 

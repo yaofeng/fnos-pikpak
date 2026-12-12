@@ -1268,3 +1268,77 @@ SELECT
 		uid, uid, uid).Scan(&shares, &dirs, &entries)
 	return shares, dirs, entries, err
 }
+
+// ShareCacheEntriesByIDs returns cached metadata for specific share file ids.
+// Registration only needs the share names and sizes, so a missing row is
+// simply absent: the caller skips what it cannot name. The private cache is
+// authoritative, but a row the background copy has not reached yet still
+// answers from the legacy tables.
+func (s *Store) ShareCacheEntriesByIDs(ctx context.Context, uid int, shareID string, ids []string) (map[string]ShareCacheEntry, error) {
+	out := make(map[string]ShareCacheEntry, len(ids))
+	unique := make([]string, 0, len(ids))
+	seen := map[string]bool{}
+	for _, id := range ids {
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		unique = append(unique, id)
+	}
+	read := func(db *sql.DB, wanted []string) error {
+		for len(wanted) > 0 {
+			n := 400
+			if n > len(wanted) {
+				n = len(wanted)
+			}
+			chunk := wanted[:n]
+			wanted = wanted[n:]
+			placeholders := make([]string, len(chunk))
+			args := make([]any, 0, len(chunk)+2)
+			args = append(args, uid, shareID)
+			for i, id := range chunk {
+				placeholders[i] = "?"
+				args = append(args, id)
+			}
+			rows, err := db.QueryContext(ctx, `
+SELECT file_id, parent_id, name, kind, size, category, mime_type, modified_time, phase
+FROM share_cache_entries
+WHERE uid = ? AND share_id = ? AND file_id IN (`+strings.Join(placeholders, ",")+`)`, args...)
+			if err != nil {
+				return err
+			}
+			for rows.Next() {
+				var e ShareCacheEntry
+				if err := rows.Scan(&e.ID, &e.ParentID, &e.Name, &e.Kind, &e.Size,
+					&e.Category, &e.MimeType, &e.ModifiedTime, &e.Phase); err != nil {
+					rows.Close()
+					return err
+				}
+				out[e.ID] = e
+			}
+			err = rows.Err()
+			rows.Close()
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if s.cache != nil {
+		if err := read(s.cache.read, unique); err != nil {
+			return nil, err
+		}
+	}
+	missing := make([]string, 0, len(unique))
+	for _, id := range unique {
+		if _, ok := out[id]; !ok {
+			missing = append(missing, id)
+		}
+	}
+	if len(missing) > 0 {
+		if err := read(s.db, missing); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}

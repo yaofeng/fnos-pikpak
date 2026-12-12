@@ -16,9 +16,14 @@ export type FileItem = {
   // listings.
   account_name?: string
   // Local badges the share browser and 视频收藏夹 draw on a tile: a copy
-  // already sits in Pack From Shared, or the video is in 视频收藏夹.
+  // already sits in Pack From Shared, the video is in 视频收藏夹, or the share
+  // file was downloaded at least once.
   restored?: boolean
   favorited?: boolean
+  downloaded?: boolean
+  // share_origin marks a 我的文件 row that is the restored copy of a share
+  // file; only such rows expose the manual 已下载 marking.
+  share_origin?: boolean
 }
 
 export type SortKey = 'name' | 'size' | 'modified'

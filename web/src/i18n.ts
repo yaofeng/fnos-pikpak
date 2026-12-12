@@ -380,6 +380,10 @@ const messages: Record<string, Entry> = {
     'zh-CN': '，跳过 {n} 个同名文件',
     en: ', {n} same-name file(s) skipped',
   },
+  'download.mark_downloaded': { 'zh-CN': '标记为已下载', en: 'Mark as downloaded' },
+  'download.mark_not_downloaded': { 'zh-CN': '标记为未下载', en: 'Mark as not downloaded' },
+  'download.marked_downloaded': { 'zh-CN': '已标记为已下载', en: 'Marked as downloaded' },
+  'download.marked_not_downloaded': { 'zh-CN': '已标记为未下载', en: 'Marked as not downloaded' },
   'download.dir_unset': {
     'zh-CN': '还没有设置默认下载目录，请到「设置 → 传输」指定一个目录。',
     en: 'No default download folder is set. Pick one under Settings → Transfers.',
@@ -676,9 +680,23 @@ const messages: Record<string, Entry> = {
     'zh-CN': '正在转存 {n} 个视频以便下载…',
     en: 'Restoring {n} videos for download…',
   },
+  'videoFavorites.ungrouped': { 'zh-CN': '未分组', en: 'Ungrouped' },
   'vfav.group_rename_prompt': {
     'zh-CN': '分组名称（仅本机显示）',
     en: 'Group name (this device only)',
+  },
+  'vfav.rename_group': { 'zh-CN': '重命名分组', en: 'Rename group' },
+  'vfav.rename_group_title': {
+    'zh-CN': '把选中视频的分组统一改成输入的名称；留空表示未分组',
+    en: 'Move the selected videos into one group; leave blank for Ungrouped',
+  },
+  'vfav.rename_group_prompt': {
+    'zh-CN': '新的分组名称（留空表示未分组）',
+    en: 'New group name (leave blank for Ungrouped)',
+  },
+  'vfav.reserved_group_name': {
+    'zh-CN': '这个名称是系统保留名称，请换一个',
+    en: 'That name is reserved; choose another one',
   },
   'vfav.group_renamed': { 'zh-CN': '分组已改为「{label}」', en: 'Group renamed to "{label}"' },
   'vfav.drag_group_title': { 'zh-CN': '拖到分组卡片上松开', en: 'Drop on a group card' },
@@ -729,6 +747,7 @@ const messages: Record<string, Entry> = {
 
   // ---- 分享浏览 / Share browser ----
   'share.badge_star': { 'zh-CN': '已在视频收藏夹', en: 'In video favorites' },
+  'share.badge_downloaded': { 'zh-CN': '已下载', en: 'Downloaded' },
   'share.fallback_title': { 'zh-CN': '分享', en: 'Share' },
   'share.restored_one': {
     'zh-CN': '「{name}」已转存到账号 {account}',

@@ -41,12 +41,13 @@ export function appendSharePage(current: FileItem[], page: FileItem[]): FileItem
   return [...current, ...page.filter((f) => !seen.has(f.id))]
 }
 
-type ShareBadgeKind = 'star' | 'restored'
+type ShareBadgeKind = 'downloaded' | 'star' | 'restored'
 
-// shareBadgeKind picks the one badge a share listing shows on a video. 已收藏
-// wins over 已转存: the star is the user's own decision about the video, while
-// a copy in Pack From Shared is only something the app did on their behalf.
-export function shareBadgeKind(restored: boolean, favorited: boolean): ShareBadgeKind | null {
+// shareBadgeKind picks the one badge a share listing shows on a video. 已下载
+// wins over 已收藏 and 已转存: it is the fact the user asked to see, and only
+// one badge is drawn per tile.
+export function shareBadgeKind(downloaded: boolean, favorited: boolean, restored: boolean): ShareBadgeKind | null {
+  if (downloaded) return 'downloaded'
   if (favorited) return 'star'
   if (restored) return 'restored'
   return null
