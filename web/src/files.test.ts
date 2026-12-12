@@ -229,6 +229,10 @@ describe('helpers', () => {
     expect(thumbPath('f1', undefined, 'a2')).toBe('thumb?file_id=f1&account=a2')
   })
 
+  it('thumbPath 同时带账号、分享和文件编号', () => {
+    expect(thumbPath('f1', 'S1', 'a1')).toBe('thumb?share_id=S1&file_id=f1&account=a1')
+  })
+
   describe('previewMode', () => {
     test('videos preview and full-play', () => {
       expect(previewMode(file('1', 'a.mkv', { category: 'VIDEO' }))).toBe('video')
