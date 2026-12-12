@@ -501,3 +501,71 @@ func TestDirGuardAcceptsACachedGrant(t *testing.T) {
 		t.Fatalf("dir outside every grant accepted: %v", err)
 	}
 }
+
+func TestCreateDownloadPersistsShareSource(t *testing.T) {
+	env := newTransferEnv(t, allowAll)
+	defer env.close()
+	dir := t.TempDir()
+	if err := env.st.SetUserSetting(t.Context(), 1000, "download_dir", dir); err != nil {
+		t.Fatalf("SetUserSetting: %v", err)
+	}
+	h := NewMux(env.deps)
+	rec, body := postJSON(t, h, "/api/downloads", "1000",
+		`{"items":[{"file_id":"f1","share_id":"VO1","share_file_id":"sf1","share_name":"a.mkv","share_owner":"alice"}]}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status = %d body=%v", rec.Code, body)
+	}
+	jobs, err := env.st.ListDownloadJobs(t.Context(), 1000)
+	if err != nil || len(jobs) != 1 {
+		t.Fatalf("jobs = %+v err=%v", jobs, err)
+	}
+	got := jobs[0]
+	if got.SourceShareID != "VO1" || got.SourceShareFileID != "sf1" ||
+		got.SourceShareName != "a.mkv" || got.SourceShareOwner != "alice" {
+		t.Fatalf("source = %+v", got)
+	}
+	raw, _ := json.Marshal(body)
+	if strings.Contains(string(raw), "source_share") {
+		t.Fatalf("response leaked internal source fields: %s", raw)
+	}
+}
+
+func TestCreateDownloadRejectsHalfShareSource(t *testing.T) {
+	env := newTransferEnv(t, allowAll)
+	defer env.close()
+	dir := t.TempDir()
+	if err := env.st.SetUserSetting(t.Context(), 1000, "download_dir", dir); err != nil {
+		t.Fatalf("SetUserSetting: %v", err)
+	}
+	h := NewMux(env.deps)
+	for _, body := range []string{
+		`{"items":[{"file_id":"f1","share_id":"VO1"}]}`,
+		`{"items":[{"file_id":"f1","share_file_id":"sf1"}]}`,
+	} {
+		rec, out := postJSON(t, h, "/api/downloads", "1000", body)
+		if rec.Code != http.StatusBadRequest || errCode(out) != "bad_source" {
+			t.Fatalf("body %s → %d %v", body, rec.Code, out)
+		}
+	}
+}
+
+func TestCreateDownloadWithoutShareSourceKeepsItEmpty(t *testing.T) {
+	env := newTransferEnv(t, allowAll)
+	defer env.close()
+	dir := t.TempDir()
+	if err := env.st.SetUserSetting(t.Context(), 1000, "download_dir", dir); err != nil {
+		t.Fatalf("SetUserSetting: %v", err)
+	}
+	h := NewMux(env.deps)
+	rec, body := postJSON(t, h, "/api/downloads", "1000", `{"items":[{"file_id":"f1"}]}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status = %d body=%v", rec.Code, body)
+	}
+	jobs, err := env.st.ListDownloadJobs(t.Context(), 1000)
+	if err != nil || len(jobs) != 1 {
+		t.Fatalf("jobs = %+v err=%v", jobs, err)
+	}
+	if jobs[0].SourceShareID != "" || jobs[0].SourceShareFileID != "" {
+		t.Fatalf("source = %+v", jobs[0])
+	}
+}

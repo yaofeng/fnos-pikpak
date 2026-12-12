@@ -39,10 +39,9 @@ func shareCacheBadge(t *testing.T, st *store.Store, uid int, shareID, fileID str
 	return false, false
 }
 
-// 完整播放 writes the restored badge back into the cache for both a share tab
-// (no saved favorite) and a saved video. The share-tab case is the one that
-// would be lost if the write hid behind recordRestoredCopy's favorite check.
-func TestShareCacheBadgeRestoredAfterPrepare(t *testing.T) {
+// 完整播放 records the copy relation, and the share listing computes the
+// restored flag from it on every response — the cache is not the truth.
+func TestRestoreBadgeComesFromRelationAfterPrepare(t *testing.T) {
 	t.Run("share tab", func(t *testing.T) {
 		deps, h, _ := newVideoEnv(t, nil)
 		seedShareCacheEntry(t, deps.Store, 1000, "VOabc123", "sf2")
@@ -51,9 +50,13 @@ func TestShareCacheBadgeRestoredAfterPrepare(t *testing.T) {
 		if job["state"] != "ready" {
 			t.Fatalf("job = %v", job)
 		}
-		restored, _ := shareCacheBadge(t, deps.Store, 1000, "VOabc123", "sf2")
-		if !restored {
-			t.Fatal("restored badge was not written to the cache")
+		if _, err := deps.Store.GetShareFileCopy(context.Background(), 1000, "VOabc123", "sf2"); err != nil {
+			t.Fatalf("relation: %v", err)
+		}
+		_, body := getJSON(t, h, "/api/share?url=VOabc123", "1000")
+		item := body["items"].([]any)[0].(map[string]any)
+		if item["restored"] != true {
+			t.Fatalf("restored = %v", item["restored"])
 		}
 	})
 
@@ -71,15 +74,17 @@ func TestShareCacheBadgeRestoredAfterPrepare(t *testing.T) {
 		if job["state"] != "ready" {
 			t.Fatalf("job = %v", job)
 		}
-		restored, _ := shareCacheBadge(t, deps.Store, 1000, "VOabc123", "sf2")
-		if !restored {
-			t.Fatal("restored badge was not written to the cache")
+		_, list := getJSON(t, h, "/api/video-favorites", "1000")
+		item := list["items"].([]any)[0].(map[string]any)
+		if item["restored"] != true {
+			t.Fatalf("restored = %v", item["restored"])
 		}
 	})
 }
 
-// A successful bulk restore marks every restored file in the cache.
-func TestShareCacheBadgeRestoredAfterRestoreRoute(t *testing.T) {
+// A successful bulk restore records the relation; the directory listing then
+// shows the restored flag without any cache badge write.
+func TestRestoreBadgeComesFromRelationAfterRestoreRoute(t *testing.T) {
 	deps, h, _ := newVideoEnv(t, nil)
 	seedShareCacheEntry(t, deps.Store, 1000, "VOabc123", "sf2")
 
@@ -87,9 +92,17 @@ func TestShareCacheBadgeRestoredAfterRestoreRoute(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("restore = %d %v", rec.Code, body)
 	}
-	restored, _ := shareCacheBadge(t, deps.Store, 1000, "VOabc123", "sf2")
-	if !restored {
-		t.Fatal("restored badge was not written to the cache")
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := deps.Store.GetShareFileCopy(context.Background(), 1000, "VOabc123", "sf2"); err == nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	_, listing := getJSON(t, h, "/api/share/files?share_id=VOabc123", "1000")
+	item := listing["items"].([]any)[0].(map[string]any)
+	if item["restored"] != true {
+		t.Fatalf("restored = %v", item["restored"])
 	}
 }
 

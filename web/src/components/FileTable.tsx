@@ -13,7 +13,7 @@ type Props = {
   onDragStart?: (f: FileItem) => void
   onDropOn?: (folderId: string) => void
   // badge puts the local status before the icon, where a list keeps the eye.
-  badge?: (f: FileItem) => { icon: ReactNode; title: string; kind: 'restored' | 'star' } | null
+  badge?: (f: FileItem) => { icon: ReactNode; title: string; kind: 'restored' | 'star' | 'downloaded' } | null
   // accountOf names the account a merged row came from, shown as muted small
   // text on the name row. Merged pages pass it; single-account views omit it.
   accountOf?: (f: FileItem) => string

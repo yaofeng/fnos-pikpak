@@ -157,6 +157,7 @@ func NewMux(deps Deps) *http.ServeMux {
 	if deps.Store != nil {
 		registerSettingsRoutes(inner, deps)
 		registerVideoFavoriteRoutes(inner, deps)
+		registerDownloadHistoryRoutes(inner, deps)
 		registerBackupRoutes(inner, deps)
 		registerWebSearchRoutes(inner, deps)
 		registerDiagRoutes(inner, deps)

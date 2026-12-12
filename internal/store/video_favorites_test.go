@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -212,5 +214,58 @@ func TestVideoFavoriteSameGroupNameIsOneGroup(t *testing.T) {
 	}
 	if byOwner.ID == byLabel.ID {
 		t.Fatal("the fixtures collapsed into one row")
+	}
+}
+
+func TestVideoFavoriteNoLongerPersistsRestoredIDs(t *testing.T) {
+	s, _ := newStore(t)
+	ctx := context.Background()
+
+	// A row written by the previous release still carries the old columns;
+	// they are read by SQL but never surfaced again.
+	if _, err := s.db.ExecContext(ctx, `
+INSERT INTO video_favorites(uid, share_id, file_id, name, owner, created_at,
+  restored_file_id, restored_account_id)
+VALUES(1000, 'VO1', 'sf1', 'a.mp4', 'alice', '2026-01-01T00:00:00Z', 'df1', 'acct-a')`); err != nil {
+		t.Fatalf("seed legacy favorite: %v", err)
+	}
+
+	list, err := s.ListVideoFavorites(ctx, 1000)
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if len(list) != 1 {
+		t.Fatalf("list = %d rows", len(list))
+	}
+	one, err := s.GetVideoFavorite(ctx, 1000, list[0].ID)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+
+	added, err := s.AddVideoFavorite(ctx, 1000, videoFav("VO2", "sf2", "b.mp4", 10))
+	if err != nil {
+		t.Fatalf("add: %v", err)
+	}
+	renamed, err := s.RenameVideoFavorite(ctx, 1000, added.ID, "b-new.mp4")
+	if err != nil {
+		t.Fatalf("rename: %v", err)
+	}
+	moved, err := s.MoveVideoFavoriteGroup(ctx, 1000, added.ID, "分组")
+	if err != nil {
+		t.Fatalf("move: %v", err)
+	}
+
+	for name, fav := range map[string]VideoFavorite{
+		"list": list[0], "get": one, "add": added, "rename": renamed, "move": moved,
+	} {
+		raw, err := json.Marshal(fav)
+		if err != nil {
+			t.Fatalf("%s marshal: %v", name, err)
+		}
+		for _, key := range []string{"restored_file_id", "restored_account_id"} {
+			if strings.Contains(string(raw), key) {
+				t.Fatalf("%s still serializes %s: %s", name, key, raw)
+			}
+		}
 	}
 }

@@ -13,7 +13,6 @@ function fav(id: number, extra: Partial<VideoFavorite> = {}): VideoFavorite {
     display_name: '',
     group_label: '',
     restored: false,
-    restored_file_id: '',
     created_at: '2026-11-20T10:00:00Z',
     ...extra,
   }

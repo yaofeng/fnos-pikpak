@@ -89,8 +89,10 @@ func registerShareCacheRoutes(mux *http.ServeMux, deps Deps) {
 			return
 		}
 		items := make([]map[string]any, 0, len(hits))
+		restored, downloaded := shareHitStates(r.Context(), deps, id.UID, hits)
 		for _, hit := range hits {
-			items = append(items, shareCacheSearchItem(hit))
+			ref := store.ShareDownloadRef{ShareID: hit.ShareID, FileID: hit.ID}
+			items = append(items, shareCacheSearchItem(hit, restored[ref], downloaded[ref]))
 		}
 		out := map[string]any{
 			"items":     items,
@@ -447,7 +449,7 @@ func importShareCache(w http.ResponseWriter, r *http.Request, deps Deps, uid int
 // shareCacheSearchItem maps one store hit to the snake_case wire shape.
 // ShareCacheEntry carries no JSON tags (though the fields ShareCacheHit adds
 // do), so every field is named explicitly here.
-func shareCacheSearchItem(hit store.ShareCacheHit) map[string]any {
+func shareCacheSearchItem(hit store.ShareCacheHit, restored, downloaded bool) map[string]any {
 	path := make([]map[string]any, 0, len(hit.Path))
 	for _, node := range hit.Path {
 		path = append(path, map[string]any{"id": node.ID, "name": node.Name})
@@ -463,7 +465,8 @@ func shareCacheSearchItem(hit store.ShareCacheHit) map[string]any {
 		"category":      hit.Category,
 		"mime_type":     hit.MimeType,
 		"modified_time": hit.ModifiedTime,
-		"restored":      hit.Restored,
+		"restored":      restored,
+		"downloaded":    downloaded,
 		"favorited":     hit.Favorited,
 		"path":          path,
 	}

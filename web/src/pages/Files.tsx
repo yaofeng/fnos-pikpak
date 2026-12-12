@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } fr
 import StatusBar from '../components/StatusBar'
 import { ApiError, apiGet, apiGetQuiet, apiPatch, apiPost, basePath } from '../api'
 import { accountLabel } from '../accounts'
-import { downloadErrorMessage, queueDownloads } from '../downloads'
+import { downloadErrorMessage, markActionLabel, markDownloads, queueDownloads } from '../downloads'
 import { useAccounts } from '../AccountContext'
 import AccountSwitcher from '../components/AccountSwitcher'
 import Breadcrumb from '../components/Breadcrumb'
@@ -12,6 +12,7 @@ import Player from '../components/Player'
 import {
   ChevronLeft,
   DownloadIcon,
+  DownloadedIcon,
   FolderPlusIcon,
   GridIcon,
   ListIcon,
@@ -390,6 +391,33 @@ export default function Files() {
     }
   }
 
+  // 人工标记已下载 / 未下载 acts only on rows the relation table connects to a
+  // share; a plain drive file has no share identity to record.
+  async function markFiles(rows: FileItem[]) {
+    const candidates = rows.filter((f) => !isFolder(f) && f.share_origin)
+    if (candidates.length === 0) return
+    const downloaded = !candidates.every((f) => f.downloaded)
+    setBusy(true)
+    try {
+      notify(
+        await markDownloads(
+          candidates.map((f) => ({ copy_file_id: f.id })),
+          downloaded,
+          lang,
+        ),
+        'info',
+      )
+      setMenu(null)
+      clearSelection()
+      dropPrefix('files:')
+      await fetchPage('', true)
+    } catch (err) {
+      if (!(err instanceof ApiError)) notifyError((err as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
   async function download(ids: string[]) {
     const fileIDs = ids.filter((id) => {
       const f = items.find((item) => item.id === id)
@@ -497,6 +525,8 @@ export default function Files() {
     const r = e.currentTarget.getBoundingClientRect()
     setMenu({ x: r.left, y: r.bottom + 4, file: null })
   }
+
+  const markRows = shown.filter((f) => selectedIds.includes(f.id) && !isFolder(f) && f.share_origin)
 
   return (
     <section className="file-page">
@@ -669,6 +699,11 @@ export default function Files() {
                   }
             }
             onDropOn={(id) => handleDrop(id)}
+            badge={(f) =>
+              f.downloaded
+                ? { icon: <DownloadedIcon size={13} />, title: t('share.badge_downloaded'), kind: 'downloaded' as const }
+                : null
+            }
           />
         ) : (
           <FileGrid
@@ -690,6 +725,11 @@ export default function Files() {
                   }
             }
             onDropOn={(id) => handleDrop(id)}
+            badge={(f) =>
+              f.downloaded
+                ? { icon: <DownloadedIcon size={13} />, title: t('share.badge_downloaded'), kind: 'downloaded' as const }
+                : null
+            }
           />
         )}
         {marqueeRect && (
@@ -763,6 +803,11 @@ export default function Files() {
                   {t('common.download')}
                 </button>
               )}
+              {!isFolder(menu.file) && menu.file.share_origin && (
+                <button type="button" onClick={() => void markFiles([menu.file!])}>
+                  {markActionLabel([menu.file!], lang)}
+                </button>
+              )}
               <button
                 type="button"
                 className="danger"
@@ -797,6 +842,11 @@ export default function Files() {
               >
                 {t('files.copy_to')}
               </button>
+              {markRows.length > 0 && (
+                <button type="button" disabled={merged} onClick={() => void markFiles(markRows)}>
+                  {markActionLabel(markRows, lang)}
+                </button>
+              )}
               <button type="button" onClick={() => selectAll()}>
                 {t('files.select_all')}
               </button>

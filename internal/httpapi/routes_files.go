@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -64,10 +65,14 @@ func registerFileRoutes(mux *http.ServeMux, deps Deps) {
 		if !requireJSONBody(w, r) {
 			return
 		}
-		client, _, ok := accountClient(w, r, deps)
+		client, acct, ok := accountClient(w, r, deps)
 		if !ok {
 			return
 		}
+		// Snapshot the trash before emptying it: afterwards there is nothing
+		// left to say which ids were removed. If the listing fails the empty
+		// still runs, but no relation is dropped on a guess.
+		trashIDs, listErr := listTrashFileIDs(r.Context(), client)
 		taskID, err := client.EmptyTrash(r.Context())
 		if err != nil {
 			writeUpstreamError(w, err)
@@ -78,6 +83,10 @@ func registerFileRoutes(mux *http.ServeMux, deps Deps) {
 			writeUpstreamError(w, err)
 			return
 		}
+		if listErr == nil && resp["ok"] == true && resp["pending"] == false {
+			identity, _ := fnos.IdentityFrom(r.Context())
+			_ = deps.Store.DeleteShareFileCopiesByCopies(r.Context(), identity.UID, acct.ID, trashIDs)
+		}
 		writeJSON(w, http.StatusOK, resp)
 	})
 
@@ -86,6 +95,7 @@ func registerFileRoutes(mux *http.ServeMux, deps Deps) {
 			handleMergedFiles(w, r, deps)
 			return
 		}
+		identity, _ := fnos.IdentityFrom(r.Context())
 		client, _, ok := accountClient(w, r, deps)
 		if !ok {
 			return
@@ -120,6 +130,7 @@ func registerFileRoutes(mux *http.ServeMux, deps Deps) {
 		if resp.Items == nil {
 			resp.Items = []pikpak.File{}
 		}
+		markFilesDownloaded(r.Context(), deps, identity.UID, resp.Items)
 		writeJSON(w, http.StatusOK, resp)
 	})
 }
@@ -221,6 +232,8 @@ func handleMergedFiles(w http.ResponseWriter, r *http.Request, deps Deps) {
 		resp.Items = filterByName(items, q)
 		resp.QLocal = true
 	}
+	identity, _ := fnos.IdentityFrom(r.Context())
+	markFilesDownloaded(r.Context(), deps, identity.UID, resp.Items)
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -323,4 +336,33 @@ func batchResult(r *http.Request, client *pikpak.Client, taskID string) (map[str
 		resp["ok"] = false
 	}
 	return resp, nil
+}
+
+// listTrashFileIDs pages through the drive trash, capped so a pathological
+// drive cannot make emptying the trash unbounded. It is only read right before
+// an empty, to know which copy relations the deletion removes.
+func listTrashFileIDs(ctx context.Context, client *pikpak.Client) ([]string, error) {
+	const maxItems = 5000
+	ids := []string{}
+	pageToken := ""
+	for pages := 0; pages < 50 && len(ids) < maxItems; pages++ {
+		page, err := client.ListFiles(ctx, "", pikpak.ListOptions{
+			PageToken: pageToken,
+			Limit:     100,
+			Filters:   trashFilters,
+		})
+		if err != nil {
+			return ids, err
+		}
+		for _, f := range page.Items {
+			if f.ID != "" {
+				ids = append(ids, f.ID)
+			}
+		}
+		if page.NextPageToken == "" || len(ids) >= maxItems {
+			break
+		}
+		pageToken = page.NextPageToken
+	}
+	return ids, nil
 }

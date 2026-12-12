@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"fnos-pikpak/internal/fnos"
 	"fnos-pikpak/internal/probe"
@@ -117,6 +118,14 @@ func registerTransferRoutes(mux *http.ServeMux, deps Deps) {
 			Items []struct {
 				FileID    string `json:"file_id"`
 				AccountID string `json:"account_id"`
+				// Share source: where the file came from when the download was
+				// queued from a share surface. ShareID and ShareFileID must be
+				// given together; a successful download records history and
+				// the copy relation from them.
+				ShareID     string `json:"share_id"`
+				ShareFileID string `json:"share_file_id"`
+				ShareName   string `json:"share_name"`
+				ShareOwner  string `json:"share_owner"`
 			} `json:"items"`
 			DestDir  string `json:"dest_dir"`
 			Conflict string `json:"conflict"`
@@ -164,6 +173,18 @@ func registerTransferRoutes(mux *http.ServeMux, deps Deps) {
 		// account falls back to ?account=.
 		perAccount := map[string]namedClient{}
 		for _, item := range body.Items {
+			sourceShareID := strings.TrimSpace(item.ShareID)
+			sourceShareFileID := strings.TrimSpace(item.ShareFileID)
+			if (sourceShareID == "") != (sourceShareFileID == "") {
+				writeError(w, http.StatusBadRequest, "bad_source", "分享来源需要同时提供 share_id 和 share_file_id")
+				return
+			}
+			sourceShareName := strings.TrimSpace(item.ShareName)
+			sourceShareOwner := strings.TrimSpace(item.ShareOwner)
+			if utf8.RuneCountInString(sourceShareName) > 255 || utf8.RuneCountInString(sourceShareOwner) > 255 {
+				writeError(w, http.StatusBadRequest, "bad_source", "分享来源信息太长")
+				return
+			}
 			param := item.AccountID
 			if param == "" {
 				param = r.URL.Query().Get("account")
@@ -204,6 +225,8 @@ func registerTransferRoutes(mux *http.ServeMux, deps Deps) {
 				ID: newJobID(), UID: id.UID, AccountID: nc.Account.ID,
 				FileID: file.ID, FileName: name,
 				DestDir: destDir, DestPath: destPath, Size: file.Size, Status: "queued",
+				SourceShareID: sourceShareID, SourceShareFileID: sourceShareFileID,
+				SourceShareName: sourceShareName, SourceShareOwner: sourceShareOwner,
 			}
 			if err := deps.Store.PutDownloadJob(r.Context(), job); err != nil {
 				writeError(w, http.StatusInternalServerError, "internal", "无法创建下载任务")

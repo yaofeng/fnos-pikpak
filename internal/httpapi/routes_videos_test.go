@@ -36,8 +36,29 @@ type videoUpstream struct {
 	deleted    []string
 	moved      []string
 	renamed    []string
+	untrashed  []string
 	restores   int
 	aboutCalls int
+
+	// detailStatus answers FileDetail/GetDownloadLink with a bare status for
+	// an id the test wants gone or broken.
+	detailStatus map[string]int
+	// trash is what a trashed listing returns.
+	trash []map[string]any
+	// taskFileID is the file_id a restore task reports; empty means the
+	// response carries none and the worker must use the directory diff.
+	taskFileID string
+	// failListsAfterRestore makes every directory listing fail once a restore
+	// has run, proving the file_id path never lists.
+	failListsAfterRestore bool
+	// restoreNothing makes the restore task settle without dropping a file.
+	restoreNothing bool
+	// restoredList replaces restored with several dropped files, for batch
+	// restores.
+	restoredList []map[string]any
+	// listsBeforeRestore counts live directory listings taken before any
+	// restore ran, which is what the pre-restore snapshot costs.
+	listsBeforeRestore int
 }
 
 func fileEntry(id, name string, size int64, modified string) map[string]any {
@@ -53,11 +74,29 @@ func folderEntry(id, name string) map[string]any {
 
 func newVideoUpstream() *videoUpstream {
 	return &videoUpstream{
-		limit:    1000,
-		usage:    900,
-		folders:  map[string][]map[string]any{},
-		restored: fileEntry("df1", "new.mp4", 50, "2026-11-20T10:00:00Z"),
+		limit:        1000,
+		usage:        900,
+		folders:      map[string][]map[string]any{},
+		restored:     fileEntry("df1", "new.mp4", 50, "2026-11-20T10:00:00Z"),
+		detailStatus: map[string]int{},
 	}
+}
+
+// fileByID looks the id up in every folder and in the trash.
+func (u *videoUpstream) fileByID(id string) (map[string]any, bool) {
+	for _, items := range u.folders {
+		for _, item := range items {
+			if item["id"] == id {
+				return item, true
+			}
+		}
+	}
+	for _, item := range u.trash {
+		if item["id"] == id {
+			return item, true
+		}
+	}
+	return nil, false
 }
 
 func (u *videoUpstream) set(parent string, items ...map[string]any) {
@@ -156,13 +195,25 @@ func (u *videoUpstream) handler() http.Handler {
 				u.folders[parent] = []map[string]any{}
 			}
 		}
-		u.folders[parent] = append(u.folders[parent], u.restored)
+		switch {
+		case u.restoreNothing:
+		case len(u.restoredList) > 0:
+			u.folders[parent] = append(u.folders[parent], u.restoredList...)
+		default:
+			u.folders[parent] = append(u.folders[parent], u.restored)
+		}
 		u.mu.Unlock()
 		_ = json.NewEncoder(w).Encode(map[string]any{"task_id": "rt1"})
 	})
 
 	mux.HandleFunc("/drive/v1/tasks/", func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{"phase": "PHASE_TYPE_COMPLETE"})
+		u.mu.Lock()
+		body := map[string]any{"phase": "PHASE_TYPE_COMPLETE"}
+		if u.taskFileID != "" {
+			body["file_id"] = u.taskFileID
+		}
+		u.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(body)
 	})
 
 	mux.HandleFunc("/drive/v1/files/", func(w http.ResponseWriter, r *http.Request) {
@@ -185,14 +236,44 @@ func (u *videoUpstream) handler() http.Handler {
 			_ = json.NewEncoder(w).Encode(map[string]any{"file": map[string]any{"id": id, "name": body.Name}})
 			return
 		}
-		// A fresh direct link for one drive file (GetDownloadLink).
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"id":               strings.TrimPrefix(r.URL.Path, "/drive/v1/files/"),
-			"web_content_link": "https://cdn.example/direct.mp4",
-		})
+		// A fresh direct link for one drive file (GetDownloadLink) and the
+		// file itself (FileDetail): both read this endpoint.
+		id := strings.TrimPrefix(r.URL.Path, "/drive/v1/files/")
+		u.mu.Lock()
+		if status := u.detailStatus[id]; status != 0 {
+			u.mu.Unlock()
+			w.WriteHeader(status)
+			return
+		}
+		item, found := u.fileByID(id)
+		body := map[string]any{"id": id, "name": "", "kind": "drive#file",
+			"web_content_link": "https://cdn.example/direct.mp4"}
+		if found {
+			for k, v := range item {
+				body[k] = v
+			}
+		}
+		u.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(body)
 	})
 
 	mux.HandleFunc("/drive/v1/files", func(w http.ResponseWriter, r *http.Request) {
+		u.mu.Lock()
+		if u.failListsAfterRestore && u.restores > 0 {
+			u.mu.Unlock()
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		if !strings.Contains(r.URL.Query().Get("filters"), `"trashed":{"eq":true}`) && u.restores == 0 {
+			u.listsBeforeRestore++
+		}
+		if strings.Contains(r.URL.Query().Get("filters"), `"trashed":{"eq":true}`) {
+			items := append([]map[string]any(nil), u.trash...)
+			u.mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"files": items, "next_page_token": ""})
+			return
+		}
+		u.mu.Unlock()
 		if r.Method == http.MethodPost {
 			var body struct {
 				Kind     string `json:"kind"`
@@ -228,6 +309,43 @@ func (u *videoUpstream) handler() http.Handler {
 		}
 		u.mu.Unlock()
 		_ = json.NewEncoder(w).Encode(map[string]any{"task_id": "d1"})
+	})
+
+	mux.HandleFunc("/drive/v1/files:batchUntrash", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			IDs []string `json:"ids"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		u.mu.Lock()
+		for _, id := range body.IDs {
+			found := false
+			for i, item := range u.trash {
+				if item["id"] != id {
+					continue
+				}
+				u.trash = append(u.trash[:i:i], u.trash[i+1:]...)
+				delete(item, "trashed")
+				u.folders[""] = append(u.folders[""], item)
+				u.untrashed = append(u.untrashed, id)
+				found = true
+				break
+			}
+			if found {
+				continue
+			}
+			// A trashed row can also still be visible in a listing; untrash
+			// clears its flag either way.
+			for _, items := range u.folders {
+				for _, item := range items {
+					if item["id"] == id && item["trashed"] == true {
+						delete(item, "trashed")
+						u.untrashed = append(u.untrashed, id)
+					}
+				}
+			}
+		}
+		u.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{"task_id": "u1"})
 	})
 
 	mux.HandleFunc("/drive/v1/files:batchMove", func(w http.ResponseWriter, r *http.Request) {
@@ -594,8 +712,10 @@ func TestPrepareReusesTheRestoredCopy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("favorite: %v", err)
 	}
-	if err := deps.Store.SetVideoFavoriteRestoredID(t.Context(), 1000, fav.ID, "df1", testAccountID(1000)); err != nil {
-		t.Fatalf("restored id: %v", err)
+	if err := deps.Store.PutShareFileCopy(t.Context(), 1000, store.ShareFileCopy{
+		ShareID: "VOabc123", FileID: "sf2", AccountID: testAccountID(1000), CopyID: "df1",
+	}); err != nil {
+		t.Fatalf("relation: %v", err)
 	}
 
 	job := readyVideoJob(t, h, `{"video_favorite_id":`+jsonInt(fav.ID)+`}`)
@@ -603,7 +723,7 @@ func TestPrepareReusesTheRestoredCopy(t *testing.T) {
 		t.Fatalf("job = %v", job)
 	}
 	if job["file_id"] != "df1" {
-		t.Fatalf("file_id = %v, want the copy already in Pack From Shared", job["file_id"])
+		t.Fatalf("file_id = %v, want the copy in the relation", job["file_id"])
 	}
 	if _, _, restores, _ := up.snapshot(); restores != 0 {
 		t.Fatalf("restored %d times, want the existing copy", restores)
@@ -641,27 +761,25 @@ func TestPrepareRenamesTheRestoredCopyToTheDisplayName(t *testing.T) {
 	if got := up.renames(); len(got) != 1 || got[0] != "df1=我的片名.mp4" {
 		t.Fatalf("renames = %v", got)
 	}
-	saved, err := deps.Store.GetVideoFavorite(t.Context(), 1000, fav.ID)
-	if err != nil || saved.RestoredFileID != "df1" {
-		t.Fatalf("saved = %+v err=%v", saved, err)
+	rel, err := deps.Store.GetShareFileCopy(t.Context(), 1000, "VOabc123", "sf2")
+	if err != nil || rel.CopyID != "df1" {
+		t.Fatalf("relation = %+v err=%v", rel, err)
 	}
 }
 
 // 视频收藏夹 marks the videos whose restored copy still exists, so the page
 // can show ✅ and 完整播放 can skip the restore.
 func TestVideoFavoritesMarkRestoredCopies(t *testing.T) {
-	deps, h, up := newVideoEnv(t, func(up *videoUpstream) {
-		up.set("", folderEntry("f2", "Pack From Shared"))
-		up.set("f2", fileEntry("df1", "new.mp4", 50, "2026-11-20T10:00:00Z"))
-	})
-	fav, err := deps.Store.AddVideoFavorite(t.Context(), 1000, store.VideoFavorite{
+	deps, h, _ := newVideoEnv(t, nil)
+	if _, err := deps.Store.AddVideoFavorite(t.Context(), 1000, store.VideoFavorite{
 		ShareID: "VOabc123", FileID: "sf2", Name: "new.mp4", Size: 50,
-	})
-	if err != nil {
+	}); err != nil {
 		t.Fatalf("favorite: %v", err)
 	}
-	if err := deps.Store.SetVideoFavoriteRestoredID(t.Context(), 1000, fav.ID, "df1", testAccountID(1000)); err != nil {
-		t.Fatalf("restored id: %v", err)
+	if err := deps.Store.PutShareFileCopy(t.Context(), 1000, store.ShareFileCopy{
+		ShareID: "VOabc123", FileID: "sf2", AccountID: testAccountID(1000), CopyID: "df1",
+	}); err != nil {
+		t.Fatalf("relation: %v", err)
 	}
 
 	_, list := getJSON(t, h, "/api/video-favorites", "1000")
@@ -669,15 +787,14 @@ func TestVideoFavoritesMarkRestoredCopies(t *testing.T) {
 	if len(items) != 1 || items[0].(map[string]any)["restored"] != true {
 		t.Fatalf("items = %v", list["items"])
 	}
-	if items[0].(map[string]any)["restored_file_id"] != "df1" {
-		t.Fatalf("restored_file_id = %v", items[0])
-	}
 
-	up.take("df1")
+	if err := deps.Store.DeleteShareFileCopy(t.Context(), 1000, "VOabc123", "sf2"); err != nil {
+		t.Fatalf("delete relation: %v", err)
+	}
 	_, list = getJSON(t, h, "/api/video-favorites", "1000")
 	items, _ = list["items"].([]any)
 	if len(items) != 1 || items[0].(map[string]any)["restored"] != false {
-		t.Fatalf("after the copy went away: %v", list["items"])
+		t.Fatalf("after the relation went away: %v", list["items"])
 	}
 }
 
@@ -685,14 +802,16 @@ func TestVideoFavoritesMarkRestoredCopies(t *testing.T) {
 // or that is in 视频收藏夹 (🌟); the listing carries both flags and the tile
 // shows the restore one first.
 func TestShareListingMarksRestoredAndFavoritedVideos(t *testing.T) {
-	deps, h, up := newVideoEnv(t, func(up *videoUpstream) {
-		up.set("", folderEntry("f2", "Pack From Shared"))
-		up.set("f2", fileEntry("df9", "new.mp4", 50, "2026-11-20T10:00:00Z"))
-	})
+	deps, h, _ := newVideoEnv(t, nil)
 	if _, err := deps.Store.AddVideoFavorite(t.Context(), 1000, store.VideoFavorite{
 		ShareID: "VOabc123", FileID: "sf2", Name: "new.mp4", Size: 50,
 	}); err != nil {
 		t.Fatalf("favorite: %v", err)
+	}
+	if err := deps.Store.PutShareFileCopy(t.Context(), 1000, store.ShareFileCopy{
+		ShareID: "VOabc123", FileID: "sf2", AccountID: testAccountID(1000), CopyID: "df9",
+	}); err != nil {
+		t.Fatalf("relation: %v", err)
 	}
 
 	rec, body := getJSON(t, h, "/api/share?url=VOabc123", "1000")
@@ -708,11 +827,13 @@ func TestShareListingMarksRestoredAndFavoritedVideos(t *testing.T) {
 		t.Fatalf("flags = %v", item)
 	}
 
-	up.set("f2")
+	if err := deps.Store.DeleteShareFileCopy(t.Context(), 1000, "VOabc123", "sf2"); err != nil {
+		t.Fatalf("delete relation: %v", err)
+	}
 	_, body = getJSON(t, h, "/api/share?url=VOabc123", "1000")
 	item = body["items"].([]any)[0].(map[string]any)
 	if item["restored"] != false || item["favorited"] != true {
-		t.Fatalf("after the copy went away: %v", item)
+		t.Fatalf("after the relation went away: %v", item)
 	}
 }
 

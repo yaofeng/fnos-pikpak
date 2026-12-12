@@ -380,6 +380,10 @@ const messages: Record<string, Entry> = {
     'zh-CN': '，跳过 {n} 个同名文件',
     en: ', {n} same-name file(s) skipped',
   },
+  'download.mark_downloaded': { 'zh-CN': '标记为已下载', en: 'Mark as downloaded' },
+  'download.mark_not_downloaded': { 'zh-CN': '标记为未下载', en: 'Mark as not downloaded' },
+  'download.marked_downloaded': { 'zh-CN': '已标记为已下载', en: 'Marked as downloaded' },
+  'download.marked_not_downloaded': { 'zh-CN': '已标记为未下载', en: 'Marked as not downloaded' },
   'download.dir_unset': {
     'zh-CN': '还没有设置默认下载目录，请到「设置 → 传输」指定一个目录。',
     en: 'No default download folder is set. Pick one under Settings → Transfers.',
@@ -724,6 +728,7 @@ const messages: Record<string, Entry> = {
 
   // ---- 分享浏览 / Share browser ----
   'share.badge_star': { 'zh-CN': '已在视频收藏夹', en: 'In video favorites' },
+  'share.badge_downloaded': { 'zh-CN': '已下载', en: 'Downloaded' },
   'share.fallback_title': { 'zh-CN': '分享', en: 'Share' },
   'share.restored_one': {
     'zh-CN': '「{name}」已转存到账号 {account}',
