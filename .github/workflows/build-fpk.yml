@@ -109,6 +109,47 @@ jobs:
           test "$reported" = "$VERSION"
           echo "package=$pkg binary=$reported"
 
+      # Signing is what makes a package installable from the app center: the
+      # developer center rejects a package without a trusted signature. The
+      # build itself succeeds either way (fnpack just skips signing), so check
+      # the result instead of trusting the certificate step: once the signing
+      # secrets exist, the package must carry fnpack's META-INF material. This
+      # turns "green build, unsigned package, rejected on upload" into a red
+      # build right here.
+      - name: Verify package is signed
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          # secrets are not available in `if`; expose presence through env
+          HAS_DEVELOPER_CERT: ${{ secrets.FN_DEVELOPER_KEY != '' && secrets.FN_DEVELOPER_CERT != '' }}
+        run: |
+          set -euo pipefail
+          pkg="dist/pikpak-${VERSION}-x86.fpk"
+          test -f "$pkg"
+
+          if [[ "$HAS_DEVELOPER_CERT" != "true" ]]; then
+            # No signing secrets: still build the unsigned debug package, but
+            # say so loudly, so an unsigned release is never mistaken for a
+            # publishable one.
+            echo "::warning::未配置 FN_DEVELOPER_KEY / FN_DEVELOPER_CERT：本包未签名，仅适合本地调试，不能提交上架。"
+            exit 0
+          fi
+
+          rm -rf "$RUNNER_TEMP/sigcheck"
+          mkdir -p "$RUNNER_TEMP/sigcheck"
+          tar xzf "$pkg" -C "$RUNNER_TEMP/sigcheck"
+
+          missing=()
+          for f in META-INF/signature.json META-INF/checksums.json META-INF/developer.crt; do
+            [[ -f "$RUNNER_TEMP/sigcheck/$f" ]] || missing+=("$f")
+          done
+          if [[ ${#missing[@]} -gt 0 ]]; then
+            echo "::error file=$pkg::已配置开发者证书，但打包结果缺少 ${missing[*]}；签名没有生效，不能提交上架。"
+            exit 1
+          fi
+
+          ls -1 "$RUNNER_TEMP/sigcheck/META-INF"
+          echo "包已签名：$pkg"
+
       - name: Upload package artifact
         uses: actions/upload-artifact@v4
         with:
