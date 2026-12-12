@@ -1,5 +1,5 @@
 appname=top.hypnos.pikpak
-version=2.6.1
+version=2.6.2
 display_name=PikPak
 desc=PikPak 文件管理、离线下载与在线播放。
 source=thirdparty
