@@ -58,7 +58,7 @@ func TestSPAFallbackAndAPI404(t *testing.T) {
 func TestGatewayPrefixIsOptional(t *testing.T) {
 	h := NewMux(Deps{Version: "test"})
 
-	req := httptest.NewRequest(http.MethodGet, "/app/top.hypnos.pikpak/api/health", nil)
+	req := httptest.NewRequest(http.MethodGet, "/app/pikpak/api/health", nil)
 	req.Header.Set("X-Trim-Userid", "1000")
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -68,24 +68,24 @@ func TestGatewayPrefixIsOptional(t *testing.T) {
 	}
 }
 
-// The gateway loads the app at the configured URL, /app/top.hypnos.pikpak, with no
+// The gateway loads the app at the configured URL, /app/pikpak, with no
 // trailing slash. Without a redirect the page's relative asset URLs resolve
 // against / and the app never boots.
 func TestBareGatewayPrefixRedirectsToSlash(t *testing.T) {
 	h := NewMux(Deps{Version: "test"})
 
-	req := httptest.NewRequest(http.MethodGet, "/app/top.hypnos.pikpak?x=1", nil)
+	req := httptest.NewRequest(http.MethodGet, "/app/pikpak?x=1", nil)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusFound && rec.Code != http.StatusMovedPermanently {
 		t.Fatalf("status=%d, want a redirect", rec.Code)
 	}
-	if loc := rec.Header().Get("Location"); loc != "/app/top.hypnos.pikpak/?x=1" {
+	if loc := rec.Header().Get("Location"); loc != "/app/pikpak/?x=1" {
 		t.Fatalf("Location = %q", loc)
 	}
 
-	req = httptest.NewRequest(http.MethodGet, "/app/top.hypnos.pikpak/", nil)
+	req = httptest.NewRequest(http.MethodGet, "/app/pikpak/", nil)
 	req.Header.Set("X-Trim-Userid", "1000")
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -94,12 +94,12 @@ func TestBareGatewayPrefixRedirectsToSlash(t *testing.T) {
 	}
 }
 
-// Report item 1 asks whether the gateway forwards /app/top.hypnos.pikpak or strips it;
+// Report item 1 asks whether the gateway forwards /app/pikpak or strips it;
 // the answer has to survive prefix stripping.
 func TestGatewayInfoReportsOriginalPath(t *testing.T) {
 	h := NewMux(Deps{Version: "test"})
 
-	req := httptest.NewRequest(http.MethodGet, "/app/top.hypnos.pikpak/api/gateway/info", nil)
+	req := httptest.NewRequest(http.MethodGet, "/app/pikpak/api/gateway/info", nil)
 	req.Header.Set("X-Trim-Userid", "1000")
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -110,7 +110,7 @@ func TestGatewayInfoReportsOriginalPath(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if body["original_path"] != "/app/top.hypnos.pikpak/api/gateway/info" {
+	if body["original_path"] != "/app/pikpak/api/gateway/info" {
 		t.Fatalf("original_path = %v", body["original_path"])
 	}
 	if body["path"] != "/api/gateway/info" {

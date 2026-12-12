@@ -1,4 +1,4 @@
-appname=top.hypnos.pikpak
+appname=pikpak
 version=2.6.2
 display_name=PikPak
 desc=PikPak 文件管理、离线下载与在线播放。
@@ -8,7 +8,7 @@ maintainer=YaoFeng
 maintainer_url=https://github.com/
 os_min_version=1.2.0401
 desktop_uidir=ui
-desktop_applaunchname=top.hypnos.pikpak.main
+desktop_applaunchname=pikpak.main
 ctl_stop=true
 checkport=false
 micro_app=true

@@ -10,7 +10,7 @@ import (
 	"fnos-pikpak/internal/webdist"
 )
 
-const gatewayPrefix = "/app/top.hypnos.pikpak"
+const gatewayPrefix = "/app/pikpak"
 
 type originalPathKey struct{}
 
@@ -24,7 +24,7 @@ func OriginalPath(ctx context.Context) string {
 // stripGatewayPrefix makes routes work whether the fnOS gateway forwards the
 // public path as-is or strips it. The bare prefix is redirected to prefix + "/"
 // so the document's relative asset URLs resolve inside the app: the gateway
-// serves the app at exactly /app/top.hypnos.pikpak, and without the slash "./assets/x.js"
+// serves the app at exactly /app/pikpak, and without the slash "./assets/x.js"
 // would resolve to /assets/x.js and never load.
 func stripGatewayPrefix(prefix string, h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

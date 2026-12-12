@@ -1,7 +1,5 @@
 {
   "defaults": {
     "run-as": "package"
-  },
-  "username": "pikpak_app",
-  "groupname": "pikpak_app"
+  }
 }
