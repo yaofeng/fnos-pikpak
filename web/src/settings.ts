@@ -57,6 +57,9 @@ export type CacheStatusItem = {
   // the crawler tries again.
   error_kind: string
   next_retry_at: string
+  // last_failure_run_id is the newest failed audit run for this share; 0 means
+  // it never failed. It changes only on a real new failure.
+  last_failure_run_id: number
   crawling: boolean
   folders_done: number
   entries_done: number

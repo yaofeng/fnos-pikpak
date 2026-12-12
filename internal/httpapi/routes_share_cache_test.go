@@ -1271,6 +1271,63 @@ func TestShareCacheStatusReportsRetryWindow(t *testing.T) {
 	}
 }
 
+// The status payload carries a persistent failed-run id: it appears after a
+// failure, matches the store's audit row, and survives a later recovery (the
+// error clears but the historical event id stays).
+func TestShareCacheStatusReportsLastFailureRunID(t *testing.T) {
+	up := newCacheUpstream(t, cacheTreeAnswer)
+	up.setFailDetail(true)
+	deps, st, _ := newShareCacheRouteDeps(t, up)
+	h := NewMux(deps)
+	ctx := context.Background()
+	if _, err := st.AddShareFavorite(ctx, 1000, "VO1", "Share One", ""); err != nil {
+		t.Fatalf("add favorite: %v", err)
+	}
+	if err := crawlShareCache(ctx, deps, 1000, "VO1", false, nil); err == nil {
+		t.Fatal("crawl succeeded against a failing upstream")
+	}
+	runs, err := st.LatestFailedCacheRunIDs(ctx, 1000)
+	if err != nil || runs["VO1"] == 0 {
+		t.Fatalf("failed run ids = %v err=%v, want an entry for VO1", runs, err)
+	}
+
+	rec, body := getJSON(t, h, "/api/share-cache/status", "1000")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d %v", rec.Code, body)
+	}
+	items, _ := body["items"].([]any)
+	if len(items) != 1 {
+		t.Fatalf("items = %v", body["items"])
+	}
+	item, _ := items[0].(map[string]any)
+	got, _ := item["last_failure_run_id"].(float64)
+	if int64(got) != runs["VO1"] {
+		t.Fatalf("last_failure_run_id = %v, want %d", item["last_failure_run_id"], runs["VO1"])
+	}
+
+	// A successful retry clears the error but keeps the failure event id.
+	up.setFailDetail(false)
+	if _, err := st.ResetCacheJobBackoff(ctx, 1000, "VO1"); err != nil {
+		t.Fatalf("reset backoff: %v", err)
+	}
+	if err := crawlShareCache(ctx, deps, 1000, "VO1", false, nil); err != nil {
+		t.Fatalf("recovery crawl: %v", err)
+	}
+	rec, body = getJSON(t, h, "/api/share-cache/status", "1000")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d %v", rec.Code, body)
+	}
+	items, _ = body["items"].([]any)
+	item, _ = items[0].(map[string]any)
+	if item["error"] != "" {
+		t.Fatalf("error after recovery = %v, want empty", item["error"])
+	}
+	got, _ = item["last_failure_run_id"].(float64)
+	if int64(got) != runs["VO1"] {
+		t.Fatalf("last_failure_run_id after recovery = %v, want the historical %d", item["last_failure_run_id"], runs["VO1"])
+	}
+}
+
 // A pass that fails after writing rows is not "never indexed": the rows it
 // wrote are real, so the update time is when it stopped.
 func TestShareCacheStatusStampsFailedPassWithRows(t *testing.T) {

@@ -18,10 +18,15 @@ export type CacheAlert = {
   nextRetryAt: string
 }
 
-// cacheAlerts is the pure diff: a share earns an alert only when its last
-// attempt is new. The first snapshot is a baseline, not a burst of history,
-// and a share the previous snapshot never saw is left alone — there is no way
-// to tell a fresh failure from a state that predates the page.
+// cacheAlerts is the pure diff: a share earns an alert only when a real failure
+// event is new, or when its pass enters the partial state. The first snapshot
+// is a baseline, not a burst of history, and a share the previous snapshot
+// never saw is left alone — there is no way to tell a fresh failure from a
+// state that predates the page.
+//
+// A failure is reported once per failed run id, not once per attempted_at: a
+// sibling directory's success moves attempted_at but is not a new failure, and
+// that mismatch used to re-report one old error on every poll.
 export function cacheAlerts(prev: CacheStatus | null, next: CacheStatus | null): CacheAlert[] {
   if (!prev || !next) return []
   const before = new Map(prev.items.map((row) => [row.share_id, row]))
@@ -29,17 +34,30 @@ export function cacheAlerts(prev: CacheStatus | null, next: CacheStatus | null):
   for (const item of next.items) {
     const old = before.get(item.share_id)
     if (!old) continue
-    if (!item.attempted_at || item.attempted_at === old.attempted_at) continue
     const failed = item.error !== '' || item.status === 'failed'
+    if (failed && item.last_failure_run_id !== old.last_failure_run_id) {
+      out.push({
+        shareID: item.share_id,
+        name: item.share_title || item.share_id,
+        kind: 'error',
+        error: item.error,
+        nextRetryAt: item.next_retry_at,
+      })
+      continue
+    }
+    // A partial pass is a state transition, not an attempt stamp: report it
+    // when the share enters partial, never again on later polls.
     const partial = item.truncated || item.status === 'partial'
-    if (!failed && !partial) continue
-    out.push({
-      shareID: item.share_id,
-      name: item.share_title || item.share_id,
-      kind: failed ? 'error' : 'partial',
-      error: item.error,
-      nextRetryAt: item.next_retry_at,
-    })
+    const wasPartial = old.truncated || old.status === 'partial'
+    if (partial && !wasPartial) {
+      out.push({
+        shareID: item.share_id,
+        name: item.share_title || item.share_id,
+        kind: 'partial',
+        error: item.error,
+        nextRetryAt: item.next_retry_at,
+      })
+    }
   }
   return out
 }

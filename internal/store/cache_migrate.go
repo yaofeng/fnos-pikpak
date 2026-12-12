@@ -142,6 +142,13 @@ var cacheSchemaStatements = []string{
   ON cache_job_runs(job_id, id)`,
 	`CREATE INDEX IF NOT EXISTS idx_cache_job_runs_share
   ON cache_job_runs(uid, share_id, id)`,
+	// Failure lookups only ever scan failed rows: the status endpoint's
+	// last-failure run id and the share-state invariant ("an error means a
+	// failed directory or task still exists") both read through these.
+	`CREATE INDEX IF NOT EXISTS idx_cache_job_runs_failed
+  ON cache_job_runs(uid, share_id, id) WHERE outcome = 'failed'`,
+	`CREATE INDEX IF NOT EXISTS idx_cache_dirs_failed
+  ON share_cache_dirs(uid, share_id) WHERE error_kind <> ''`,
 	// share_cache_stage holds every page a directory fetch has seen since its
 	// last completed swap. A page and its checkpoint are committed together,
 	// so a restart resumes exactly where the last page ended.
