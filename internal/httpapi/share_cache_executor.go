@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -58,6 +59,13 @@ func cacheJobLogName(job store.CacheJob) string {
 	return fmt.Sprintf("job %d (%s/%s/%s)", job.ID, job.ShareID, job.FolderID, job.Kind)
 }
 
+// shareCacheStagePage writes one page and its checkpoint. It is a variable so
+// tests can inject a shutdown in the middle of that write; production always
+// calls the store.
+var shareCacheStagePage = func(ctx context.Context, deps Deps, job store.CacheJob, entries []store.ShareCacheEntry, cp store.CacheJobCheckpoint) error {
+	return deps.Store.StageCacheJobPage(ctx, job, entries, cp)
+}
+
 // runJob is the directory executor. Its durable contract: a page is staged
 // and its checkpoint committed together; the directory is replaced in one
 // transaction only after the last page; failures and cancellations remove the
@@ -82,13 +90,13 @@ func (c *shareCacheCrawler) runJob(ctx context.Context, shareCtx context.Context
 			return nil
 		}
 		if err != nil {
-			return c.failJob(deps, job, err, startedAt, job.Checkpoint, 0)
+			return c.failJob(ctx, shareCtx, deps, job, err, startedAt, job.Checkpoint, 0)
 		}
 	}
 
 	client, err := deps.Sessions.ClientForAccount(ctx, job.UID, "")
 	if err != nil {
-		return c.failJob(deps, job, err, startedAt, job.Checkpoint, 0)
+		return c.failJob(ctx, shareCtx, deps, job, err, startedAt, job.Checkpoint, 0)
 	}
 	acctID := defaultAccountID(ctx, deps, job.UID)
 
@@ -106,7 +114,7 @@ func (c *shareCacheCrawler) runJob(ctx context.Context, shareCtx context.Context
 		}
 		info, openErr := client.GetShare(ctx, job.ShareID, code)
 		if openErr != nil {
-			return c.failJob(deps, job, openErr, startedAt, job.Checkpoint, 0)
+			return c.failJob(ctx, shareCtx, deps, job, openErr, startedAt, job.Checkpoint, 0)
 		}
 		token = info.PassCodeToken
 		if deps.ShareSessions != nil {
@@ -161,12 +169,17 @@ func (c *shareCacheCrawler) runJob(ctx context.Context, shareCtx context.Context
 	}
 
 	cp := job.Checkpoint
+	// committed is the last checkpoint a store write actually committed. The
+	// working cp advances before the staging write, so a shutdown that rolls
+	// that write back must release committed, never cp: otherwise the resume
+	// would start after a page whose rows never landed.
+	committed := cp
 	if cp.PagesDone == 0 && cp.PageToken == "" {
 		// Staging without a checkpoint must never happen (they commit
 		// together); if it does, trust the checkpoint and clear the orphans.
 		if n, err := deps.Store.CacheJobStageCount(ctx, job.ID); err == nil && n > 0 {
 			if err := deps.Store.ResetCacheJobStage(ctx, job.ID, store.CacheJobCheckpoint{}); err != nil {
-				return c.failJob(deps, job, err, startedAt, cp, 0)
+				return c.failJob(ctx, shareCtx, deps, job, err, startedAt, cp, 0)
 			}
 		}
 	}
@@ -183,13 +196,14 @@ func (c *shareCacheCrawler) runJob(ctx context.Context, shareCtx context.Context
 		cp.PagesDone = 1
 		cp.EntriesDone = len(entries)
 		claimPages++
-		if err := deps.Store.StageCacheJobPage(ctx, job, entries, cp); err != nil {
+		if err := shareCacheStagePage(ctx, deps, job, entries, cp); err != nil {
 			if errors.Is(err, store.ErrCacheJobCanceled) {
 				c.cancelJob(deps, job)
 				return nil
 			}
-			return c.failJob(deps, job, fmt.Errorf("stage open page: %w", err), startedAt, cp, claimPages)
+			return c.failJob(ctx, shareCtx, deps, job, fmt.Errorf("stage open page: %w", err), startedAt, committed, claimPages)
 		}
+		committed = cp
 		c.reportProgress(job, cp)
 		if opened.NextPageToken == "" {
 			return c.completeJob(ctx, shareCtx, deps, job, fav, cp, startedAt, claimPages)
@@ -233,12 +247,13 @@ func (c *shareCacheCrawler) runJob(ctx context.Context, shareCtx context.Context
 				// walked again from its first page. Once per task.
 				cp = store.CacheJobCheckpoint{Restarted: true}
 				if err := deps.Store.ResetCacheJobStage(ctx, job.ID, cp); err != nil {
-					return c.failJob(deps, job, err, startedAt, cp, claimPages)
+					return c.failJob(ctx, shareCtx, deps, job, err, startedAt, committed, claimPages)
 				}
+				committed = cp
 				claimPages = 0
 				continue
 			}
-			return c.failJob(deps, job, listErr, startedAt, cp, claimPages)
+			return c.failJob(ctx, shareCtx, deps, job, listErr, startedAt, cp, claimPages)
 		}
 
 		entries := shareAnnotationEntries(job.FolderID, page.Items, annotations)
@@ -246,13 +261,14 @@ func (c *shareCacheCrawler) runJob(ctx context.Context, shareCtx context.Context
 		cp.PagesDone++
 		cp.EntriesDone += len(entries)
 		claimPages++
-		if err := deps.Store.StageCacheJobPage(ctx, job, entries, cp); err != nil {
+		if err := shareCacheStagePage(ctx, deps, job, entries, cp); err != nil {
 			if errors.Is(err, store.ErrCacheJobCanceled) {
 				c.cancelJob(deps, job)
 				return nil
 			}
-			return c.failJob(deps, job, fmt.Errorf("stage page: %w", err), startedAt, cp, claimPages)
+			return c.failJob(ctx, shareCtx, deps, job, fmt.Errorf("stage page: %w", err), startedAt, committed, claimPages)
 		}
+		committed = cp
 		c.reportProgress(job, cp)
 		if page.NextPageToken == "" {
 			return c.completeJob(ctx, shareCtx, deps, job, fav, cp, startedAt, claimPages)
@@ -270,7 +286,7 @@ func (c *shareCacheCrawler) completeJob(ctx context.Context, shareCtx context.Co
 	// rewrite. An empty listing hashes like any other snapshot.
 	staged, err := deps.Store.CacheJobStageEntries(ctx, job.ID)
 	if err != nil {
-		return c.failJob(deps, job, fmt.Errorf("read staged directory: %w", err), startedAt, cp, pages)
+		return c.failJob(ctx, shareCtx, deps, job, fmt.Errorf("read staged directory: %w", err), startedAt, cp, pages)
 	}
 	swap, err := deps.Store.CompleteCacheDirJob(ctx, job, time.Now(), dirContentHash(staged),
 		job.FolderID == "", fav.Title, fav.OwnerName, startedAt, pages)
@@ -279,7 +295,7 @@ func (c *shareCacheCrawler) completeJob(ctx context.Context, shareCtx context.Co
 			c.cancelJob(deps, job)
 			return nil
 		}
-		return c.failJob(deps, job, err, startedAt, cp, pages)
+		return c.failJob(ctx, shareCtx, deps, job, err, startedAt, cp, pages)
 	}
 	c.setProgress(job.UID, job.ShareID, func(p *shareCacheProgress) {
 		p.FoldersDone++
@@ -369,11 +385,48 @@ func (c *shareCacheCrawler) reportProgress(job store.CacheJob, cp store.CacheJob
 	})
 }
 
+// cacheStopKind is why a task stopped before finishing. It decides whether the
+// stop is a cancellation to retire, a shutdown to resume, or a real failure.
+type cacheStopKind int
+
+const (
+	cacheStopNone cacheStopKind = iota
+	cacheStopUser
+	cacheStopShutdown
+	cacheStopDeadline
+)
+
+// cacheStopReason reads the cancellation causes the scheduler attached, then
+// the execution context and its generation guard. A share context canceled for
+// an unknown reason is treated as a user cancellation: never record a late
+// failure once the share's lifecycle has moved on.
+func cacheStopReason(ctx context.Context, shareCtx context.Context) cacheStopKind {
+	switch context.Cause(shareCtx) {
+	case errShareCacheUserCanceled, errShareCacheShareReleased:
+		return cacheStopUser
+	case errShareCacheStopped:
+		return cacheStopShutdown
+	}
+	if shareCtx.Err() != nil {
+		return cacheStopUser
+	}
+	if ctx.Err() == context.DeadlineExceeded {
+		return cacheStopDeadline
+	}
+	if ctx.Err() != nil {
+		return cacheStopUser
+	}
+	if changed, ok := ctx.Value(shareCacheGenerationKey{}).(func() bool); ok && changed() {
+		return cacheStopUser
+	}
+	return cacheStopNone
+}
+
 // abortJob decides between a user cancellation (retire the task, discard the
 // staging) and a worker shutdown (return it to the queue with its checkpoint
 // so the next process resumes it).
 func (c *shareCacheCrawler) abortJob(ctx context.Context, deps Deps, job store.CacheJob, cp store.CacheJobCheckpoint, startedAt time.Time, pages int, shareCtx context.Context) {
-	if shareCtx.Err() != nil {
+	if cacheStopReason(ctx, shareCtx) == cacheStopUser {
 		c.cancelJob(deps, job)
 		return
 	}
@@ -392,7 +445,17 @@ func (c *shareCacheCrawler) releaseJob(deps Deps, job store.CacheJob, cp store.C
 	return deps.Store.ReleaseCacheJob(ctx, job, cp, startedAt, pages, cp.EntriesDone, outcome)
 }
 
-func (c *shareCacheCrawler) failJob(deps Deps, job store.CacheJob, cause error, startedAt time.Time, cp store.CacheJobCheckpoint, pages int) error {
+// failJob records a task's terminal state. A cancellation or shutdown is not a
+// failure: the task is retired (user clear) or returned to the queue with its
+// checkpoint (shutdown). Only a live context reaches the failure policy.
+func (c *shareCacheCrawler) failJob(ctx context.Context, shareCtx context.Context, deps Deps, job store.CacheJob, cause error, startedAt time.Time, cp store.CacheJobCheckpoint, pages int) error {
+	switch cacheStopReason(ctx, shareCtx) {
+	case cacheStopUser:
+		c.cancelJob(deps, job)
+		return nil
+	case cacheStopShutdown, cacheStopDeadline:
+		return c.releaseJob(deps, job, cp, startedAt, pages, "stopped")
+	}
 	kind, wait := shareCacheFailurePolicy(cause)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -400,7 +463,26 @@ func (c *shareCacheCrawler) failJob(deps Deps, job store.CacheJob, cause error, 
 		time.Now().Add(wait), startedAt, pages, cp.EntriesDone); err != nil {
 		return fmt.Errorf("record failure: %w", err)
 	}
+	logShareCacheFailure(deps, job, string(kind), cause)
 	return nil
+}
+
+// logShareCacheFailure leaves one structured line per recorded failure. The
+// database state is still authoritative; this is what makes a failure
+// explainable from the process log alone.
+func logShareCacheFailure(deps Deps, job store.CacheJob, kind string, cause error) {
+	logger := deps.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	logger.Warn("share cache: directory job failed",
+		"job_id", job.ID,
+		"share_id", job.ShareID,
+		"folder_id", job.FolderID,
+		"kind", job.Kind,
+		"error_kind", kind,
+		"error", shareCacheErrText(cause),
+	)
 }
 
 func (c *shareCacheCrawler) cancelJob(deps Deps, job store.CacheJob) {

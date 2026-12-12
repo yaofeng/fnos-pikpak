@@ -884,7 +884,7 @@ func TestShareCacheFavoriteDeletePurgesCacheAndCancelsCrawl(t *testing.T) {
 	}
 	cancelled := false
 	crawler.mu.Lock()
-	crawler.cancels[shareCacheKey(1000, fav.ShareID)] = func() { cancelled = true }
+	crawler.cancels[shareCacheKey(1000, fav.ShareID)] = func(error) { cancelled = true }
 	crawler.mu.Unlock()
 	h := NewMux(deps)
 

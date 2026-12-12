@@ -356,6 +356,208 @@ func TestCacheJobFailureIsIsolatedAndKeepsOldSnapshot(t *testing.T) {
 	}
 }
 
+// A sibling directory's success must not clear the share-level failure; only
+// the failed directory's own successful retry does.
+func TestShareCacheFailureSurvivesSiblingSuccessAndClearsOnRecovery(t *testing.T) {
+	s, _ := newStore(t)
+	ctx := context.Background()
+	now := time.Now()
+	mustEnqueueJob(t, s, CacheJob{UID: 1000, ShareID: "S1", FolderID: "A", Priority: 0})
+	mustEnqueueJob(t, s, CacheJob{UID: 1000, ShareID: "S1", FolderID: "B", Priority: 1})
+
+	failA := func() {
+		job, ok, err := s.ClaimCacheJob(ctx, 0, now, time.Minute)
+		if err != nil || !ok || job.FolderID != "A" {
+			t.Fatalf("claim A: %+v ok=%v err=%v", job, ok, err)
+		}
+		if err := s.StageCacheJobPage(ctx, job, []ShareCacheEntry{
+			{ID: "a-part", ParentID: "A", Name: "a.bin", Kind: "drive#file"},
+		}, CacheJobCheckpoint{PagesDone: 1, EntriesDone: 1}); err != nil {
+			t.Fatalf("stage A: %v", err)
+		}
+		if err := s.FailCacheDirJob(ctx, job, "server", "boom", now.Add(time.Hour), now, 1, 1); err != nil {
+			t.Fatalf("fail A: %v", err)
+		}
+	}
+	failA()
+
+	// B completes while A is still failing: the share still has a failure.
+	jobB, ok, err := s.ClaimCacheJob(ctx, 0, now, time.Minute)
+	if err != nil || !ok || jobB.FolderID != "B" {
+		t.Fatalf("claim B: %+v ok=%v err=%v", jobB, ok, err)
+	}
+	if err := s.StageCacheJobPage(ctx, jobB, []ShareCacheEntry{
+		{ID: "b1", ParentID: "B", Name: "b.bin", Kind: "drive#file"},
+	}, CacheJobCheckpoint{PagesDone: 1, EntriesDone: 1}); err != nil {
+		t.Fatalf("stage B: %v", err)
+	}
+	if _, err := s.CompleteCacheDirJob(ctx, jobB, now, "", false, "", "", now, 1); err != nil {
+		t.Fatalf("complete B: %v", err)
+	}
+	state, err := s.GetShareCacheState(ctx, 1000, "S1")
+	if err != nil {
+		t.Fatalf("state: %v", err)
+	}
+	if state.Error != "boom" || state.ErrorKind != "server" {
+		t.Fatalf("state after sibling success = %q/%q, want the failure kept", state.ErrorKind, state.Error)
+	}
+
+	// A's retry succeeds: now the share has no failed directory left.
+	jobA2, ok, err := s.ClaimCacheJob(ctx, 0, now.Add(2*time.Hour), time.Minute)
+	if err != nil || !ok || jobA2.FolderID != "A" {
+		t.Fatalf("reclaim A: %+v ok=%v err=%v", jobA2, ok, err)
+	}
+	if err := s.StageCacheJobPage(ctx, jobA2, []ShareCacheEntry{
+		{ID: "a1", ParentID: "A", Name: "a.bin", Kind: "drive#file"},
+	}, CacheJobCheckpoint{PagesDone: 1, EntriesDone: 1}); err != nil {
+		t.Fatalf("restage A: %v", err)
+	}
+	if _, err := s.CompleteCacheDirJob(ctx, jobA2, now, "", false, "", "", now, 1); err != nil {
+		t.Fatalf("complete A: %v", err)
+	}
+	state, err = s.GetShareCacheState(ctx, 1000, "S1")
+	if err != nil {
+		t.Fatalf("state after recovery: %v", err)
+	}
+	if state.Error != "" || state.ErrorKind != "" {
+		t.Fatalf("state after recovery = %q/%q, want cleared", state.ErrorKind, state.Error)
+	}
+}
+
+// One recovered directory is not enough: the share-level error must survive
+// until the last failed directory recovers.
+func TestShareCacheFailureKeepsErrorWhileAnotherDirStillFailing(t *testing.T) {
+	s, _ := newStore(t)
+	ctx := context.Background()
+	now := time.Now()
+	mustEnqueueJob(t, s, CacheJob{UID: 1000, ShareID: "S1", FolderID: "A", Priority: 0})
+	mustEnqueueJob(t, s, CacheJob{UID: 1000, ShareID: "S1", FolderID: "B", Priority: 1})
+
+	fail := func(folder string) {
+		job, ok, err := s.ClaimCacheJob(ctx, 0, now, time.Minute)
+		if err != nil || !ok || job.FolderID != folder {
+			t.Fatalf("claim %s: %+v ok=%v err=%v", folder, job, ok, err)
+		}
+		if err := s.StageCacheJobPage(ctx, job, []ShareCacheEntry{
+			{ID: folder + "-part", ParentID: folder, Name: folder + ".bin", Kind: "drive#file"},
+		}, CacheJobCheckpoint{PagesDone: 1, EntriesDone: 1}); err != nil {
+			t.Fatalf("stage %s: %v", folder, err)
+		}
+		if err := s.FailCacheDirJob(ctx, job, "server", "boom", now.Add(time.Hour), now, 1, 1); err != nil {
+			t.Fatalf("fail %s: %v", folder, err)
+		}
+	}
+	fail("A")
+	fail("B")
+
+	complete := func(folder string, at time.Time) {
+		job, ok, err := s.ClaimCacheJob(ctx, 0, at, time.Minute)
+		if err != nil || !ok || job.FolderID != folder {
+			t.Fatalf("reclaim %s: %+v ok=%v err=%v", folder, job, ok, err)
+		}
+		if err := s.StageCacheJobPage(ctx, job, []ShareCacheEntry{
+			{ID: folder + "1", ParentID: folder, Name: folder + ".bin", Kind: "drive#file"},
+		}, CacheJobCheckpoint{PagesDone: 1, EntriesDone: 1}); err != nil {
+			t.Fatalf("restage %s: %v", folder, err)
+		}
+		if _, err := s.CompleteCacheDirJob(ctx, job, at, "", false, "", "", at, 1); err != nil {
+			t.Fatalf("complete %s: %v", folder, err)
+		}
+	}
+
+	at := now.Add(2 * time.Hour)
+	complete("A", at)
+	state, err := s.GetShareCacheState(ctx, 1000, "S1")
+	if err != nil {
+		t.Fatalf("state: %v", err)
+	}
+	if state.Error == "" || state.ErrorKind == "" {
+		t.Fatalf("state after one recovery = clean, want B's failure kept")
+	}
+
+	complete("B", at.Add(time.Minute))
+	state, err = s.GetShareCacheState(ctx, 1000, "S1")
+	if err != nil {
+		t.Fatalf("state: %v", err)
+	}
+	if state.Error != "" || state.ErrorKind != "" {
+		t.Fatalf("state after last recovery = %q/%q, want cleared", state.ErrorKind, state.Error)
+	}
+}
+
+// The persisted failure run id counts failures only and moves forward on each
+// new failed attempt; a success never creates an entry.
+func TestLatestFailedCacheRunIDsTracksOnlyFailures(t *testing.T) {
+	s, _ := newStore(t)
+	ctx := context.Background()
+	now := time.Now()
+
+	mustEnqueueJob(t, s, CacheJob{UID: 1000, ShareID: "S1", FolderID: "A", Priority: 0})
+	job, ok, err := s.ClaimCacheJob(ctx, 0, now, time.Minute)
+	if err != nil || !ok {
+		t.Fatalf("claim A: ok=%v err=%v", ok, err)
+	}
+	if err := s.StageCacheJobPage(ctx, job, []ShareCacheEntry{
+		{ID: "a-part", ParentID: "A", Name: "a.bin", Kind: "drive#file"},
+	}, CacheJobCheckpoint{PagesDone: 1, EntriesDone: 1}); err != nil {
+		t.Fatalf("stage A: %v", err)
+	}
+	if err := s.FailCacheDirJob(ctx, job, "server", "boom", now.Add(time.Hour), now, 1, 1); err != nil {
+		t.Fatalf("fail A: %v", err)
+	}
+	runs, err := s.LatestFailedCacheRunIDs(ctx, 1000)
+	if err != nil {
+		t.Fatalf("latest failed runs: %v", err)
+	}
+	first := runs["S1"]
+	if first == 0 {
+		t.Fatalf("failed run ids = %v, want an entry for S1", runs)
+	}
+
+	// A succeeded directory never appears in the map.
+	mustEnqueueJob(t, s, CacheJob{UID: 1000, ShareID: "S2", FolderID: "", Priority: 0})
+	jobS2, ok, err := s.ClaimCacheJob(ctx, 0, now, time.Minute)
+	if err != nil || !ok || jobS2.ShareID != "S2" {
+		t.Fatalf("claim S2: %+v ok=%v err=%v", jobS2, ok, err)
+	}
+	if err := s.StageCacheJobPage(ctx, jobS2, []ShareCacheEntry{
+		{ID: "s2", Name: "s2.bin", Kind: "drive#file"},
+	}, CacheJobCheckpoint{PagesDone: 1, EntriesDone: 1}); err != nil {
+		t.Fatalf("stage S2: %v", err)
+	}
+	if _, err := s.CompleteCacheDirJob(ctx, jobS2, now, "", true, "", "", now, 1); err != nil {
+		t.Fatalf("complete S2: %v", err)
+	}
+	runs, err = s.LatestFailedCacheRunIDs(ctx, 1000)
+	if err != nil {
+		t.Fatalf("latest failed runs: %v", err)
+	}
+	if len(runs) != 1 || runs["S1"] != first {
+		t.Fatalf("failed run ids = %v, want only S1=%d", runs, first)
+	}
+
+	// A second failed attempt moves the id forward.
+	jobA2, ok, err := s.ClaimCacheJob(ctx, 0, now.Add(2*time.Hour), time.Minute)
+	if err != nil || !ok || jobA2.ID != job.ID {
+		t.Fatalf("reclaim A: %+v ok=%v err=%v", jobA2, ok, err)
+	}
+	if err := s.StageCacheJobPage(ctx, jobA2, []ShareCacheEntry{
+		{ID: "a-part", ParentID: "A", Name: "a.bin", Kind: "drive#file"},
+	}, CacheJobCheckpoint{PagesDone: 1, EntriesDone: 1}); err != nil {
+		t.Fatalf("restage A: %v", err)
+	}
+	if err := s.FailCacheDirJob(ctx, jobA2, "server", "boom again", now.Add(2*time.Hour), now, 1, 1); err != nil {
+		t.Fatalf("fail A again: %v", err)
+	}
+	runs, err = s.LatestFailedCacheRunIDs(ctx, 1000)
+	if err != nil {
+		t.Fatalf("latest failed runs: %v", err)
+	}
+	if runs["S1"] <= first {
+		t.Fatalf("failed run id = %d, want greater than %d", runs["S1"], first)
+	}
+}
+
 func TestCacheJobCancelDiscardsStage(t *testing.T) {
 	s, _ := newStore(t)
 	ctx := context.Background()

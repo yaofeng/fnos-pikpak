@@ -133,6 +133,13 @@ func registerShareCacheRoutes(mux *http.ServeMux, deps Deps) {
 		// The share status also carries the root directory's heat layer and
 		// calibration stamps, which is where the layered TTL is observable.
 		roots, _ := deps.Store.ListShareCacheRootDirs(r.Context(), id.UID)
+		// Failure run ids are the persistent "new failure" signal for the client
+		// alert diff. A read failure must not take the status page down.
+		failureRuns, err := deps.Store.LatestFailedCacheRunIDs(r.Context(), id.UID)
+		if err != nil {
+			logShareCacheIssue(deps, "share cache: read latest failure runs", err)
+			failureRuns = map[string]int64{}
+		}
 
 		items := make([]map[string]any, 0, len(favs))
 		seen := make(map[string]bool, len(favs))
@@ -142,7 +149,8 @@ func registerShareCacheRoutes(mux *http.ServeMux, deps Deps) {
 			if deps.ShareCache != nil {
 				progress, _ = deps.ShareCache.Progress(id.UID, fav.ShareID)
 			}
-			items = append(items, shareCacheStatusItem(fav, byShare[fav.ShareID], progress, true, roots[fav.ShareID]))
+			items = append(items, shareCacheStatusItem(fav, byShare[fav.ShareID], progress, true,
+				roots[fav.ShareID], failureRuns[fav.ShareID]))
 		}
 		// The cache management page also lists shares that were imported but
 		// never favourited: their rows are real, even though a favourite-wide
@@ -165,7 +173,8 @@ func registerShareCacheRoutes(mux *http.ServeMux, deps Deps) {
 					progress, _ = deps.ShareCache.Progress(id.UID, st.ShareID)
 				}
 				items = append(items, shareCacheStatusItem(
-					store.ShareFavorite{ShareID: st.ShareID}, st, progress, false, roots[st.ShareID]))
+					store.ShareFavorite{ShareID: st.ShareID}, st, progress, false,
+					roots[st.ShareID], failureRuns[st.ShareID]))
 			}
 		}
 
@@ -476,29 +485,33 @@ func shareCacheSearchItem(hit store.ShareCacheHit, restored, downloaded bool) ma
 // never attempted has zero-value state fields, and a share not crawling has
 // zero progress. root carries the layered-TTL stamps of the share's root
 // directory (empty when the share has no cached root yet).
-func shareCacheStatusItem(fav store.ShareFavorite, st store.ShareCacheState, progress shareCacheProgress, favorited bool, root store.ShareCacheDir) map[string]any {
+func shareCacheStatusItem(fav store.ShareFavorite, st store.ShareCacheState, progress shareCacheProgress, favorited bool, root store.ShareCacheDir, failureRunID int64) map[string]any {
 	return map[string]any{
-		"share_id":         fav.ShareID,
-		"favorited":        favorited,
-		"share_title":      shareCacheTitle(fav, st, fav.ShareID),
-		"owner":            st.Owner,
-		"indexed_at":       st.IndexedAt,
-		"attempted_at":     st.AttemptedAt,
-		"updated_at":       shareCacheUpdatedAt(st),
-		"status":           shareCacheDisplayStatus(st, progress),
-		"dirs":             st.Dirs,
-		"entries":          st.Entries,
-		"truncated":        st.Truncated,
-		"error":            st.Error,
-		"error_kind":       st.ErrorKind,
-		"next_retry_at":    shareCacheNextRetryAt(st),
-		"layer":            string(root.Layer),
-		"checked_at":       shareCacheWireTime(root.CheckedAt),
-		"next_refresh_at":  shareCacheWireTime(root.NextRefreshAt),
-		"last_accessed_at": shareCacheWireTime(root.LastAccessedAt),
-		"crawling":         progress.Crawling,
-		"folders_done":     progress.FoldersDone,
-		"entries_done":     progress.EntriesDone,
+		"share_id":      fav.ShareID,
+		"favorited":     favorited,
+		"share_title":   shareCacheTitle(fav, st, fav.ShareID),
+		"owner":         st.Owner,
+		"indexed_at":    st.IndexedAt,
+		"attempted_at":  st.AttemptedAt,
+		"updated_at":    shareCacheUpdatedAt(st),
+		"status":        shareCacheDisplayStatus(st, progress),
+		"dirs":          st.Dirs,
+		"entries":       st.Entries,
+		"truncated":     st.Truncated,
+		"error":         st.Error,
+		"error_kind":    st.ErrorKind,
+		"next_retry_at": shareCacheNextRetryAt(st),
+		// last_failure_run_id is the newest failed audit run for this share, or
+		// 0 when none. It changes only on a real new failure, so the client can
+		// alert once per failed attempt without reacting to attempted_at.
+		"last_failure_run_id": failureRunID,
+		"layer":               string(root.Layer),
+		"checked_at":          shareCacheWireTime(root.CheckedAt),
+		"next_refresh_at":     shareCacheWireTime(root.NextRefreshAt),
+		"last_accessed_at":    shareCacheWireTime(root.LastAccessedAt),
+		"crawling":            progress.Crawling,
+		"folders_done":        progress.FoldersDone,
+		"entries_done":        progress.EntriesDone,
 	}
 }
 

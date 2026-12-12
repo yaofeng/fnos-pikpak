@@ -20,6 +20,8 @@ function item(overrides: Partial<CacheStatusItem>): CacheStatusItem {
     error: '',
     error_kind: '',
     next_retry_at: '',
+    // last_failure_run_id is the persistent failure event; 0 means never.
+    last_failure_run_id: 0,
     crawling: false,
     folders_done: 0,
     entries_done: 0,
@@ -48,6 +50,7 @@ describe('cacheAlerts', () => {
         error: 'pikpak: api error (http 500)',
         error_kind: 'server',
         next_retry_at: '2026-12-10T03:30:00Z',
+        last_failure_run_id: 5,
       }),
     )
     expect(cacheAlerts(prev, next)).toEqual([
@@ -73,9 +76,49 @@ describe('cacheAlerts', () => {
 
   test('one attempt reports once, however often it is polled', () => {
     const prev = status(item({ attempted_at: 'T1', status: 'indexed', indexed_at: 'T1' }))
-    const failed = status(item({ attempted_at: 'T2', status: 'failed', error: 'boom' }))
+    const failed = status(
+      item({ attempted_at: 'T2', status: 'failed', error: 'boom', last_failure_run_id: 5 }),
+    )
     expect(cacheAlerts(prev, failed)).toHaveLength(1)
     expect(cacheAlerts(failed, failed)).toEqual([])
+  })
+
+  test('a sibling success does not re-report the same old failure', () => {
+    const failed = item({
+      attempted_at: 'T2',
+      status: 'failed',
+      error: 'boom',
+      last_failure_run_id: 5,
+    })
+    const prev = status(failed)
+    // A sibling directory completed: attempted_at moved, the failure run did not.
+    const next = status({ ...failed, attempted_at: 'T3' })
+    expect(cacheAlerts(prev, next)).toEqual([])
+  })
+
+  test('a new failed run reports once even without an attempted_at change', () => {
+    const prev = status(item({ attempted_at: 'T2', status: 'failed', error: 'boom', last_failure_run_id: 5 }))
+    const next = status(item({ attempted_at: 'T2', status: 'failed', error: 'boom again', last_failure_run_id: 6 }))
+    expect(cacheAlerts(prev, next)).toHaveLength(1)
+    expect(cacheAlerts(next, next)).toEqual([])
+  })
+
+  test('a failure that healed between polls is not reported afterwards', () => {
+    const prev = status(item({ attempted_at: 'T2', status: 'failed', error: 'boom', last_failure_run_id: 5 }))
+    // It failed again and recovered before this poll: the run id advanced but
+    // there is nothing failed to report now.
+    const next = status(item({ attempted_at: 'T3', status: 'indexed', indexed_at: 'T3', last_failure_run_id: 6 }))
+    expect(cacheAlerts(prev, next)).toEqual([])
+  })
+
+  test('a partial pass alerts only on the transition into partial', () => {
+    const indexed = status(item({ attempted_at: 'T1', status: 'indexed', indexed_at: 'T1' }))
+    const partial = status(
+      item({ attempted_at: 'T2', status: 'partial', truncated: true, dirs: 2, entries: 5 }),
+    )
+    expect(cacheAlerts(indexed, partial)).toHaveLength(1)
+    // A later poll with a newer attempted_at but still partial stays quiet.
+    expect(cacheAlerts(partial, { ...partial, items: [{ ...partial.items[0], attempted_at: 'T3' }] })).toEqual([])
   })
 
   test('a share the previous snapshot never saw is left alone', () => {
@@ -104,6 +147,7 @@ describe('reportCacheAlerts', () => {
           error: 'pikpak: api error (http 500)',
           error_kind: 'server',
           next_retry_at: '2026-12-10T03:30:00Z',
+          last_failure_run_id: 5,
         }),
       ),
       t,

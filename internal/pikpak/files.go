@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -339,6 +341,32 @@ func (c *Client) VIP(ctx context.Context) (VIP, error) {
 	return VIP{Type: raw.Data.Type, Expire: raw.Data.Expire}, nil
 }
 
+// TransportError marks a failure below the HTTP application layer: the request
+// could not be completed, or its body could not be read to the end. A GET may
+// safely retry it; it is never PikPak's business answer.
+type TransportError struct{ Err error }
+
+func (e *TransportError) Error() string { return "pikpak: transport: " + e.Err.Error() }
+
+func (e *TransportError) Unwrap() error { return e.Err }
+
+// isRetryableTransport reports whether a transport failure is a transient
+// connection problem. A canceled or expired context is the caller's decision,
+// and streaming EOF on a successful read is not an error at all.
+func isRetryableTransport(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr)
+}
+
 // do performs one logical request with token refresh and retries.
 func (c *Client) do(ctx context.Context, method, rawURL string, body, out any) error {
 	if c.Session == nil {
@@ -362,6 +390,23 @@ func (c *Client) do(ctx context.Context, method, rawURL string, body, out any) e
 
 		resp, raw, err := c.exchange(ctx, method, rawURL, body, token)
 		if err != nil {
+			// Only idempotent reads may be replayed: a POST cut mid-response
+			// could already have taken effect upstream.
+			var te *TransportError
+			if method == http.MethodGet && errors.As(err, &te) && isRetryableTransport(te.Err) && retries < maxRetries {
+				retries++
+				delay := backoff
+				backoff *= 2
+				if backoff > 2*time.Second {
+					backoff = 2 * time.Second
+				}
+				select {
+				case <-time.After(delay):
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+				continue
+			}
 			return err
 		}
 
@@ -444,12 +489,12 @@ func (c *Client) exchange(ctx context.Context, method, rawURL string, body any, 
 
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, &TransportError{Err: err}
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, &TransportError{Err: err}
 	}
 	return resp, raw, nil
 }

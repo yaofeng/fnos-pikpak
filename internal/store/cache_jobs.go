@@ -875,7 +875,7 @@ ON CONFLICT(uid, share_id, folder_id) DO UPDATE SET
 		return CacheDirSwap{}, err
 	}
 
-	if err := updateShareCacheStateAfterSwap(ctx, tx, job.UID, job.ShareID, title, owner, root,
+	if err := updateShareCacheStateAfterSwap(ctx, tx, job.ID, job.UID, job.ShareID, title, owner, root,
 		swap.FolderExisted, swap.OldEntries, swap.NewEntries, now); err != nil {
 		return CacheDirSwap{}, err
 	}
@@ -918,7 +918,7 @@ SELECT error FROM share_cache_state WHERE uid = ? AND share_id = ?`,
 	default:
 		return err
 	}
-	return updateShareCacheStateAfterSwap(ctx, tx, job.UID, job.ShareID, "", "", root, true,
+	return updateShareCacheStateAfterSwap(ctx, tx, job.ID, job.UID, job.ShareID, "", "", root, true,
 		entries, entries, now)
 }
 
@@ -937,7 +937,12 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
 // same transaction as the directory swap. The status endpoint reads these
 // counters directly, so a swap that forgot them would show a stale total until
 // the next full recount.
-func updateShareCacheStateAfterSwap(ctx context.Context, tx *sql.Tx, uid int, shareID, title, owner string,
+//
+// The share-level error invariant is "an error means a failed directory or task
+// still exists". A successful swap clears it only when no other task or
+// directory is still failed, in the same transaction and with the completing
+// job excluded; a sibling's success therefore cannot hide a remaining failure.
+func updateShareCacheStateAfterSwap(ctx context.Context, tx *sql.Tx, jobID int64, uid int, shareID, title, owner string,
 	root, dirExisted bool, oldEntries, newEntries int64, now time.Time) error {
 	// The INSERT values are only used when no state row exists yet. A directory
 	// can already exist at that point (a synchronous first browse writes one),
@@ -970,6 +975,20 @@ func updateShareCacheStateAfterSwap(ctx context.Context, tx *sql.Tx, uid int, sh
 	if !dirExisted {
 		dirsDelta = 1
 	}
+	// The completing directory's row already dropped its own error_kind in the
+	// swap above, so this counts what is still failed elsewhere in the share.
+	var remainingFailures int
+	if err := tx.QueryRowContext(ctx, `
+SELECT
+  (SELECT COUNT(*) FROM cache_jobs
+    WHERE uid = ? AND share_id = ? AND state IN ('pending', 'running')
+      AND last_error <> '' AND id <> ?) +
+  (SELECT COUNT(*) FROM share_cache_dirs
+    WHERE uid = ? AND share_id = ? AND error_kind <> '')`,
+		uid, shareID, jobID, uid, shareID).Scan(&remainingFailures); err != nil {
+		return err
+	}
+	clearFailure := remainingFailures == 0
 	indexedInsert := ""
 	if root {
 		indexedInsert = cacheTimeText(now)
@@ -995,7 +1014,7 @@ ON CONFLICT(uid, share_id) DO UPDATE SET
 		uid, shareID, title, owner, indexedInsert, cacheTimeText(now),
 		dirsInsert, entriesInsert,
 		uid, shareID, uid, shareID,
-		dirsDelta, newEntries-oldEntries, root, root, root, root,
+		dirsDelta, newEntries-oldEntries, clearFailure, clearFailure, root, root,
 		uid, shareID, uid, shareID)
 	return err
 }
@@ -1087,6 +1106,36 @@ func (s *Store) CountAllActiveCacheJobs(ctx context.Context) (int, error) {
 	err := s.cache.read.QueryRowContext(ctx, `
 SELECT COUNT(*) FROM cache_jobs WHERE state IN ('pending', 'running')`).Scan(&n)
 	return n, err
+}
+
+// LatestFailedCacheRunIDs returns each share's newest failed run id. The id is
+// a persistent failure event: it changes only when an attempt actually failed,
+// unlike attempted_at, which every successful sibling moves. A cache database
+// that is off has no runs, so the result is simply empty.
+func (s *Store) LatestFailedCacheRunIDs(ctx context.Context, uid int) (map[string]int64, error) {
+	out := map[string]int64{}
+	if s.cache == nil {
+		return out, nil
+	}
+	rows, err := s.cache.read.QueryContext(ctx, `
+SELECT share_id, MAX(id) FROM cache_job_runs
+WHERE uid = ? AND outcome = 'failed'
+GROUP BY share_id`, uid)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			shareID string
+			runID   int64
+		)
+		if err := rows.Scan(&shareID, &runID); err != nil {
+			return nil, err
+		}
+		out[shareID] = runID
+	}
+	return out, rows.Err()
 }
 
 // CacheJobStageCount is the number of staged rows a job still holds.
