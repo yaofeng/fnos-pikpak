@@ -5,8 +5,9 @@ import { dateText } from '../dates'
 import { downloadErrorMessage, markActionLabel, markDownloads, queueDownloads, type DownloadItem } from '../downloads'
 import Player from '../components/Player'
 import FileGrid from '../components/FileGrid'
+import { useFileHoverCard } from '../components/FileHoverCard'
 import { CheckIcon, DownloadedIcon, FileIcon, GridIcon, ListIcon, RefreshIcon, StarIcon, TrashIcon } from '../components/icons'
-import { formatSize, thumbPath, type FileItem } from '../files'
+import { formatSize, openAction, thumbPath, type FileItem } from '../files'
 import { iinaURL } from '../iina'
 import { useFileSelection } from '../useFileSelection'
 import {
@@ -40,6 +41,7 @@ function toFileItem(f: VideoFavorite): FileItem {
     name: f.display_name || f.name,
     kind: 'drive#file',
     size: f.size,
+    category: 'VIDEO',
     restored: f.restored,
     downloaded: f.downloaded,
   }
@@ -64,6 +66,9 @@ export default function VideoFavorites() {
   // card it is hovering.
   const [dragging, setDragging] = useState<VideoFavorite[] | null>(null)
   const [overCard, setOverCard] = useState('')
+  // The list view is a bespoke table, so it wires the shared hover card by
+  // hand; the grid gets it from FileGrid itself.
+  const hover = useFileHoverCard()
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -461,9 +466,10 @@ export default function VideoFavorites() {
               onSelect={(index, e) => select(order.indexOf(String(group.items[index].id)), e)}
               onOpen={(f) => {
                 // A double click is 完整播放: the copy in Pack From Shared,
-                // restored only if it is not there yet.
+                // restored only if it is not there yet. The shared rule still
+                // decides — every row here is a video.
                 const fav = group.items.find((g) => g.file_id === f.id)
-                if (fav) void fullPlay(fav)
+                if (fav && openAction(toFileItem(fav)) === 'video') void fullPlay(fav)
               }}
               onMenu={() => undefined}
               onDragStart={(f) => {
@@ -472,6 +478,10 @@ export default function VideoFavorites() {
               }}
               onDragEnd={endDrag}
               onDropOn={() => undefined}
+              hoverInfo={(f) => {
+                const fav = group.items.find((g) => g.file_id === f.id)
+                return { share: fav?.share_title }
+              }}
               badge={(f) =>
                 f.downloaded
                   ? {
@@ -493,6 +503,7 @@ export default function VideoFavorites() {
       ) : (
         // The list view is the 我的文件 table: a group header row, then the
         // videos of that group with the same glyph, size and time columns.
+        <>
         <table className="file-table vfav-table">
           <thead>
             <tr>
@@ -535,7 +546,18 @@ export default function VideoFavorites() {
                     onDragStart={() => startDrag(f)}
                     onDragEnd={endDrag}
                     onClick={(e) => select(order.indexOf(String(f.id)), e)}
-                    onDoubleClick={() => void fullPlay(f)}
+                    onDoubleClick={() => {
+                      // 完整播放 through the shared rule: every favourite row
+                      // is a video, but the decision stays in one place.
+                      if (openAction(toFileItem(f)) === 'video') void fullPlay(f)
+                    }}
+                    onPointerEnter={(e) =>
+                      hover.enter(e, toFileItem(f), {
+                        thumb: `${basePath}/api/${thumbPath(f.file_id, f.share_id)}`,
+                        share: f.share_title,
+                      })
+                    }
+                    onPointerLeave={hover.leave}
                   >
                     <td className="col-status">
                       {f.downloaded ? (
@@ -571,6 +593,8 @@ export default function VideoFavorites() {
             ))}
           </tbody>
         </table>
+        {hover.card}
+        </>
       )}
       </div>
 
