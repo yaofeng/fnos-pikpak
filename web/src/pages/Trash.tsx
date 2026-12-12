@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import StatusBar from '../components/StatusBar'
-import { ApiError, apiGet, apiPost } from '../api'
+import { ApiError, apiGet, apiPost, basePath } from '../api'
 import { accountLabel } from '../accounts'
 import { useAccounts } from '../AccountContext'
 import AccountSwitcher from '../components/AccountSwitcher'
 import FileTable from '../components/FileTable'
+import ImageViewer from '../components/ImageViewer'
+import Player from '../components/Player'
 import { RefreshIcon, RestoreIcon, TrashIcon } from '../components/icons'
-import { groupByAccount, trashQuery, type FileItem } from '../files'
+import { groupByAccount, openAction, thumbPath, trashQuery, type FileItem } from '../files'
 import { cacheKeys, dropCachePrefix, readCache, resetCache, writeCache } from '../listCache'
 import { notify, notifyError } from '../toast'
 import { getLang, makeT } from '../i18n'
@@ -37,6 +39,11 @@ export default function Trash() {
   // leave it empty.
   const [accountErrors, setAccountErrors] = useState<AccountError[]>([])
   const [busy, setBusy] = useState(false)
+  // 双击 follows the same rule as 我的文件: a video plays, an image opens the
+  // overlay, anything else (including a folder, which has no navigation here)
+  // does nothing.
+  const [playing, setPlaying] = useState<FileItem | null>(null)
+  const [viewing, setViewing] = useState<{ startId: string; items: FileItem[] } | null>(null)
   const reqId = useRef(0)
   const itemsRef = useRef<FileItem[]>([])
   const sentinel = useRef<HTMLDivElement | null>(null)
@@ -188,6 +195,20 @@ export default function Trash() {
     }
   }
 
+  function openTrashFile(f: FileItem) {
+    switch (openAction(f)) {
+      case 'video':
+        setPlaying(f)
+        return
+      case 'image':
+        setViewing({ startId: f.id, items })
+        return
+      default:
+        // A folder has no navigation target in the trash.
+        return
+    }
+  }
+
   return (
     <section>
       <div className="fm-nav">
@@ -257,7 +278,14 @@ export default function Trash() {
 
       {items.length > 0 && (
         <div className="file-body" ref={bodyRef} onMouseDown={startMarquee}>
-          <FileTable items={items} selected={selected} onSelect={select} />
+          <FileTable
+            items={items}
+            selected={selected}
+            onSelect={select}
+            onOpen={openTrashFile}
+            thumbSrc={(f) => `${basePath}/api/${thumbPath(f.id, undefined, f.account_id || accountId)}`}
+            hoverInfo={(f) => ({ account: accountLabel(byId, f.account_id || accountId, f.account_name, lang) })}
+          />
           {marqueeRect && (
             <div
               className="marquee"
@@ -268,6 +296,24 @@ export default function Trash() {
       )}
 
       <StatusBar selected={ids.length} total={items.length} />
+
+      {playing && (
+        <Player
+          fileId={playing.id}
+          name={playing.name}
+          account={playing.account_id || accountId}
+          onClose={() => setPlaying(null)}
+        />
+      )}
+
+      {viewing && (
+        <ImageViewer
+          items={viewing.items}
+          startId={viewing.startId}
+          accountOf={(f) => f.account_id || accountId}
+          onClose={() => setViewing(null)}
+        />
+      )}
 
       <div ref={sentinel} className="sentinel" />
       {loading && <p className="muted">{t('common.loading')}</p>}
