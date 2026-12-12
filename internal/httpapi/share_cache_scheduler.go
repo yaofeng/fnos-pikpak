@@ -614,6 +614,11 @@ func (c *shareCacheCrawler) shareContext(parent context.Context, uid int, shareI
 	return ctx
 }
 
+// shareCacheReleaseAfterCount is a test probe invoked after the durable queue
+// count reports no active work and before the final arbitration lock. It is
+// nil in production.
+var shareCacheReleaseAfterCount func()
+
 func (c *shareCacheCrawler) releaseShare(uid int, shareID string) {
 	key := shareCacheKey(uid, shareID)
 	c.mu.Lock()
@@ -626,17 +631,34 @@ func (c *shareCacheCrawler) releaseShare(uid int, shareID string) {
 	if remaining > 0 || store == nil {
 		return
 	}
-	// Progress is about work happening now: between two directory tasks the
-	// entry disappears until the next claim. Whether anything is still queued
-	// is a durable question (cache_jobs), not this map's.
-	c.mu.Lock()
-	delete(c.progress, key)
-	c.mu.Unlock()
-
+	// Whether anything is still queued is a durable question (cache_jobs), not
+	// this map's. The count is taken outside the lock, so a new executor may
+	// take over before the final arbitration below; that is what the second
+	// shareActive check exists for.
+	queued := 0
 	if n, err := store.CountActiveCacheJobs(context.Background(), uid, shareID); err == nil && n > 0 {
+		queued = n
+	}
+	if queued == 0 && shareCacheReleaseAfterCount != nil {
+		shareCacheReleaseAfterCount()
+	}
+	// Final arbitration under the same lock every executor takes before it
+	// reads the share context: a new task counted here means it already owns
+	// the context and its progress, and the last executor out performs the
+	// cleanup instead.
+	c.mu.Lock()
+	if c.shareActive[key] > 0 {
+		c.mu.Unlock()
 		return
 	}
-	c.mu.Lock()
+	// Progress is about work happening now: between two directory tasks the
+	// entry disappears until the next claim, even when the queue still holds a
+	// task backing off. A takeover is excluded by the check above.
+	delete(c.progress, key)
+	if queued > 0 {
+		c.mu.Unlock()
+		return
+	}
 	if cancel, ok := c.cancels[key]; ok {
 		cancel(errShareCacheShareReleased)
 		delete(c.cancels, key)

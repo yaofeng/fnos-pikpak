@@ -1087,6 +1087,64 @@ func activeRootJobID(t *testing.T, st *store.Store, uid int, shareID string) int
 	return jobs[0].ID
 }
 
+// The window between "no active jobs" and the final cancel is where a new
+// executor can take over the share. It must keep the context it inherited,
+// and the last executor out still reclaims it.
+func TestReleaseShareKeepsContextOfNewExecutor(t *testing.T) {
+	up := newCacheUpstream(t, cacheTreeAnswer)
+	_, st := newCrawlerTestDeps(t, up.srv.URL)
+	c := newShareCacheCrawler()
+	c.mu.Lock()
+	c.store = st
+	c.mu.Unlock()
+
+	key := shareCacheKey(1000, "S1")
+	shareCtx, cancel := context.WithCancelCause(context.Background())
+	c.mu.Lock()
+	c.shareCtxs[key] = shareCtx
+	c.cancels[key] = cancel
+	c.shareActive[key] = 1
+	c.mu.Unlock()
+
+	oldProbe := shareCacheReleaseAfterCount
+	t.Cleanup(func() { shareCacheReleaseAfterCount = oldProbe })
+	tookOver := false
+	shareCacheReleaseAfterCount = func() {
+		// A new executor claims the same share after the count saw zero.
+		c.mu.Lock()
+		c.shareActive[key]++
+		tookOver = c.shareCtxs[key] == shareCtx
+		c.mu.Unlock()
+	}
+	c.releaseShare(1000, "S1")
+	if !tookOver {
+		t.Fatal("the new executor did not see the share context")
+	}
+	if shareCtx.Err() != nil {
+		t.Fatal("a new executor inherited a canceled share context")
+	}
+	c.mu.Lock()
+	_, kept := c.shareCtxs[key]
+	c.mu.Unlock()
+	if !kept {
+		t.Fatal("releaseShare dropped the context of a running executor")
+	}
+
+	// The last executor out reclaims the context.
+	shareCacheReleaseAfterCount = nil
+	c.releaseShare(1000, "S1")
+	if !errors.Is(context.Cause(shareCtx), errShareCacheShareReleased) {
+		t.Fatalf("final release cause = %v, want share released", context.Cause(shareCtx))
+	}
+	c.mu.Lock()
+	_, kept = c.shareCtxs[key]
+	_, active := c.shareActive[key]
+	c.mu.Unlock()
+	if kept || active {
+		t.Fatalf("final release left context=%v active=%v", kept, active)
+	}
+}
+
 // The rollback switch stops the queue without touching the synchronous path.
 func TestCacheJobsOffCreatesNoWork(t *testing.T) {
 	t.Setenv(shareCacheJobsEnv, "off")
