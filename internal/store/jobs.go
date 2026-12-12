@@ -42,8 +42,9 @@ func (s *Store) PutDownloadJob(ctx context.Context, j DownloadJob) error {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	_, err := s.db.ExecContext(ctx, `
 INSERT INTO download_jobs(id, uid, account_id, file_id, file_name, dest_dir, dest_path, size, downloaded,
-  status, error_code, error_message, link_expire_at, created_at, updated_at)
-VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+  status, error_code, error_message, link_expire_at, source_share_id, source_share_file_id,
+  source_share_name, source_share_owner, created_at, updated_at)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(id) DO UPDATE SET
   file_name=excluded.file_name,
   dest_dir=excluded.dest_dir,
@@ -54,9 +55,14 @@ ON CONFLICT(id) DO UPDATE SET
   error_code=excluded.error_code,
   error_message=excluded.error_message,
   link_expire_at=excluded.link_expire_at,
+  source_share_id=excluded.source_share_id,
+  source_share_file_id=excluded.source_share_file_id,
+  source_share_name=excluded.source_share_name,
+  source_share_owner=excluded.source_share_owner,
   updated_at=excluded.updated_at`,
 		j.ID, j.UID, j.AccountID, j.FileID, j.FileName, j.DestDir, j.DestPath, j.Size, j.Downloaded,
-		j.Status, j.ErrorCode, j.ErrorMessage, j.LinkExpireAt, now, now)
+		j.Status, j.ErrorCode, j.ErrorMessage, j.LinkExpireAt,
+		j.SourceShareID, j.SourceShareFileID, j.SourceShareName, j.SourceShareOwner, now, now)
 	return err
 }
 
@@ -98,10 +104,14 @@ func (s *Store) GetDownloadJob(ctx context.Context, uid int, id string) (Downloa
 	)
 	err := s.db.QueryRowContext(ctx, `
 SELECT id, uid, account_id, file_id, file_name, dest_dir, dest_path, size, downloaded,
-       status, error_code, error_message, link_expire_at, created_at, updated_at
+       status, error_code, error_message, link_expire_at,
+       source_share_id, source_share_file_id, source_share_name, source_share_owner,
+       created_at, updated_at
 FROM download_jobs WHERE uid = ? AND id = ?`, uid, id).
 		Scan(&j.ID, &j.UID, &j.AccountID, &j.FileID, &j.FileName, &j.DestDir, &j.DestPath, &j.Size, &j.Downloaded,
-			&j.Status, &j.ErrorCode, &j.ErrorMessage, &j.LinkExpireAt, &created, &updated)
+			&j.Status, &j.ErrorCode, &j.ErrorMessage, &j.LinkExpireAt,
+			&j.SourceShareID, &j.SourceShareFileID, &j.SourceShareName, &j.SourceShareOwner,
+			&created, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return DownloadJob{}, ErrNotFound
 	}
@@ -118,7 +128,9 @@ FROM download_jobs WHERE uid = ? AND id = ?`, uid, id).
 func (s *Store) ListDownloadJobs(ctx context.Context, uid int, statuses ...string) ([]DownloadJob, error) {
 	query := `
 SELECT id, uid, account_id, file_id, file_name, dest_dir, dest_path, size, downloaded,
-       status, error_code, error_message, link_expire_at, created_at, updated_at
+       status, error_code, error_message, link_expire_at,
+       source_share_id, source_share_file_id, source_share_name, source_share_owner,
+       created_at, updated_at
 FROM download_jobs WHERE uid = ?`
 	args := []any{uid}
 	if len(statuses) > 0 {
@@ -145,6 +157,7 @@ FROM download_jobs WHERE uid = ?`
 		)
 		if err := rows.Scan(&j.ID, &j.UID, &j.AccountID, &j.FileID, &j.FileName, &j.DestDir, &j.DestPath,
 			&j.Size, &j.Downloaded, &j.Status, &j.ErrorCode, &j.ErrorMessage, &j.LinkExpireAt,
+			&j.SourceShareID, &j.SourceShareFileID, &j.SourceShareName, &j.SourceShareOwner,
 			&created, &updated); err != nil {
 			return nil, err
 		}
@@ -316,7 +329,9 @@ UPDATE upload_jobs SET status = 'queued', updated_at = ? WHERE status = 'running
 func (s *Store) QueuedDownloadJobs(ctx context.Context, limit int) ([]DownloadJob, error) {
 	rows, err := s.db.QueryContext(ctx, `
 SELECT id, uid, account_id, file_id, file_name, dest_dir, dest_path, size, downloaded,
-       status, error_code, error_message, link_expire_at, created_at, updated_at
+       status, error_code, error_message, link_expire_at,
+       source_share_id, source_share_file_id, source_share_name, source_share_owner,
+       created_at, updated_at
 FROM download_jobs WHERE status = 'queued' ORDER BY created_at, id LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
@@ -330,6 +345,7 @@ FROM download_jobs WHERE status = 'queued' ORDER BY created_at, id LIMIT ?`, lim
 		)
 		if err := rows.Scan(&j.ID, &j.UID, &j.AccountID, &j.FileID, &j.FileName, &j.DestDir, &j.DestPath,
 			&j.Size, &j.Downloaded, &j.Status, &j.ErrorCode, &j.ErrorMessage, &j.LinkExpireAt,
+			&j.SourceShareID, &j.SourceShareFileID, &j.SourceShareName, &j.SourceShareOwner,
 			&created, &updated); err != nil {
 			return nil, err
 		}

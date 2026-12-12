@@ -150,6 +150,11 @@ type File struct {
 	// AccountName is the display-name stamp merged listings carry so the
 	// interface can show which account owns each row; PikPak does not send it.
 	AccountName string `json:"account_name,omitempty"`
+	// Downloaded and ShareOrigin are computed per response from the share
+	// tables: the file is a restored copy of a share file, and that share file
+	// was downloaded at least once.
+	Downloaded  bool `json:"downloaded,omitempty"`
+	ShareOrigin bool `json:"share_origin,omitempty"`
 	// ThumbnailLink is a short-lived CDN URL. It stays server-side: the
 	// browser asks /api/thumb instead.
 	ThumbnailLink string `json:"-"`

@@ -147,3 +147,62 @@ func ShareDownloadRefsFromRecords(recs []ShareDownloadRecord) []ShareDownloadRef
 	}
 	return refs
 }
+
+// CompleteDownloadJob is the one success path for a download: in one
+// transaction it marks the job done and, when the job came from a share,
+// records the download history and the copy relation. A job row deleted while
+// it ran returns false and writes nothing — a deleted job is never resurrected
+// and never claims a download.
+func (s *Store) CompleteDownloadJob(ctx context.Context, j DownloadJob) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	now := time.Now().UTC()
+	res, err := tx.ExecContext(ctx, `
+UPDATE download_jobs SET status='done', error_code='', error_message='', downloaded=?, updated_at=?
+WHERE uid = ? AND id = ?`,
+		j.Size, now.Format(time.RFC3339Nano), j.UID, j.ID)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if n == 0 {
+		return false, nil
+	}
+
+	if j.SourceShareID != "" && j.SourceShareFileID != "" {
+		if err := upsertShareDownloads(ctx, tx, j.UID, []ShareDownloadRecord{{
+			ShareID: j.SourceShareID,
+			FileID:  j.SourceShareFileID,
+			Name:    j.SourceShareName,
+			Owner:   j.SourceShareOwner,
+		}}, now); err != nil {
+			return false, err
+		}
+		if err := putShareFileCopy(ctx, tx, j.UID, ShareFileCopy{
+			ShareID:   j.SourceShareID,
+			FileID:    j.SourceShareFileID,
+			AccountID: j.AccountID,
+			CopyID:    j.FileID,
+			Name:      j.SourceShareName,
+			Owner:     j.SourceShareOwner,
+		}); err != nil {
+			return false, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// ShareDownloadsCount is the row count, for tests that assert idempotency.
+func (s *Store) ShareDownloadsCount(ctx context.Context, out *int) error {
+	return s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM share_downloads`).Scan(out)
+}

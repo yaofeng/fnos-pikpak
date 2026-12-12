@@ -265,3 +265,33 @@ func TestStartUploadJobClaimsQueuedRowsOnly(t *testing.T) {
 		t.Fatalf("second start = %v, %v", started, err)
 	}
 }
+
+func TestDownloadJobCarriesShareSource(t *testing.T) {
+	s, _ := newStore(t)
+	ctx := context.Background()
+	j := DownloadJob{
+		ID: "j1", UID: 1000, AccountID: "acct-a", FileID: "df1", FileName: "a.mp4",
+		DestDir: "/vol1/dl", DestPath: "/vol1/dl/a.mp4", Size: 10, Status: "queued",
+		SourceShareID: "VO1", SourceShareFileID: "sf1",
+		SourceShareName: "a.mp4", SourceShareOwner: "alice",
+	}
+	if err := s.PutDownloadJob(ctx, j); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	got, err := s.GetDownloadJob(ctx, 1000, "j1")
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if got.SourceShareID != "VO1" || got.SourceShareFileID != "sf1" ||
+		got.SourceShareName != "a.mp4" || got.SourceShareOwner != "alice" {
+		t.Fatalf("source = %+v", got)
+	}
+	list, err := s.ListDownloadJobs(ctx, 1000)
+	if err != nil || len(list) != 1 || list[0].SourceShareFileID != "sf1" {
+		t.Fatalf("list = %+v err=%v", list, err)
+	}
+	queued, err := s.QueuedDownloadJobs(ctx, 10)
+	if err != nil || len(queued) != 1 || queued[0].SourceShareID != "VO1" {
+		t.Fatalf("queued = %+v err=%v", queued, err)
+	}
+}

@@ -632,3 +632,109 @@ func TestQueueServesUsersRoundRobin(t *testing.T) {
 		t.Fatalf("start order = %v, want the second user served before the first user's second job", started)
 	}
 }
+
+func queuedShareDownload(t *testing.T, st *store.Store, id string, size int64) store.DownloadJob {
+	t.Helper()
+	job := queuedDownload(t, st, id, size)
+	job.SourceShareID = "VO1"
+	job.SourceShareFileID = "sf-" + id
+	job.SourceShareName = job.FileName
+	job.SourceShareOwner = "alice"
+	if err := st.PutDownloadJob(context.Background(), job); err != nil {
+		t.Fatalf("put share job: %v", err)
+	}
+	return job
+}
+
+func TestQueueRecordsShareDownloadOnSuccess(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "0123456789")
+	}))
+	defer srv.Close()
+
+	q, st, _ := newQueue(t)
+	job := queuedShareDownload(t, st, "j1", 10)
+	q.NewDownloader = func(int) (*Downloader, error) {
+		return &Downloader{Links: staticLink(srv.URL, 10)}, nil
+	}
+	q.Notify()
+
+	waitFor(t, "download to finish", func() bool {
+		got, err := st.GetDownloadJob(context.Background(), 1000, "j1")
+		return err == nil && got.Status == "done"
+	})
+	set, err := st.ShareDownloadsSet(context.Background(), 1000,
+		[]store.ShareDownloadRef{{ShareID: "VO1", FileID: "sf-j1"}})
+	if err != nil || !set[store.ShareDownloadRef{ShareID: "VO1", FileID: "sf-j1"}] {
+		t.Fatalf("history = %v err=%v", set, err)
+	}
+	rel, err := st.GetShareFileCopy(context.Background(), 1000, "VO1", "sf-j1")
+	if err != nil || rel.CopyID != job.FileID {
+		t.Fatalf("relation = %+v err=%v", rel, err)
+	}
+}
+
+func TestQueueFailureDoesNotRecordShareDownload(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	q, st, _ := newQueue(t)
+	queuedShareDownload(t, st, "j1", 10)
+	q.NewDownloader = func(int) (*Downloader, error) {
+		return &Downloader{Links: staticLink(srv.URL, 10)}, nil
+	}
+	q.Notify()
+
+	waitFor(t, "download to fail", func() bool {
+		got, err := st.GetDownloadJob(context.Background(), 1000, "j1")
+		return err == nil && got.Status == "failed"
+	})
+	set, err := st.ShareDownloadsSet(context.Background(), 1000,
+		[]store.ShareDownloadRef{{ShareID: "VO1", FileID: "sf-j1"}})
+	if err != nil || len(set) != 0 {
+		t.Fatalf("history written on failure: %v err=%v", set, err)
+	}
+}
+
+func TestQueuePauseDoesNotRecordShareDownload(t *testing.T) {
+	q, st, _ := newQueue(t)
+	dir := t.TempDir()
+	job := store.DownloadJob{
+		ID: "j1", UID: 1000, FileID: "f-j1", FileName: "j1.bin",
+		DestDir: dir, DestPath: filepath.Join(dir, "j1.bin"), Size: 10, Status: "paused",
+		SourceShareID: "VO1", SourceShareFileID: "sf-j1", SourceShareName: "j1.bin",
+	}
+	if err := st.PutDownloadJob(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	q.NewDownloader = func(int) (*Downloader, error) {
+		return &Downloader{Links: staticLink("http://127.0.0.1:1", 10)}, nil
+	}
+	q.Notify()
+	time.Sleep(150 * time.Millisecond)
+	set, err := st.ShareDownloadsSet(context.Background(), 1000,
+		[]store.ShareDownloadRef{{ShareID: "VO1", FileID: "sf-j1"}})
+	if err != nil || len(set) != 0 {
+		t.Fatalf("history written for a paused job: %v err=%v", set, err)
+	}
+}
+
+func TestQueueDeletedJobDoesNotRecordShareDownload(t *testing.T) {
+	q, st, _ := newQueue(t)
+	q.NewDownloader = func(int) (*Downloader, error) {
+		return &Downloader{Links: staticLink("http://127.0.0.1:1", 10)}, nil
+	}
+	job := queuedShareDownload(t, st, "j1", 10)
+	if err := st.DeleteDownloadJob(context.Background(), 1000, job.ID); err != nil {
+		t.Fatal(err)
+	}
+	q.Notify()
+	time.Sleep(150 * time.Millisecond)
+	set, err := st.ShareDownloadsSet(context.Background(), 1000,
+		[]store.ShareDownloadRef{{ShareID: "VO1", FileID: "sf-j1"}})
+	if err != nil || len(set) != 0 {
+		t.Fatalf("history written for a deleted job: %v err=%v", set, err)
+	}
+}

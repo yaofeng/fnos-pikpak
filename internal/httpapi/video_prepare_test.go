@@ -74,13 +74,11 @@ func tokenFromStreamURL(t *testing.T, raw any) string {
 	return u.Query().Get("t")
 }
 
-// 完整播放 never restores a second copy: a match in ANY account's Pack From
-// Shared plays from there under that account's identity, and the favourite
-// remembers which account holds it.
+// 完整播放 reuses the copy the relation names even when it lives on a
+// non-default account: the account stored with the row owns the drive calls.
 func TestPrepareReusesAnyAccountCopy(t *testing.T) {
 	deps, h, upA, upB := newMultiVideoEnv(t, nil, func(up *videoUpstream) {
-		up.set("", folderEntry("pack-b", packFromSharedName))
-		up.set("pack-b", fileEntry("df-b", "new.mp4", 50, "2026-11-20T10:00:00Z"))
+		up.set("", fileEntry("df-b", "new.mp4", 50, "2026-11-20T10:00:00Z"))
 	})
 	fav, err := deps.Store.AddVideoFavorite(t.Context(), 1000, store.VideoFavorite{
 		ShareID: "VOabc123", FileID: "sf2", Name: "new.mp4", Size: 50, PassCode: "7f3a",
@@ -88,13 +86,18 @@ func TestPrepareReusesAnyAccountCopy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("favorite: %v", err)
 	}
+	if err := deps.Store.PutShareFileCopy(t.Context(), 1000, store.ShareFileCopy{
+		ShareID: "VOabc123", FileID: "sf2", AccountID: acctB, CopyID: "df-b",
+	}); err != nil {
+		t.Fatalf("relation: %v", err)
+	}
 
 	job := readyVideoJob(t, h, `{"video_favorite_id":`+jsonInt(fav.ID)+`}`)
 	if job["state"] != "ready" {
 		t.Fatalf("job = %v", job)
 	}
 	if job["file_id"] != "df-b" {
-		t.Fatalf("file_id = %v, want acct-b's existing copy", job["file_id"])
+		t.Fatalf("file_id = %v, want acct-b's copy from the relation", job["file_id"])
 	}
 	if job["account_id"] != acctB {
 		t.Fatalf("account_id = %v, want %q", job["account_id"], acctB)
@@ -110,11 +113,11 @@ func TestPrepareReusesAnyAccountCopy(t *testing.T) {
 		t.Fatalf("acct-a restored %d times", restoresA)
 	}
 	if _, _, restoresB, _ := upB.snapshot(); restoresB != 0 {
-		t.Fatalf("acct-b restored %d times, want the existing copy reused", restoresB)
+		t.Fatalf("acct-b restored %d times, want the relation reused", restoresB)
 	}
-	saved, err := deps.Store.GetVideoFavorite(t.Context(), 1000, fav.ID)
-	if err != nil || saved.RestoredFileID != "df-b" || saved.RestoredAccountID != acctB {
-		t.Fatalf("saved = %+v err=%v", saved, err)
+	rel, err := deps.Store.GetShareFileCopy(t.Context(), 1000, "VOabc123", "sf2")
+	if err != nil || rel.CopyID != "df-b" || rel.AccountID != acctB {
+		t.Fatalf("relation = %+v err=%v", rel, err)
 	}
 }
 

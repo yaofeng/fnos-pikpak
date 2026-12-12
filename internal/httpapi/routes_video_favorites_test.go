@@ -143,61 +143,55 @@ func TestVideoFavoriteGroupsRenameAndMove(t *testing.T) {
 	}
 }
 
-// The check badge means "a copy still exists". A copy the user deleted sits in
-// the trash, which PikPak's plain listing still returns, so the listing must
-// leave it out or the badge outlives the copy.
-func TestARestoredCopyInTheTrashLosesItsBadge(t *testing.T) {
-	deps, h, _ := newVideoEnv(t, func(up *videoUpstream) {
-		up.set("", folderEntry("pack-1", packFromSharedName))
-		up.set("pack-1", map[string]any{
-			"id": "copy-1", "name": "a.mp4", "kind": "drive#file", "size": "9", "trashed": true,
-		})
-	})
+// The check badge comes from the share-copy relation table. Moving the copy
+// to the trash keeps the relation (the badge returns after a restore); only a
+// permanently deleted copy drops it.
+func TestTheRelationDrivesTheRestoredBadge(t *testing.T) {
+	deps, h, _ := newVideoEnv(t, nil)
 	rec, body := postJSON(t, h, "/api/video-favorites", "1000",
 		`{"share_id":"VOabc123","file_id":"sf2","name":"a.mp4","size":9}`)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("add status = %d body=%v", rec.Code, body)
 	}
-	id := int64(body["id"].(float64))
-	if err := deps.Store.SetVideoFavoriteRestoredID(context.Background(), 1000, id, "copy-1", testAccountID(1000)); err != nil {
-		t.Fatalf("remember the copy: %v", err)
+	if err := deps.Store.PutShareFileCopy(context.Background(), 1000, store.ShareFileCopy{
+		ShareID: "VOabc123", FileID: "sf2", AccountID: testAccountID(1000), CopyID: "copy-1",
+	}); err != nil {
+		t.Fatalf("relation: %v", err)
 	}
 
 	_, list := getJSON(t, h, "/api/video-favorites", "1000")
-	items, _ := list["items"].([]any)
-	if len(items) != 1 {
-		t.Fatalf("items = %v", list["items"])
+	first := list["items"].([]any)[0].(map[string]any)
+	if first["restored"] != true {
+		t.Fatalf("restored = %v, want true with a relation", first["restored"])
 	}
-	first, _ := items[0].(map[string]any)
+
+	if err := deps.Store.DeleteShareFileCopy(context.Background(), 1000, "VOabc123", "sf2"); err != nil {
+		t.Fatalf("delete relation: %v", err)
+	}
+	_, list = getJSON(t, h, "/api/video-favorites", "1000")
+	first = list["items"].([]any)[0].(map[string]any)
 	if first["restored"] != false {
-		t.Fatalf("restored = %v, want false for a trashed copy", first["restored"])
+		t.Fatalf("restored = %v, want false without a relation", first["restored"])
 	}
 }
 
-// The stored id only says where a copy used to be. When the drive cannot be
-// read the badge stays off, so a copy the user deleted never keeps a badge.
-func TestTheRestoredBadgeIsNotAssumedWhenTheDriveCannotBeRead(t *testing.T) {
+// No relation means no badge, whatever the drive would say: the badge is not
+// assumed from old data.
+func TestTheRestoredBadgeIsNotAssumedWithoutARelation(t *testing.T) {
 	deps, _ := newAuthTestDeps(t, "http://127.0.0.1:1")
 	h := NewMux(deps)
-	ctx := context.Background()
-	fav, err := deps.Store.AddVideoFavorite(ctx, 1000, store.VideoFavorite{
+	fav, err := deps.Store.AddVideoFavorite(context.Background(), 1000, store.VideoFavorite{
 		ShareID: "VOabc123", FileID: "sf2", Name: "a.mp4", Size: 9,
 	})
 	if err != nil {
 		t.Fatalf("AddVideoFavorite: %v", err)
 	}
-	if err := deps.Store.SetVideoFavoriteRestoredID(ctx, 1000, fav.ID, "copy-1", testAccountID(1000)); err != nil {
-		t.Fatalf("remember the copy: %v", err)
-	}
+	_ = fav
 
 	_, list := getJSON(t, h, "/api/video-favorites", "1000")
-	items, _ := list["items"].([]any)
-	if len(items) != 1 {
-		t.Fatalf("items = %v", list["items"])
-	}
-	first, _ := items[0].(map[string]any)
+	first := list["items"].([]any)[0].(map[string]any)
 	if first["restored"] != false {
-		t.Fatalf("restored = %v, want false when the drive cannot be read", first["restored"])
+		t.Fatalf("restored = %v, want false without a relation", first["restored"])
 	}
 }
 
@@ -208,14 +202,15 @@ func TestMarkRestoredUsesAnyAccount(t *testing.T) {
 		up.set("", folderEntry("pack-b", packFromSharedName))
 		up.set("pack-b", fileEntry("df-b", "new.mp4", 50, "2026-11-20T10:00:00Z"))
 	})
-	fav, err := deps.Store.AddVideoFavorite(t.Context(), 1000, store.VideoFavorite{
+	if _, err := deps.Store.AddVideoFavorite(t.Context(), 1000, store.VideoFavorite{
 		ShareID: "VOabc123", FileID: "sf2", Name: "new.mp4", Size: 50,
-	})
-	if err != nil {
+	}); err != nil {
 		t.Fatalf("favorite: %v", err)
 	}
-	if err := deps.Store.SetVideoFavoriteRestoredID(t.Context(), 1000, fav.ID, "df-b", acctB); err != nil {
-		t.Fatalf("remember the copy: %v", err)
+	if err := deps.Store.PutShareFileCopy(t.Context(), 1000, store.ShareFileCopy{
+		ShareID: "VOabc123", FileID: "sf2", AccountID: acctB, CopyID: "df-b",
+	}); err != nil {
+		t.Fatalf("relation: %v", err)
 	}
 
 	_, list := getJSON(t, h, "/api/video-favorites", "1000")

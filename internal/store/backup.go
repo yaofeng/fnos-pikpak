@@ -81,8 +81,10 @@ func (s *Store) InsertVideoFavoriteIfAbsent(ctx context.Context, uid int, fav Vi
 	if created.IsZero() {
 		created = time.Now().UTC()
 	}
-	// restored_file_id is deliberately left empty: it names a copy that lived
-	// on the machine the backup came from, not on this one.
+	// The old restored_file_id / restored_account_id columns are deprecated
+	// and no longer written: a copy that lived on the machine the backup came
+	// from is not on this one. The share-copy relation table has no backup
+	// rows either; an upgrade does not backfill.
 	_, err = s.db.ExecContext(ctx, `
 INSERT INTO video_favorites(uid, share_id, file_id, name, size, owner, share_title, display_name,
   group_label, pass_code_enc, created_at)

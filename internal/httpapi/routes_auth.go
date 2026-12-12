@@ -176,6 +176,13 @@ func registerAuthRoutes(mux *http.ServeMux, deps Deps) {
 				writeError(w, http.StatusInternalServerError, "internal", "解绑失败")
 				return
 			}
+			// The copies live in that account's drive and are unreachable
+			// once it is unbound, so their relations go too. Download history
+			// is a separate memory and stays.
+			if err := deps.Store.DeleteShareFileCopiesByAccount(r.Context(), id.UID, body.AccountID); err != nil {
+				writeError(w, http.StatusInternalServerError, "internal", "解绑失败")
+				return
+			}
 			// Unbinding throws the account away; its transfer jobs can never
 			// run again, so their workers stop and the records go with them.
 			// Files on disk stay.

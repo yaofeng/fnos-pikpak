@@ -198,3 +198,108 @@ VALUES(1000, 'VO1', 'sf1', 'a.mp4', 'alice', '2026-01-01T00:00:00Z', 'df1', 'acc
 		t.Fatalf("favorites = %d, want 1", len(favs))
 	}
 }
+
+func TestCompleteDownloadJobRecordsHistoryAndRelation(t *testing.T) {
+	s, _ := newStore(t)
+	ctx := context.Background()
+	job := DownloadJob{
+		ID: "j1", UID: 1000, AccountID: "acct-a", FileID: "df1", FileName: "a.mp4",
+		DestDir: "/vol1/dl", DestPath: "/vol1/dl/a.mp4", Size: 10, Status: "queued",
+		SourceShareID: "VO1", SourceShareFileID: "sf1",
+		SourceShareName: "a.mp4", SourceShareOwner: "alice",
+	}
+	if err := s.PutDownloadJob(ctx, job); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	if ok, err := s.StartDownloadJob(ctx, 1000, "j1"); err != nil || !ok {
+		t.Fatalf("start = %v %v", ok, err)
+	}
+	job.Status = "running"
+	ok, err := s.CompleteDownloadJob(ctx, job)
+	if err != nil || !ok {
+		t.Fatalf("complete = %v %v", ok, err)
+	}
+	got, err := s.GetDownloadJob(ctx, 1000, "j1")
+	if err != nil || got.Status != "done" || got.Downloaded != 10 {
+		t.Fatalf("job = %+v err=%v", got, err)
+	}
+	if !hasShareDownload(t, s, ctx, 1000, ShareDownloadRef{ShareID: "VO1", FileID: "sf1"}) {
+		t.Fatal("history missing")
+	}
+	rel, err := s.GetShareFileCopy(ctx, 1000, "VO1", "sf1")
+	if err != nil || rel.AccountID != "acct-a" || rel.CopyID != "df1" || rel.Name != "a.mp4" || rel.Owner != "alice" {
+		t.Fatalf("relation = %+v err=%v", rel, err)
+	}
+}
+
+func TestCompleteDownloadJobWithoutSourceWritesNothing(t *testing.T) {
+	s, _ := newStore(t)
+	ctx := context.Background()
+	job := DownloadJob{
+		ID: "j1", UID: 1000, AccountID: "acct-a", FileID: "df1", FileName: "a.mp4",
+		DestDir: "/vol1/dl", DestPath: "/vol1/dl/a.mp4", Size: 10, Status: "queued",
+	}
+	if err := s.PutDownloadJob(ctx, job); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	job.Status = "running"
+	if ok, err := s.CompleteDownloadJob(ctx, job); err != nil || !ok {
+		t.Fatalf("complete = %v %v", ok, err)
+	}
+	var history, copies int
+	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM share_downloads`).Scan(&history)
+	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM share_file_copies`).Scan(&copies)
+	if history != 0 || copies != 0 {
+		t.Fatalf("wrote history=%d copies=%d for a non-share download", history, copies)
+	}
+}
+
+func TestCompleteDownloadJobAfterDeleteWritesNothing(t *testing.T) {
+	s, _ := newStore(t)
+	ctx := context.Background()
+	job := DownloadJob{
+		ID: "j1", UID: 1000, AccountID: "acct-a", FileID: "df1", FileName: "a.mp4",
+		DestDir: "/vol1/dl", DestPath: "/vol1/dl/a.mp4", Size: 10, Status: "running",
+		SourceShareID: "VO1", SourceShareFileID: "sf1",
+	}
+	if err := s.PutDownloadJob(ctx, job); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	if err := s.DeleteDownloadJob(ctx, 1000, "j1"); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	ok, err := s.CompleteDownloadJob(ctx, job)
+	if err != nil || ok {
+		t.Fatalf("complete = %v %v", ok, err)
+	}
+	var history, copies int
+	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM share_downloads`).Scan(&history)
+	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM share_file_copies`).Scan(&copies)
+	if history != 0 || copies != 0 {
+		t.Fatalf("wrote rows for a deleted job: history=%d copies=%d", history, copies)
+	}
+}
+
+func TestCompleteDownloadJobIsIdempotent(t *testing.T) {
+	s, _ := newStore(t)
+	ctx := context.Background()
+	job := DownloadJob{
+		ID: "j1", UID: 1000, AccountID: "acct-a", FileID: "df1", FileName: "a.mp4",
+		DestDir: "/vol1/dl", DestPath: "/vol1/dl/a.mp4", Size: 10, Status: "running",
+		SourceShareID: "VO1", SourceShareFileID: "sf1", SourceShareName: "a.mp4",
+	}
+	if err := s.PutDownloadJob(ctx, job); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	for i := 0; i < 2; i++ {
+		if ok, err := s.CompleteDownloadJob(ctx, job); err != nil || !ok {
+			t.Fatalf("complete %d = %v %v", i, ok, err)
+		}
+	}
+	var history, copies int
+	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM share_downloads`).Scan(&history)
+	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM share_file_copies`).Scan(&copies)
+	if history != 1 || copies != 1 {
+		t.Fatalf("history=%d copies=%d, want one each", history, copies)
+	}
+}
