@@ -154,3 +154,21 @@ describe('drag grouping', () => {
     expect(dragFavorites(a, [])).toEqual([a])
   })
 })
+
+describe('dock card ordering', () => {
+  test('sorts group cards by name, with 未分组 pinned last', () => {
+    const cards = groupCards([
+      fav(1, { owner: 'bob' }),
+      fav(2, { owner: 'alice' }),
+      fav(3, { group_label: ungroupedKey }),
+      fav(4, { owner: 'carol' }),
+    ])
+    expect(cards.map((c) => c.label)).toEqual(['alice', 'bob', 'carol', ungroupedKey])
+  })
+
+  test('keeps the synthesized empty 未分组 card last', () => {
+    const cards = groupCards([fav(1, { owner: 'bob' }), fav(2, { owner: 'alice' })])
+    expect(cards.map((c) => c.label)).toEqual(['alice', 'bob', ungroupedKey])
+    expect(cards.at(-1)?.count).toBe(0)
+  })
+})
