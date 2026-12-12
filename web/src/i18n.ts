@@ -680,9 +680,23 @@ const messages: Record<string, Entry> = {
     'zh-CN': '正在转存 {n} 个视频以便下载…',
     en: 'Restoring {n} videos for download…',
   },
+  'videoFavorites.ungrouped': { 'zh-CN': '未分组', en: 'Ungrouped' },
   'vfav.group_rename_prompt': {
     'zh-CN': '分组名称（仅本机显示）',
     en: 'Group name (this device only)',
+  },
+  'vfav.rename_group': { 'zh-CN': '重命名分组', en: 'Rename group' },
+  'vfav.rename_group_title': {
+    'zh-CN': '把选中视频的分组统一改成输入的名称；留空表示未分组',
+    en: 'Move the selected videos into one group; leave blank for Ungrouped',
+  },
+  'vfav.rename_group_prompt': {
+    'zh-CN': '新的分组名称（留空表示未分组）',
+    en: 'New group name (leave blank for Ungrouped)',
+  },
+  'vfav.reserved_group_name': {
+    'zh-CN': '这个名称是系统保留名称，请换一个',
+    en: 'That name is reserved; choose another one',
   },
   'vfav.group_renamed': { 'zh-CN': '分组已改为「{label}」', en: 'Group renamed to "{label}"' },
   'vfav.moved_to': {
