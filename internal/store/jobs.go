@@ -27,6 +27,15 @@ type DownloadJob struct {
 	LinkExpireAt string    `json:"link_expire_at,omitempty"`
 	CreatedAt    time.Time `json:"created_at"`
 	UpdatedAt    time.Time `json:"updated_at"`
+
+	// SourceShare* name the share file a download came from. They are set when
+	// the job is queued from a share surface and never sent to the browser; a
+	// successful run uses them to record the download history and copy
+	// relation in the same transaction as `done`.
+	SourceShareID     string `json:"-"`
+	SourceShareFileID string `json:"-"`
+	SourceShareName   string `json:"-"`
+	SourceShareOwner  string `json:"-"`
 }
 
 func (s *Store) PutDownloadJob(ctx context.Context, j DownloadJob) error {
