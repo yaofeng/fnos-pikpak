@@ -1077,6 +1077,62 @@ func TestCacheExecutorShutdownKeepsCheckpoint(t *testing.T) {
 	}
 }
 
+// A shutdown that lands inside a staging write must persist the last checkpoint
+// the store actually committed. The in-memory checkpoint already points at the
+// next page by then, and releasing that would make the resume skip the page
+// whose transaction rolled back.
+func TestCacheExecutorShutdownDuringStageKeepsCommittedCheckpoint(t *testing.T) {
+	up := newCacheUpstream(t, cacheTreeAnswer)
+	deps, st := newCrawlerTestDeps(t, up.srv.URL)
+	ctx := context.Background()
+	if _, err := st.AddShareFavorite(ctx, 1000, "S1", "停机", ""); err != nil {
+		t.Fatalf("favorite: %v", err)
+	}
+	c := newShareCacheCrawler()
+	deps.ShareCache = c
+	c.mu.Lock()
+	c.store = st
+	c.mu.Unlock()
+
+	oldStage := shareCacheStagePage
+	t.Cleanup(func() { shareCacheStagePage = oldStage })
+	calls := 0
+	shareCacheStagePage = func(stageCtx context.Context, d Deps, job store.CacheJob, entries []store.ShareCacheEntry, cp store.CacheJobCheckpoint) error {
+		calls++
+		if calls == 2 {
+			// Stop() cancels the share context; the stage transaction that
+			// follows is rolled back.
+			c.mu.Lock()
+			if cancel, ok := c.cancels[shareCacheKey(job.UID, job.ShareID)]; ok {
+				cancel(errShareCacheStopped)
+			}
+			c.mu.Unlock()
+			return context.Canceled
+		}
+		return d.Store.StageCacheJobPage(stageCtx, job, entries, cp)
+	}
+	c.enqueue(deps, store.CacheJob{UID: 1000, ShareID: "S1", Priority: 0})
+	job, ok, err := st.ClaimCacheJob(ctx, 0, time.Now(), shareCacheJobLease)
+	if err != nil || !ok {
+		t.Fatalf("claim: ok=%v err=%v", ok, err)
+	}
+	c.executeJob(ctx, deps, job)
+
+	after, err := st.CacheJobByID(ctx, job.ID)
+	if err != nil {
+		t.Fatalf("job: %v", err)
+	}
+	if after.State != store.CacheJobPending {
+		t.Fatalf("state = %s, want pending after shutdown", after.State)
+	}
+	if after.Checkpoint.PagesDone != 1 || after.Checkpoint.PageToken != "p2" {
+		t.Fatalf("released checkpoint = %+v, want the committed first page (p2, 1)", after.Checkpoint)
+	}
+	if n, err := st.CacheJobStageCount(ctx, job.ID); err != nil || n != 2 {
+		t.Fatalf("staged rows = %d err=%v, want the committed first page's 2 entries", n, err)
+	}
+}
+
 // activeRootJobID returns the id of the share's active root task.
 func activeRootJobID(t *testing.T, st *store.Store, uid int, shareID string) int64 {
 	t.Helper()
