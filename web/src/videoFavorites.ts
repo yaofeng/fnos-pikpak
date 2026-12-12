@@ -105,7 +105,14 @@ export function groupCards(items: VideoFavorite[]): GroupCard[] {
   if (!groups.some((g) => g.label === ungroupedKey)) {
     cards.push({ key: 'label:' + ungroupedKey, label: ungroupedKey, count: 0 })
   }
-  return cards
+  // The dock reads as a list of named groups: sort by the displayed name the
+  // same way the groups themselves are ordered. 未分组 is not a real group, so
+  // it is pinned last instead of participating in the sort.
+  const named = cards
+    .filter((c) => c.label !== ungroupedKey)
+    .sort((a, b) => a.label.localeCompare(b.label, 'zh-CN'))
+  const ungrouped = cards.filter((c) => c.label === ungroupedKey)
+  return [...named, ...ungrouped]
 }
 
 // dragFavorites is what a drag carries: the whole selection when the dragged
