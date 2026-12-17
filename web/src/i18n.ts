@@ -1078,6 +1078,33 @@ const errorMessages: Record<string, Entry> = {
     'zh-CN': '口令至少 8 位',
     en: 'The passphrase must be at least 8 characters',
   },
+  token_required: { 'zh-CN': '缺少设备令牌', en: 'Device token required' },
+  invalid_token: { 'zh-CN': '设备令牌无效', en: 'Invalid device token' },
+  token_expired: { 'zh-CN': '设备令牌已过期', en: 'Device token expired' },
+  token_revoked: { 'zh-CN': '设备令牌已撤销', en: 'Device token revoked' },
+  scope_forbidden: { 'zh-CN': '设备令牌权限不足', en: 'Device token lacks permission' },
+  user_inactive: { 'zh-CN': '飞牛用户不可用', en: 'fnOS user is inactive' },
+  client_version_required: { 'zh-CN': '缺少客户端版本', en: 'Client version required' },
+  client_too_old: {
+    'zh-CN': '客户端版本过低，请升级桌面客户端',
+    en: 'Client version is too old. Upgrade the desktop client.',
+  },
+  server_too_old: {
+    'zh-CN': '服务端版本过低，请升级飞牛应用',
+    en: 'Server version is too old. Upgrade the fnOS app.',
+  },
+  incompatible_version: {
+    'zh-CN': '客户端与服务端版本不兼容',
+    en: 'Client and server versions are incompatible',
+  },
+  not_connected: { 'zh-CN': '尚未连接服务器', en: 'Not connected to a server' },
+  server_unreachable: { 'zh-CN': '无法连接服务器', en: 'Server unreachable' },
+  invalid_url: { 'zh-CN': '服务器地址无效', en: 'Invalid server URL' },
+  upstream_error: { 'zh-CN': '上游服务错误', en: 'Upstream error' },
+  bad_name: {
+    'zh-CN': '设备名称不能为空且不超过 64 个字符',
+    en: 'Device name must be 1-64 characters',
+  },
 }
 
 // setLang/getLang keep one process-wide language so modules outside the React
