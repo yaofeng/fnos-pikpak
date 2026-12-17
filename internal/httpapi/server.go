@@ -230,7 +230,7 @@ func NewDesktopMux(deps Deps) http.Handler {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return withDesktopToken(deps, withRequestLog(mux, logger))
+	return withDesktopToken(deps, logger, withRequestLog(mux, logger))
 }
 
 // Start listens on a Unix socket with 0600 permissions and serves h.

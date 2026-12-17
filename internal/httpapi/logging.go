@@ -26,6 +26,19 @@ func (s *statusRecorder) Flush() {
 	}
 }
 
+func logRequest(logger *slog.Logger, r *http.Request, status, uid int, dur time.Duration, route string) {
+	if route == "" {
+		route = "-"
+	}
+	logger.Info("request",
+		"method", r.Method,
+		"route", route,
+		"status", status,
+		"uid", uid,
+		"dur_ms", dur.Milliseconds(),
+	)
+}
+
 // withRequestLog writes one JSON line per request: method, matched route,
 // status, uid and duration. It logs the mux pattern, never the raw path, so a
 // signed playback token cannot end up in the log.
@@ -35,20 +48,10 @@ func withRequestLog(next http.Handler, logger *slog.Logger) http.Handler {
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(rec, r)
 
-		route := r.Pattern
-		if route == "" {
-			route = "-"
-		}
 		uid := 0
 		if id, ok := fnos.IdentityFrom(r.Context()); ok {
 			uid = id.UID
 		}
-		logger.Info("request",
-			"method", r.Method,
-			"route", route,
-			"status", rec.status,
-			"uid", uid,
-			"dur_ms", time.Since(start).Milliseconds(),
-		)
+		logRequest(logger, r, rec.status, uid, time.Since(start), r.Pattern)
 	})
 }

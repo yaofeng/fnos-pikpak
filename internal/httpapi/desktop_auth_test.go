@@ -1,9 +1,11 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -276,5 +278,41 @@ func TestDesktopMuxRecordsIPAndUserAgent(t *testing.T) {
 	}
 	if got.LastUsedIP != "10.1.2.3" || len(got.LastUsedUA) != 200 {
 		t.Fatalf("ip=%q ua len=%d", got.LastUsedIP, len(got.LastUsedUA))
+	}
+}
+func TestDesktopMuxLogsAuthFailures(t *testing.T) {
+	deps, _ := newAuthTestDeps(t, "http://127.0.0.1:1")
+	var buf bytes.Buffer
+	deps.Logger = slog.New(slog.NewJSONHandler(&buf, nil))
+	h := NewDesktopMux(deps)
+
+	rec := desktopReq(h, http.MethodGet, "/api/me", "", "2.8.0")
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status=%d", rec.Code)
+	}
+	if !strings.Contains(buf.String(), `"status":401`) || !strings.Contains(buf.String(), `"method":"GET"`) {
+		t.Fatalf("401 auth failure not logged: %s", buf.String())
+	}
+	buf.Reset()
+
+	plain := "pkdt_aaaaaaaaaaaaaaaa_testtoken"
+	createDesktopTokenForTest(t, deps, 1000, "aaaaaaaaaaaaaaaa", plain, time.Now().Add(time.Hour))
+	h = NewDesktopMux(deps)
+	rec = desktopReq(h, http.MethodGet, "/api/me", plain, "2.7.1")
+	if rec.Code != http.StatusUpgradeRequired {
+		t.Fatalf("status=%d", rec.Code)
+	}
+	logged := buf.String()
+	if !strings.Contains(logged, `"status":426`) || !strings.Contains(logged, `"uid":1000`) {
+		t.Fatalf("426 version failure not logged: %s", logged)
+	}
+	buf.Reset()
+
+	rec = desktopReq(h, http.MethodGet, "/api/me", plain, "2.8.0")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body)
+	}
+	if !strings.Contains(buf.String(), `"route":"GET /api/me"`) || !strings.Contains(buf.String(), `"status":200`) {
+		t.Fatalf("success not logged with route: %s", buf.String())
 	}
 }

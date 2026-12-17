@@ -54,53 +54,63 @@ func bearerToken(r *http.Request) string {
 // is deliberate: token errors (401) come before version negotiation (426), and
 // version errors come before user status, so a missing token never looks like
 // a version problem.
-func withDesktopToken(deps Deps, next http.Handler) http.Handler {
+func withDesktopToken(deps Deps, logger *slog.Logger, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		uid := 0
+		reject := func(status int, code, message string) {
+			writeError(w, status, code, message)
+			logRequest(logger, r, status, uid, time.Since(start), "")
+		}
+
 		token := bearerToken(r)
 		if token == "" {
-			writeError(w, http.StatusUnauthorized, cscontract.CodeTokenRequired, "缺少设备令牌")
+			reject(http.StatusUnauthorized, cscontract.CodeTokenRequired, "缺少设备令牌")
 			return
 		}
 		if deps.Store == nil {
-			writeError(w, http.StatusServiceUnavailable, "not_configured", "存储未配置")
+			reject(http.StatusServiceUnavailable, "not_configured", "存储未配置")
 			return
 		}
 		now := time.Now().UTC()
 		tok, err := deps.Store.FindDesktopTokenByHash(r.Context(), hashDesktopToken(token))
 		if errors.Is(err, store.ErrNotFound) {
-			writeError(w, http.StatusUnauthorized, cscontract.CodeInvalidToken, "设备令牌无效")
+			reject(http.StatusUnauthorized, cscontract.CodeInvalidToken, "设备令牌无效")
 			return
 		}
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, "internal", "校验设备令牌失败")
+			reject(http.StatusInternalServerError, "internal", "校验设备令牌失败")
 			return
 		}
+		uid = tok.UID
 		if !tok.RevokedAt.IsZero() {
-			writeError(w, http.StatusUnauthorized, cscontract.CodeTokenRevoked, "设备令牌已撤销")
+			reject(http.StatusUnauthorized, cscontract.CodeTokenRevoked, "设备令牌已撤销")
 			return
 		}
 		if !now.Before(tok.ExpiresAt) {
-			writeError(w, http.StatusUnauthorized, cscontract.CodeTokenExpired, "设备令牌已过期")
+			reject(http.StatusUnauthorized, cscontract.CodeTokenExpired, "设备令牌已过期")
 			return
 		}
 		if tok.Scope != "full" {
-			writeError(w, http.StatusForbidden, cscontract.CodeScopeForbidden, "设备令牌权限不足")
+			reject(http.StatusForbidden, cscontract.CodeScopeForbidden, "设备令牌权限不足")
 			return
 		}
 
 		clientVersion := strings.TrimSpace(r.Header.Get(cscontract.HeaderClientVersion))
 		if clientVersion == "" {
 			writeVersionError(w, cscontract.CodeClientVersionRequired, "缺少客户端版本", deps)
+			logRequest(logger, r, http.StatusUpgradeRequired, uid, time.Since(start), "")
 			return
 		}
 		if !cscontract.VersionAtLeast(clientVersion, cscontract.MinClientVersion) {
 			writeVersionError(w, cscontract.CodeClientTooOld, "客户端版本过低，请升级桌面客户端", deps)
+			logRequest(logger, r, http.StatusUpgradeRequired, uid, time.Since(start), "")
 			return
 		}
 
 		active, err := deps.UserStatus.Active(r.Context(), tok.UID)
 		if err != nil || !active {
-			writeError(w, http.StatusForbidden, cscontract.CodeUserInactive, "飞牛用户不可用")
+			reject(http.StatusForbidden, cscontract.CodeUserInactive, "飞牛用户不可用")
 			return
 		}
 
