@@ -56,3 +56,10 @@
 6. 记录未签名包启动体验（macOS Gatekeeper、Windows SmartScreen）与空闲内存实测值（目标 < 150 MB）。
 
 以上第 1–6 项未在本环境执行，属于 Task 13 Step 2 与验收清单 6.2 的真机阻塞项。
+
+## 5. GitHub workflow 验证状态（Task 15）
+
+- `.github/workflows/build-desktop.yml` 已完成，YAML 经本地 `python3 yaml.safe_load` 解析通过。
+- 未执行 `gh workflow run build-desktop.yml`：`workflow_dispatch` 只在默认分支存在该 workflow 时可用，且触发 tag 构建/写入 Release 属于对外发布动作，本环境未推送至默认分支或创建 tag。
+- 因此 `test`、`desktop-macos`、`desktop-windows` 三个 job 的实际 runner 运行、DMG/zip 产物大小与 SHA256SUMS/SBOM/`latest.json.sig` 的生成结果尚未在 GitHub Actions 上验证，标记为阻塞，交 Athena 在合并后通过 `workflow_dispatch` 安排验证。
+- Workflow 使用与 Wails 模板等价的 `go build -tags production`（见第 2 节的 Ruling），不安装 `wails3` CLI；更新公钥通过 `DESKTOP_UPDATE_ED25519_PUBLIC_KEY` 注入构建，签名密钥通过 `DESKTOP_UPDATE_ED25519_KEY` 只在 release job 使用；两者都未配置时客户端提示 `feed_not_configured`、release 跳过 `latest.json` 并输出 warning。

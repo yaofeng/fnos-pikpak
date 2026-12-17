@@ -1,0 +1,350 @@
+name: build-desktop
+
+# Build the macOS universal and Windows x64 desktop clients on a release tag
+# (1.2.3 or v1.2.3), or manually via workflow_dispatch.
+on:
+  push:
+    tags:
+      - '[0-9]*'
+      - 'v[0-9]*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version (x.y.z) for manual build'
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  WAILS_VERSION: '3.1.0'
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            version="${{ inputs.version }}"
+          else
+            version="${GITHUB_REF_NAME#v}"
+          fi
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9]+)?$ ]]; then
+            echo "::error::version '${version}' is not a release version (expected 1.2.3 or v1.2.3)"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Building PikPak desktop $version"
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            desktop/go.sum
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build frontend for embedding
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf internal/webdist/dist/assets
+          (cd web && npm ci --no-audit --no-fund && npm run build)
+          rm -rf desktop/internal/webui/dist/assets desktop/internal/webui/dist/index.html
+          cp -R internal/webdist/dist/. desktop/internal/webui/dist/
+
+      - name: Run frontend tests
+        run: cd web && npm test
+
+      - name: Run server tests
+        run: go test ./...
+
+      - name: Run desktop tests
+        run: go -C desktop test ./internal/... ./tools/...
+
+  desktop-macos:
+    needs: test
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            desktop/go.sum
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build frontend for embedding
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf internal/webdist/dist/assets
+          (cd web && npm ci --no-audit --no-fund && npm run build)
+          rm -rf desktop/internal/webui/dist/assets desktop/internal/webui/dist/index.html
+          cp -R internal/webdist/dist/. desktop/internal/webui/dist/
+
+      - name: Build universal, ad-hoc sign and package DMG
+        shell: bash
+        env:
+          VERSION: ${{ needs.test.outputs.version }}
+          UPDATE_PUBLIC_KEY: ${{ secrets.DESKTOP_UPDATE_ED25519_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist desktop/build/bin
+          feed="https://github.com/${{ github.repository }}/releases/latest/download/latest.json"
+          ldflags="-s -w -X fnos-pikpak/desktop/internal/version.Version=${VERSION} -X fnos-pikpak/desktop/internal/update.FeedURL=${feed}"
+          if [[ -n "$UPDATE_PUBLIC_KEY" ]]; then
+            ldflags="$ldflags -X fnos-pikpak/desktop/internal/update.PublicKeyHex=${UPDATE_PUBLIC_KEY}"
+          fi
+          (
+            cd desktop
+            for arch in amd64 arm64; do
+              CGO_ENABLED=1 GOOS=darwin GOARCH="$arch" \
+                MACOSX_DEPLOYMENT_TARGET=11.0 \
+                CGO_CFLAGS="-mmacosx-version-min=11.0" \
+                CGO_LDFLAGS="-mmacosx-version-min=11.0" \
+                go build -tags production -trimpath -ldflags "$ldflags" \
+                -o "build/bin/PikPak-${arch}" .
+            done
+          )
+          lipo -create -output desktop/build/bin/PikPak desktop/build/bin/PikPak-amd64 desktop/build/bin/PikPak-arm64
+
+          stage="$RUNNER_TEMP/PikPak-stage"
+          rm -rf "$stage"
+          mkdir -p "$stage/PikPak.app/Contents/MacOS" "$stage/PikPak.app/Contents/Resources"
+          cp desktop/build/bin/PikPak "$stage/PikPak.app/Contents/MacOS/PikPak"
+          cp desktop/build/darwin/Info.plist "$stage/PikPak.app/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION}" "$stage/PikPak.app/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${VERSION}" "$stage/PikPak.app/Contents/Info.plist"
+          codesign --force --deep --sign - "$stage/PikPak.app"
+          codesign --verify --deep --strict "$stage/PikPak.app"
+
+          archs="$(lipo -archs "$stage/PikPak.app/Contents/MacOS/PikPak")"
+          echo "archs=$archs"
+          [[ "$archs" == *x86_64* && "$archs" == *arm64* ]]
+          bundle_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$stage/PikPak.app/Contents/Info.plist")"
+          min_os="$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$stage/PikPak.app/Contents/Info.plist")"
+          reported="$("$stage/PikPak.app/Contents/MacOS/PikPak" --version)"
+          echo "bundle_id=$bundle_id min_os=$min_os version=$reported"
+          [[ "$bundle_id" == "top.hypnos.pikpak" ]]
+          [[ "$min_os" == "11.0" ]]
+          [[ "$reported" == "$VERSION" ]]
+
+          ln -s /Applications "$stage/Applications"
+          hdiutil create -volname "PikPak" -srcfolder "$stage" -ov -format UDZO \
+            "dist/PikPak-${VERSION}-macOS-universal.dmg"
+          ls -la dist
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-macos
+          path: dist/PikPak-${{ needs.test.outputs.version }}-macOS-universal.dmg
+          if-no-files-found: error
+
+  desktop-windows:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            desktop/go.sum
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build frontend for embedding
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf internal/webdist/dist/assets
+          (cd web && npm ci --no-audit --no-fund && npm run build)
+          rm -rf desktop/internal/webui/dist/assets desktop/internal/webui/dist/index.html
+          cp -R internal/webdist/dist/. desktop/internal/webui/dist/
+
+      - name: Build Windows x64 executable and verify version
+        shell: bash
+        env:
+          VERSION: ${{ needs.test.outputs.version }}
+          UPDATE_PUBLIC_KEY: ${{ secrets.DESKTOP_UPDATE_ED25519_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          feed="https://github.com/${{ github.repository }}/releases/latest/download/latest.json"
+          ldflags="-s -w -X fnos-pikpak/desktop/internal/version.Version=${VERSION} -X fnos-pikpak/desktop/internal/update.FeedURL=${feed}"
+          if [[ -n "$UPDATE_PUBLIC_KEY" ]]; then
+            ldflags="$ldflags -X fnos-pikpak/desktop/internal/update.PublicKeyHex=${UPDATE_PUBLIC_KEY}"
+          fi
+          # Console build first: confirm --version carries the injected version,
+          # then rebuild the release binary with the Windows GUI subsystem.
+          (
+            cd desktop
+            GOOS=windows GOARCH=amd64 CGO_ENABLED=0 \
+              go build -tags production -trimpath -ldflags "$ldflags" \
+              -o ../dist/versioncheck.exe .
+          )
+          reported="$(./dist/versioncheck.exe --version)"
+          echo "version=$reported"
+          [[ "$reported" == "$VERSION" ]]
+          rm -f dist/versioncheck.exe
+          (
+            cd desktop
+            GOOS=windows GOARCH=amd64 CGO_ENABLED=0 \
+              go build -tags production -trimpath -ldflags "$ldflags -H windowsgui" \
+              -o ../dist/PikPak.exe .
+          )
+          go version -m dist/PikPak.exe | tee /tmp/pikpak-buildinfo.txt
+          grep -q 'GOARCH=amd64' /tmp/pikpak-buildinfo.txt
+          grep -q 'github.com/wailsapp/wails/v3' /tmp/pikpak-buildinfo.txt
+          ls -la dist/PikPak.exe
+
+      - name: Package Windows zip with unsigned notice
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.test.outputs.version }}
+        run: |
+          @"
+          PikPak $env:VERSION for Windows x64
+
+          本安装包未配置代码签名证书，Windows SmartScreen 可能提示未知发布者。
+          请点击「更多信息」→「仍要运行」。
+
+          This package is unsigned. If SmartScreen warns about an unknown
+          publisher, click "More info" -> "Run anyway".
+          "@ | Set-Content -Encoding UTF8 dist/README.txt
+          Compress-Archive -Path dist/PikPak.exe,dist/README.txt `
+            -DestinationPath "dist/PikPak-$env:VERSION-Windows-x64.zip" -Force
+          Get-ChildItem dist
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-windows
+          path: dist/PikPak-${{ needs.test.outputs.version }}-Windows-x64.zip
+          if-no-files-found: error
+
+  release:
+    needs: [test, desktop-macos, desktop-windows]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            desktop/go.sum
+
+      - name: Download desktop artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum PikPak-* > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Generate SPDX SBOM
+        uses: anchore/sbom-action@v0
+        with:
+          path: .
+          format: spdx-json
+          output-file: dist/SBOM.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: Generate signed update manifest
+        shell: bash
+        env:
+          VERSION: ${{ needs.test.outputs.version }}
+          HAS_UPDATE_KEY: ${{ secrets.DESKTOP_UPDATE_ED25519_KEY != '' }}
+          UPDATE_SIGNING_KEY: ${{ secrets.DESKTOP_UPDATE_ED25519_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ "$HAS_UPDATE_KEY" != "true" ]]; then
+            echo "::warning::未配置 DESKTOP_UPDATE_ED25519_KEY：跳过 latest.json 签名清单。"
+            exit 0
+          fi
+          tag="${GITHUB_REF_NAME}"
+          repo="${GITHUB_REPOSITORY}"
+          published="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          notes="$(git log -1 --pretty=%s)"
+          jq -n \
+            --arg version "$VERSION" \
+            --arg published "$published" \
+            --arg notes "$notes" \
+            --arg dmg "https://github.com/${repo}/releases/download/${tag}/PikPak-${VERSION}-macOS-universal.dmg" \
+            --arg zip "https://github.com/${repo}/releases/download/${tag}/PikPak-${VERSION}-Windows-x64.zip" \
+            '{version:$version, published_at:$published, notes:$notes, downloads:{"darwin-universal":$dmg,"windows-x64":$zip}}' \
+            > dist/latest.json
+          cd desktop
+          go run ./tools/signmanifest -in ../dist/latest.json -out ../dist/latest.json.sig
+          ls -la ../dist
+
+      - name: Upload release assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          version="${tag#v}"
+          gh release view "$tag" >/dev/null 2>&1 || \
+            gh release create "$tag" --title "PikPak $version" --generate-notes
+          gh release upload "$tag" dist/* --clobber
+          echo "Uploaded desktop assets to release $tag"
+
+      - name: Record output summary
+        shell: bash
+        env:
+          VERSION: ${{ needs.test.outputs.version }}
+        run: |
+          {
+            echo "PikPak ${VERSION} desktop artifacts"
+            echo ""
+            echo "- PikPak-${VERSION}-macOS-universal.dmg (unsigned, ad-hoc signed)"
+            echo "- PikPak-${VERSION}-Windows-x64.zip (unsigned)"
+            echo "- SHA256SUMS, SBOM.spdx.json"
+          } >> "$GITHUB_STEP_SUMMARY"
