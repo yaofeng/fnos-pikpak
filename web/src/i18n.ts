@@ -1211,7 +1211,14 @@ const errorMessages: Record<string, Entry> = {
   token_expired: { 'zh-CN': '设备令牌已过期', en: 'Device token expired' },
   token_revoked: { 'zh-CN': '设备令牌已撤销', en: 'Device token revoked' },
   scope_forbidden: { 'zh-CN': '设备令牌权限不足', en: 'Device token lacks permission' },
-  user_inactive: { 'zh-CN': '飞牛用户不可用', en: 'fnOS user is inactive' },
+  user_inactive: {
+    'zh-CN': '飞牛用户不可用或已停用',
+    en: 'fnOS user is inactive or disabled',
+  },
+  user_status_unavailable: {
+    'zh-CN': '无法确认飞牛用户状态，请稍后重试',
+    en: 'Unable to verify the fnOS user status. Try again later.',
+  },
   client_version_required: { 'zh-CN': '缺少客户端版本', en: 'Client version required' },
   client_too_old: {
     'zh-CN': '客户端版本过低，请升级桌面客户端',

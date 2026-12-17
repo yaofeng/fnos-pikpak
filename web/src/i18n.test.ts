@@ -15,6 +15,13 @@ describe('errorText', () => {
   test('returns undefined for an unknown code so the server message wins', () => {
     expect(errorText('something_new', 'zh-CN')).toBeUndefined()
   })
+
+  test('distinguishes an inactive fnOS user from a status lookup failure', () => {
+    expect(errorText('user_inactive', 'zh-CN')).toContain('飞牛用户')
+    expect(errorText('user_inactive', 'en')).toContain('inactive')
+    expect(errorText('user_status_unavailable', 'zh-CN')).toContain('无法确认')
+    expect(errorText('user_status_unavailable', 'en')).toContain('verify')
+  })
 })
 
 describe('language state', () => {

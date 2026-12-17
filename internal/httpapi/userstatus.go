@@ -30,7 +30,7 @@ type cachedUserStatus struct {
 
 // NewCachedUserStatus caches both successes and failures for ttl, so a fnOS
 // outage rejects requests without hammering the gateway. An error is returned
-// alongside ok=false; callers must treat either as inactive.
+// alongside ok=false; callers must deny access in either case.
 func NewCachedUserStatus(fetch func(context.Context, int) (bool, error), ttl time.Duration, now func() time.Time) UserStatusChecker {
 	if now == nil {
 		now = time.Now

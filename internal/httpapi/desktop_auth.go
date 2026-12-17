@@ -109,8 +109,13 @@ func withDesktopToken(deps Deps, logger *slog.Logger, next http.Handler) http.Ha
 		}
 
 		active, err := deps.UserStatus.Active(r.Context(), tok.UID)
-		if err != nil || !active {
-			reject(http.StatusForbidden, cscontract.CodeUserInactive, "飞牛用户不可用")
+		if err != nil {
+			slog.Warn("desktop user status check failed", "uid", tok.UID, "err", err)
+			reject(http.StatusServiceUnavailable, cscontract.CodeUserStatusUnavailable, "无法确认飞牛用户状态，请稍后重试")
+			return
+		}
+		if !active {
+			reject(http.StatusForbidden, cscontract.CodeUserInactive, "飞牛用户不可用或已停用")
 			return
 		}
 

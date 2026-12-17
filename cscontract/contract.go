@@ -35,6 +35,7 @@ const (
 	CodeTokenRevoked          = "token_revoked"
 	CodeScopeForbidden        = "scope_forbidden"
 	CodeUserInactive          = "user_inactive"
+	CodeUserStatusUnavailable = "user_status_unavailable"
 	CodeClientVersionRequired = "client_version_required"
 	CodeClientTooOld          = "client_too_old"
 	CodeServerTooOld          = "server_too_old"

@@ -7,24 +7,31 @@ import (
 	"fnos-pikpak/internal/fnostest"
 )
 
-func TestClientGetUserState(t *testing.T) {
+func TestClientGetUserStateUsesDocumentedFolderCapability(t *testing.T) {
 	sock := fnostest.StartGateway(t, func(req string, data map[string]any) (int, string) {
-		if req != "trim.user.getUserInfo" {
+		if req != "trim.file.getUserAccessibleFolders" || data["uid"] != float64(1000) {
 			return 1, ""
 		}
-		if data["uid"] == float64(1001) {
-			return 0, `{"status":"disabled"}`
-		}
-		return 0, `{"status":"active"}`
+		return 0, `{"paths":["/vol1/1000/docs"]}`
 	})
 	c := &Client{SocketPath: sock, AppName: "pikpak", Token: func() string { return "test-token" }}
 	st, err := c.GetUserState(context.Background(), 1000)
 	if err != nil || !st.Exists || st.Disabled {
-		t.Fatalf("active state=%+v err=%v", st, err)
+		t.Fatalf("state=%+v err=%v", st, err)
 	}
-	st, err = c.GetUserState(context.Background(), 1001)
-	if err != nil || !st.Exists || !st.Disabled {
-		t.Fatalf("disabled state=%+v err=%v", st, err)
+}
+
+func TestClientGetUserStateEmptyFoldersIsActive(t *testing.T) {
+	sock := fnostest.StartGateway(t, func(req string, data map[string]any) (int, string) {
+		if req != "trim.file.getUserAccessibleFolders" {
+			return 1, ""
+		}
+		return 0, `{"paths":[]}`
+	})
+	c := &Client{SocketPath: sock, AppName: "pikpak", Token: func() string { return "test-token" }}
+	st, err := c.GetUserState(context.Background(), 1000)
+	if err != nil || !st.Exists || st.Disabled {
+		t.Fatalf("state=%+v err=%v", st, err)
 	}
 }
 
@@ -36,12 +43,12 @@ func TestClientGetUserStateForbiddenIsError(t *testing.T) {
 	}
 }
 
-func TestClientGetUserStateFailsClosedOnMissingStatus(t *testing.T) {
+func TestClientGetUserStateGatewayErrorIsError(t *testing.T) {
 	sock := fnostest.StartGateway(t, func(req string, data map[string]any) (int, string) {
-		return 0, `{}`
+		return 1, ""
 	})
 	c := &Client{SocketPath: sock, AppName: "pikpak", Token: func() string { return "test-token" }}
 	if _, err := c.GetUserState(context.Background(), 1000); err == nil {
-		t.Fatal("missing status must fail closed")
+		t.Fatal("expected error")
 	}
 }

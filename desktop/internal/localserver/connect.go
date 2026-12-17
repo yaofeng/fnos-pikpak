@@ -108,6 +108,16 @@ func (s *Server) probeSelf(ctx context.Context, baseURL, token string) (selfInfo
 			code = cscontract.CodeInvalidToken
 		}
 		return selfInfo{}, http.StatusUnauthorized, code, "设备令牌无效"
+	case resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusServiceUnavailable:
+		switch code := errorCodeFrom(body); code {
+		case cscontract.CodeUserInactive:
+			return selfInfo{}, http.StatusForbidden, code, "飞牛用户不可用或已停用"
+		case cscontract.CodeScopeForbidden:
+			return selfInfo{}, http.StatusForbidden, code, "设备令牌权限不足"
+		case cscontract.CodeUserStatusUnavailable:
+			return selfInfo{}, http.StatusServiceUnavailable, code, "无法确认飞牛用户状态，请稍后重试"
+		}
+		return selfInfo{}, http.StatusBadGateway, cscontract.CodeUpstreamError, "上游服务错误"
 	case resp.StatusCode == http.StatusNotFound:
 		return selfInfo{}, http.StatusUpgradeRequired, cscontract.CodeServerTooOld, "服务端版本过低，请升级飞牛应用"
 	case resp.StatusCode == http.StatusUpgradeRequired:
