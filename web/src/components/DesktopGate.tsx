@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { DESKTOP_AUTH_EVENT, desktopStatus, type ConnectResult, type DesktopStatus } from '../desktop'
 import { errorText, getLang, makeT } from '../i18n'
+import { clearAuthToasts } from '../toast'
 import DesktopConnect from './DesktopConnect'
 
 // DesktopGate wraps the app in desktop mode: it shows the connect form until
@@ -41,6 +42,7 @@ export default function DesktopGate({ children }: { children: ReactNode }) {
   }, [])
 
   function onConnected(result: ConnectResult) {
+    clearAuthToasts()
     setNotice('')
     setStatus((prev) => ({
       configured: true,

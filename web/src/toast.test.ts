@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vitest'
 import {
   autoDismissMs,
+  clearAuthToasts,
   clearMessages,
   deleteMessage,
   dismiss,
@@ -141,5 +142,19 @@ describe('message history', () => {
     resetToasts()
     expect(getHistory()).toHaveLength(0)
     expect(unreadCount()).toBe(0)
+  })
+})
+
+describe('auth toast cleanup', () => {
+  test('clearing auth toasts drops only desktop auth errors', () => {
+    resetToasts()
+    notifyError('设备令牌已撤销', '401 token_revoked: revoked')
+    notifyError('保存设置失败', '500 internal: boom')
+    notifyError('飞牛用户不可用', '403 user_inactive: inactive')
+    clearAuthToasts()
+    const left = getToasts()
+    expect(left).toHaveLength(1)
+    expect(left[0].message).toBe('保存设置失败')
+    expect(getHistory()).toHaveLength(3)
   })
 })
