@@ -36,16 +36,17 @@ type activeConn struct {
 }
 
 type Server struct {
-	store      *credentials.Store
-	assets     fs.FS
-	version    string
-	now        func() time.Time
-	httpClient *http.Client
-	prefix     string
-	port       int
-	ln         net.Listener
-	srv        *http.Server
-	handler    http.Handler
+	store          *credentials.Store
+	assets         fs.FS
+	version        string
+	now            func() time.Time
+	httpClient     *http.Client
+	prefix         string
+	port           int
+	ln             net.Listener
+	srv            *http.Server
+	handler        http.Handler
+	proxyTransport http.RoundTripper
 
 	mu     sync.RWMutex
 	active *activeConn
@@ -86,15 +87,30 @@ func Start(opts Options) (*Server, error) {
 		return nil, err
 	}
 	port := ln.Addr().(*net.TCPAddr).Port
+	proxyTransport := http.RoundTripper(&http.Transport{
+		Proxy: nil,
+		DialContext: (&net.Dialer{
+			Timeout:   10 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		ResponseHeaderTimeout: 30 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		IdleConnTimeout:       90 * time.Second,
+		DisableCompression:    true,
+	})
+	if opts.HTTPClient != nil && opts.HTTPClient.Transport != nil {
+		proxyTransport = opts.HTTPClient.Transport
+	}
 	s := &Server{
-		store:      opts.Store,
-		assets:     opts.Assets,
-		version:    opts.Version,
-		now:        opts.Now,
-		httpClient: opts.HTTPClient,
-		prefix:     prefix,
-		port:       port,
-		ln:         ln,
+		store:          opts.Store,
+		assets:         opts.Assets,
+		version:        opts.Version,
+		now:            opts.Now,
+		httpClient:     opts.HTTPClient,
+		prefix:         prefix,
+		port:           port,
+		ln:             ln,
+		proxyTransport: proxyTransport,
 	}
 	if s.store != nil {
 		if serverURL, token, err := s.store.Load(); err == nil {
