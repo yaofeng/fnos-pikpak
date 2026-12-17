@@ -46,19 +46,23 @@ const (
 type icnsChunk struct {
 	typ  string
 	size int
+	// argb selects the legacy 32-bit ARGB payload ("ARGB" + four PackBits
+	// channels). macOS decodes icp4/icp5 PNG payloads as raw icon data (which
+	// renders as noise at 16/32px); iconutil writes these sizes as ic04/ic05.
+	argb bool
 }
 
 // icnsChunks covers the standard 16..1024 pixel slots. The source art is
 // 180x180, so larger slots are smooth upscales; Finder still picks the
-// matching size.
+// matching size. 16/32 use raw ARGB RLE; 64 and above use PNG payloads.
 var icnsChunks = []icnsChunk{
-	{"icp4", 16},
-	{"icp5", 32},
-	{"ic12", 64},
-	{"ic07", 128},
-	{"ic13", 256},
-	{"ic09", 512},
-	{"ic10", 1024},
+	{"ic04", 16, true},
+	{"ic05", 32, true},
+	{"ic12", 64, false},
+	{"ic07", 128, false},
+	{"ic13", 256, false},
+	{"ic09", 512, false},
+	{"ic10", 1024, false},
 }
 
 func main() {
@@ -203,18 +207,24 @@ func buildICNS(master *image.NRGBA) ([]byte, error) {
 	var body bytes.Buffer
 	for _, chunk := range icnsChunks {
 		img := renderIcon(master, chunk.size)
-		var pngBuf bytes.Buffer
-		if err := png.Encode(&pngBuf, img); err != nil {
-			return nil, err
+		var payload []byte
+		if chunk.argb {
+			payload = encodeARGB(img)
+		} else {
+			var pngBuf bytes.Buffer
+			if err := png.Encode(&pngBuf, img); err != nil {
+				return nil, err
+			}
+			payload = pngBuf.Bytes()
 		}
 		if len(chunk.typ) != 4 {
 			return nil, errors.New("icns: chunk type must be 4 bytes")
 		}
 		var hdr [8]byte
 		copy(hdr[:4], chunk.typ)
-		binary.BigEndian.PutUint32(hdr[4:], uint32(8+pngBuf.Len()))
+		binary.BigEndian.PutUint32(hdr[4:], uint32(8+len(payload)))
 		body.Write(hdr[:])
-		body.Write(pngBuf.Bytes())
+		body.Write(payload)
 	}
 	out := bytes.NewBufferString("icns")
 	var total [4]byte
@@ -222,6 +232,66 @@ func buildICNS(master *image.NRGBA) ([]byte, error) {
 	out.Write(total[:])
 	out.Write(body.Bytes())
 	return out.Bytes(), nil
+}
+
+// encodeARGB produces the payload macOS expects for ic04/ic05: the "ARGB"
+// magic followed by alpha, red, green and blue planes, each compressed with
+// the ICNS PackBits-style RLE (same layout as iconutil/createicns).
+func encodeARGB(img *image.NRGBA) []byte {
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	n := w * h
+	planes := make([][]byte, 4)
+	for i := range planes {
+		planes[i] = make([]byte, n)
+	}
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			c := img.NRGBAAt(b.Min.X+x, b.Min.Y+y)
+			k := y*w + x
+			planes[0][k] = c.A
+			planes[1][k] = c.R
+			planes[2][k] = c.G
+			planes[3][k] = c.B
+		}
+	}
+	var out bytes.Buffer
+	out.WriteString("ARGB")
+	for _, plane := range planes {
+		out.Write(rleEncodeChannel(plane))
+	}
+	return out.Bytes()
+}
+
+// rleEncodeChannel implements the ICNS PackBits-style run encoding:
+// 0x00..0x7F = 1..128 literal bytes, 0x80..0xFF = repeat next byte (n-125) times.
+func rleEncodeChannel(in []byte) []byte {
+	var out bytes.Buffer
+	n := len(in)
+	for i := 0; i < n; {
+		run := 1
+		for run < 130 && i+run < n && in[i+run] == in[i] {
+			run++
+		}
+		if run >= 3 {
+			out.WriteByte(byte(run + 125))
+			out.WriteByte(in[i])
+			i += run
+			continue
+		}
+		litEnd := i + 1
+		for litEnd-i < 128 && litEnd < n {
+			if litEnd+2 < n && in[litEnd] == in[litEnd+1] && in[litEnd+1] == in[litEnd+2] {
+				break
+			}
+			litEnd++
+		}
+		lit := litEnd - i
+		out.WriteByte(byte(lit - 1))
+		out.Write(in[i:litEnd])
+		i = litEnd
+	}
+	return out.Bytes()
 }
 
 func writePNG(path string, img image.Image) error {

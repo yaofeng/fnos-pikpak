@@ -53,7 +53,7 @@ GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -tags production -trimpath \
   -o build/bin/PikPak.exe .
 ```
 
-图标资源由 `make desktop-icons`（`tools/deskicon`）从 `assets/icon-source.png` 生成并提交（`build/appicon.png`、`build/darwin/icons.icns`）。生成时按 macOS 应用图标模板处理：1024×1024 画布、居中 824×824 连续圆角（超椭圆）形状、四周 100px 透明留白、保留原图案与配色、四角透明；可用 `go run ./tools/deskicon -preview-dir <dir>` 生成浅色/深色背景预览。
+图标资源由 `make desktop-icons`（`tools/deskicon`）从 `assets/icon-source.png` 生成并提交（`build/appicon.png`、`build/darwin/icons.icns`）。生成时按 macOS 应用图标模板处理：1024×1024 画布、居中 824×824 连续圆角（超椭圆）形状、四周 100px 透明留白、保留原图案与配色、四角透明；ICNS 16/32 使用原始 ARGB RLE（`ic04`/`ic05`，避免 macOS 把 `icp4`/`ic05` 中的 PNG 按原始数据解码成噪声），64–1024 使用 PNG 分块；可用 `go run ./tools/deskicon -preview-dir <dir>` 生成浅色/深色背景预览。macOS 上 `go test ./tools/deskicon` 会额外用 `iconutil -c iconset` 校验原生解码。
 
 ## 测试
 

@@ -3,11 +3,14 @@ package main
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"image"
 	"image/color"
 	"image/png"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -28,8 +31,20 @@ func testSource() *image.NRGBA {
 }
 
 type parsedChunk struct {
-	typ string
-	img image.Image
+	typ     string
+	img     image.Image
+	payload []byte
+	raw     bool
+}
+
+func argbSide(typ string) int {
+	switch typ {
+	case "ic04":
+		return 16
+	case "ic05":
+		return 32
+	}
+	return 0
 }
 
 func parseICNS(t *testing.T, data []byte) []parsedChunk {
@@ -51,14 +66,103 @@ func parseICNS(t *testing.T, data []byte) []parsedChunk {
 			t.Fatalf("bad chunk %s size=%d", typ, size)
 		}
 		payload := data[off+8 : off+size]
-		img, err := png.Decode(bytes.NewReader(payload))
-		if err != nil {
-			t.Fatalf("chunk %s: %v", typ, err)
+		if side := argbSide(typ); side != 0 {
+			img, err := decodeARGBPayload(payload, side)
+			if err != nil {
+				t.Fatalf("chunk %s: %v", typ, err)
+			}
+			out = append(out, parsedChunk{typ: typ, img: img, payload: payload, raw: true})
+		} else {
+			img, err := png.Decode(bytes.NewReader(payload))
+			if err != nil {
+				t.Fatalf("chunk %s: %v", typ, err)
+			}
+			out = append(out, parsedChunk{typ: typ, img: img, payload: payload})
 		}
-		out = append(out, parsedChunk{typ: typ, img: img})
 		off += size
 	}
 	return out
+}
+
+// decodeARGBPayload decodes the ic04/ic05 payload: "ARGB" + four per-channel
+// PackBits-style RLE planes (alpha, red, green, blue).
+func decodeARGBPayload(payload []byte, side int) (*image.NRGBA, error) {
+	if len(payload) < 4 || string(payload[:4]) != "ARGB" {
+		return nil, errors.New("missing ARGB header")
+	}
+	n := side * side
+	pos := 4
+	planes := make([][]byte, 4)
+	for i := range planes {
+		plane := make([]byte, n)
+		if err := rleDecodeChannel(payload, &pos, plane); err != nil {
+			return nil, err
+		}
+		planes[i] = plane
+	}
+	if pos != len(payload) {
+		return nil, errors.New("trailing bytes after ARGB planes")
+	}
+	img := image.NewNRGBA(image.Rect(0, 0, side, side))
+	for k := 0; k < n; k++ {
+		x, y := k%side, k/side
+		img.SetNRGBA(x, y, color.NRGBA{
+			A: planes[0][k],
+			R: planes[1][k],
+			G: planes[2][k],
+			B: planes[3][k],
+		})
+	}
+	return img, nil
+}
+
+func rleDecodeChannel(data []byte, pos *int, out []byte) error {
+	for i := 0; i < len(out); {
+		if *pos >= len(data) {
+			return errors.New("truncated ARGB RLE channel")
+		}
+		ctrl := int(data[*pos])
+		*pos++
+		if ctrl < 0x80 {
+			n := ctrl + 1
+			if *pos+n > len(data) || i+n > len(out) {
+				return errors.New("ARGB literal run out of bounds")
+			}
+			copy(out[i:i+n], data[*pos:*pos+n])
+			*pos += n
+			i += n
+			continue
+		}
+		n := ctrl - 125
+		if n < 3 || *pos >= len(data) || i+n > len(out) {
+			return errors.New("ARGB repeat run out of bounds")
+		}
+		b := data[*pos]
+		*pos++
+		for k := 0; k < n; k++ {
+			out[i+k] = b
+		}
+		i += n
+	}
+	return nil
+}
+
+func comparePixels(t *testing.T, label string, got, want image.Image) {
+	t.Helper()
+	if got.Bounds() != want.Bounds() {
+		t.Fatalf("%s: bounds=%v want %v", label, got.Bounds(), want.Bounds())
+	}
+	b := got.Bounds()
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			gr, gg, gb, ga := got.At(x, y).RGBA()
+			wr, wg, wb, wa := want.At(x, y).RGBA()
+			if gr != wr || gg != wg || gb != wb || ga != wa {
+				t.Fatalf("%s: pixel (%d,%d) got %d,%d,%d,%d want %d,%d,%d,%d",
+					label, x, y, gr>>8, gg>>8, gb>>8, ga>>8, wr>>8, wg>>8, wb>>8, wa>>8)
+			}
+		}
+	}
 }
 
 func alphaAt(img image.Image, x, y int) uint8 {
@@ -192,6 +296,20 @@ func TestICNSAllSizesHaveTransparentRoundedCorners(t *testing.T) {
 		if chunk.typ != want.typ || chunk.img.Bounds().Dx() != want.size {
 			t.Fatalf("chunk %d: got %s/%d, want %s/%d", i, chunk.typ, chunk.img.Bounds().Dx(), want.typ, want.size)
 		}
+		if chunk.raw != want.argb {
+			t.Fatalf("chunk %s: raw=%v, want %v", want.typ, chunk.raw, want.argb)
+		}
+		if want.argb {
+			if !bytes.HasPrefix(chunk.payload, []byte("ARGB")) {
+				t.Fatalf("chunk %s: payload does not start with ARGB", want.typ)
+			}
+			if bytes.HasPrefix(chunk.payload, []byte("\x89PNG")) {
+				t.Fatalf("chunk %s: legacy ic04/ic05 must not contain PNG data", want.typ)
+			}
+			comparePixels(t, "decoded "+want.typ, chunk.img, renderIcon(master, want.size))
+		} else if !bytes.HasPrefix(chunk.payload, []byte("\x89PNG")) {
+			t.Fatalf("chunk %s: expected PNG payload", want.typ)
+		}
 		assertRoundedTransparentEdges(t, "icns "+want.typ, chunk.img)
 		// The bottom row and bottom corners are the regression guard for a
 		// square bottom edge at small sizes.
@@ -299,5 +417,92 @@ func TestCommittedDesktopAssetsAreCurrent(t *testing.T) {
 	}
 	if !bytes.Equal(gotAppIcon, pngBuf.Bytes()) {
 		t.Fatal("desktop/build/appicon.png is stale; run `make desktop-icons`")
+	}
+}
+func assertIconColors(t *testing.T, label string, img image.Image) {
+	t.Helper()
+	b := img.Bounds()
+	blue, white, other := 0, 0, 0
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			r, g, bl, a := img.At(x, y).RGBA()
+			if a>>8 < 128 {
+				continue
+			}
+			r8, g8, b8 := int(r>>8), int(g>>8), int(bl>>8)
+			switch {
+			case absInt(r8-0x30) <= 70 && absInt(g8-0x6e) <= 70 && absInt(b8-0xff) <= 70:
+				blue++
+			case r8 > 200 && g8 > 200 && b8 > 200:
+				white++
+			default:
+				other++
+			}
+		}
+	}
+	total := blue + white + other
+	if total == 0 || other > total/3 {
+		t.Fatalf("%s: decoded pixels look like noise (blue=%d white=%d other=%d)", label, blue, white, other)
+	}
+}
+
+func absInt(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
+// macOS decodes ic04/ic05 through AppKit/iconutil; the old PNG payloads in
+// icp4/icp5 rendered as opaque colour noise at 16/32px. Run the native decoder
+// on macOS and verify the small icons decode to the expected rounded artwork.
+func TestMacOSNativeICNSDecode(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("iconutil native ICNS decoding requires macOS")
+	}
+	iconutil, err := exec.LookPath("iconutil")
+	if err != nil {
+		t.Skip("iconutil not found")
+	}
+	rawSrc, err := os.ReadFile(filepath.Join("..", "..", "assets", "icon-source.png"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err := png.Decode(bytes.NewReader(rawSrc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	icnsData, err := buildICNS(buildMaster(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	icnsPath := filepath.Join(dir, "icons.icns")
+	if err := os.WriteFile(icnsPath, icnsData, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	iconset := filepath.Join(dir, "test.iconset")
+	out, err := exec.Command(iconutil, "-c", "iconset", "-o", iconset, icnsPath).CombinedOutput()
+	if err != nil {
+		entries, _ := os.ReadDir(dir)
+		t.Fatalf("iconutil failed: %v\n%s\nfiles=%v", err, out, entries)
+	}
+	for _, tc := range []struct {
+		name string
+		size int
+	}{
+		{"icon_16x16.png", 16},
+		{"icon_32x32.png", 32},
+	} {
+		img, err := readPNG(filepath.Join(iconset, tc.name))
+		if err != nil {
+			entries, _ := os.ReadDir(iconset)
+			t.Fatalf("decode %s: %v (iconset files=%v)", tc.name, err, entries)
+		}
+		if img.Bounds().Dx() != tc.size || img.Bounds().Dy() != tc.size {
+			t.Fatalf("%s: size=%v", tc.name, img.Bounds())
+		}
+		assertRoundedTransparentEdges(t, "iconutil "+tc.name, img)
+		assertIconColors(t, "iconutil "+tc.name, img)
 	}
 }

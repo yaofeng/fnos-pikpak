@@ -117,10 +117,16 @@ func TestDesktopMacOSMetadataAndIcon(t *testing.T) {
 		t.Fatalf("icons.icns: total length %d != file size %d", got, len(raw))
 	}
 	text := string(raw)
-	for _, typ := range []string{"icp4", "ic07", "ic09"} {
+	for _, typ := range []string{"ic04", "ic05", "ic07", "ic09"} {
 		if !strings.Contains(text, typ) {
 			t.Errorf("icons.icns missing chunk %s", typ)
 		}
+	}
+	if strings.Contains(text, "icp4") || strings.Contains(text, "icp5") {
+		t.Error("icons.icns uses legacy PNG icp4/icp5 slots; macOS decodes 16/32px as raw ARGB (ic04/ic05)")
+	}
+	if !strings.Contains(text, "ARGB") {
+		t.Error("icons.icns is missing the raw ARGB payload for 16/32px chunks")
 	}
 }
 
