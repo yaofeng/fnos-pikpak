@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { ApiError, apiGet, basePath } from '../api'
+import { isDesktop } from '../desktop'
 import { getLang, makeT } from '../i18n'
 import { formatClock, guessMime, playPath } from '../player'
 import { reopenKey, shouldSkipReopen } from '../reopen'
@@ -147,7 +148,7 @@ export default function Player({
             <button type="button" onClick={toggleFullscreen}>
 {t('player.fullscreen')}
             </button>
-            {src && (
+            {src && !isDesktop() && (
               <a className="button" href={src} download={info?.name || name}>
 {t('common.download')}
               </a>

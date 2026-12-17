@@ -10,6 +10,8 @@ import FileGrid from '../components/FileGrid'
 import FileTable from '../components/FileTable'
 import ImageViewer from '../components/ImageViewer'
 import Player from '../components/Player'
+import ServerBrowser from '../components/ServerBrowser'
+import { pickerMode } from '../desktop'
 import {
   ChevronLeft,
   DownloadIcon,
@@ -94,6 +96,7 @@ export default function Files() {
   // viewing holds the image overlay's starting row and the rows it may cycle
   // through (the current filtered/sorted listing).
   const [viewing, setViewing] = useState<{ startId: string; items: FileItem[] } | null>(null)
+  const [uploadPickerOpen, setUploadPickerOpen] = useState(false)
 
   const reqId = useRef(0)
   // Folder keys with a refreshQuiet attempt in flight, so re-runs of the
@@ -466,18 +469,7 @@ export default function Files() {
     }
   }
 
-  async function uploadFiles() {
-    // Same guard shape as applyMove: the toolbar entry is disabled in merged
-    // view — this backstop keeps a stray invocation from uploading to a
-    // guessed account.
-    if (merged) return
-    let paths: string[] = []
-    if (hostAvailable()) {
-      paths = await pickFiles(t('files.pick_upload_files'))
-    } else {
-      const asked = askPath(t('files.ask_upload_file'))
-      if (asked) paths = [asked]
-    }
+  async function queueUploads(paths: string[]) {
     if (!paths.length) return
     setBusy(true)
     try {
@@ -491,6 +483,25 @@ export default function Files() {
     } finally {
       setBusy(false)
     }
+  }
+
+  async function uploadFiles() {
+    // Same guard shape as applyMove: the toolbar entry is disabled in merged
+    // view — this backstop keeps a stray invocation from uploading to a
+    // guessed account.
+    if (merged) return
+    if (pickerMode(hostAvailable()) === 'server') {
+      setUploadPickerOpen(true)
+      return
+    }
+    let paths: string[] = []
+    if (hostAvailable()) {
+      paths = await pickFiles(t('files.pick_upload_files'))
+    } else {
+      const asked = askPath(t('files.ask_upload_file'))
+      if (asked) paths = [asked]
+    }
+    await queueUploads(paths)
   }
 
   function handleDrop(destId: string | null) {
@@ -883,6 +894,18 @@ export default function Files() {
           name={playing.name}
           account={playing.account_id || accountId}
           onClose={() => setPlaying(null)}
+        />
+      )}
+
+      {uploadPickerOpen && (
+        <ServerBrowser
+          mode="files"
+          title={t('files.pick_upload_files')}
+          onClose={() => setUploadPickerOpen(false)}
+          onPick={(paths) => {
+            setUploadPickerOpen(false)
+            void queueUploads(paths)
+          }}
         />
       )}
 

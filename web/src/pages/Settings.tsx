@@ -25,6 +25,7 @@ import {
 } from '../settings'
 import { AccountSection } from '../components/AccountSection'
 import DesktopTokens from '../components/DesktopTokens'
+import ServerBrowser from '../components/ServerBrowser'
 import CacheManager from './CacheManager'
 import { reportCacheAlerts } from '../cacheAlerts'
 import {
@@ -33,6 +34,7 @@ import {
   desktopStatus,
   isDesktop,
   openUpdateDownload,
+  pickerMode,
   type ClientTokenInfo,
   type DesktopStatus,
   type UpdateResult,
@@ -256,6 +258,7 @@ export default function Settings() {
   const [userSettings, setUserSettings] = useState<SettingValues>({})
   const [folders, setFolders] = useState<Folder[]>([])
   const [diag, setDiag] = useState<Diag | null>(null)
+  const [dirPickerOpen, setDirPickerOpen] = useState(false)
   const [saving, setSaving] = useState('')
   const [backupBusy, setBackupBusy] = useState('')
   // Full (encrypted) export: the checkbox reveals the passphrase pair.
@@ -378,6 +381,10 @@ export default function Settings() {
   }
 
   async function chooseDownloadDir() {
+    if (pickerMode(hostAvailable()) === 'server') {
+      setDirPickerOpen(true)
+      return
+    }
     let dir = ''
     if (hostAvailable()) {
       const picked = await pickDirectory(t('settings.pick_dir_dialog'))
@@ -961,6 +968,18 @@ export default function Settings() {
           </table>
         )}
       </section>
+
+      {dirPickerOpen && (
+        <ServerBrowser
+          mode="dir"
+          title={t('settings.pick_dir_dialog')}
+          onClose={() => setDirPickerOpen(false)}
+          onPick={(paths) => {
+            setDirPickerOpen(false)
+            if (paths[0]) editUser('download_dir', paths[0])
+          }}
+        />
+      )}
     </>
   )
 }

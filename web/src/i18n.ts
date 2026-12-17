@@ -1132,6 +1132,19 @@ const messages: Record<string, Entry> = {
     'zh-CN': '桌面客户端不操作本机文件，缓存导出/导入请在飞牛网页端操作',
     en: 'The desktop client does not touch local files. Export/import the cache in the fnOS web UI.',
   },
+
+  // ---- 服务端路径浏览器 / Server path browser ----
+  'serverBrowser.close': { 'zh-CN': '关闭', en: 'Close' },
+  'serverBrowser.up': { 'zh-CN': '上一级', en: 'Up' },
+  'serverBrowser.roots': { 'zh-CN': '选择服务端目录', en: 'Choose a server folder' },
+  'serverBrowser.path_hint': {
+    'zh-CN': '点击根目录浏览服务端路径',
+    en: 'Pick a root folder to browse server paths',
+  },
+  'serverBrowser.loading': { 'zh-CN': '加载中…', en: 'Loading…' },
+  'serverBrowser.empty': { 'zh-CN': '当前目录为空', en: 'This folder is empty' },
+  'serverBrowser.pick_files': { 'zh-CN': '上传所选 ({n})', en: 'Upload selected ({n})' },
+  'serverBrowser.pick_dir': { 'zh-CN': '选择此目录', en: 'Use this folder' },
 }
 
 // errorMessages turns protocol error codes into copy. A code the table does not

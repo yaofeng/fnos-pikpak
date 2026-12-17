@@ -2542,3 +2542,46 @@ a.btn-icon {
   display: block;
   padding: 24px;
 }
+
+/* Server path browser used by the desktop client instead of host pickers. */
+.server-browser-modal {
+  width: min(640px, 100%);
+  max-height: 80vh;
+  overflow: auto;
+}
+
+.server-browser-modal h2 {
+  margin: 0;
+}
+
+.server-browser-roots {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 8px 0;
+}
+
+.server-browser-list {
+  list-style: none;
+  margin: 8px 0;
+  padding: 0;
+  max-height: 45vh;
+  overflow: auto;
+}
+
+.server-browser-list li {
+  padding: 4px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.server-browser-list label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.server-browser-actions {
+  justify-content: flex-end;
+  margin-top: 12px;
+}

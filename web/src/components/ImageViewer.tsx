@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ApiError, apiGet, apiGetQuiet, basePath } from '../api'
+import { isDesktop } from '../desktop'
 import type { FileItem } from '../files'
 import { getLang, makeT } from '../i18n'
 import { imageSourcePath, normalizeImageURLs, type ImageURLPayload, type ImageURLs } from '../imageSource'
@@ -156,27 +157,28 @@ export default function ImageViewer({
             {index + 1} / {images.length}
           </span>
         )}
-        {info ? (
-          <a
-            className="icon-btn"
-            href={`${basePath}${info.download_url}`}
-            download={info.name}
-            title={t('imageviewer.download')}
-            aria-label={t('imageviewer.download')}
-          >
-            <DownloadIcon />
-          </a>
-        ) : (
-          <button
-            type="button"
-            className="icon-btn"
-            disabled
-            title={t('imageviewer.download')}
-            aria-label={t('imageviewer.download')}
-          >
-            <DownloadIcon />
-          </button>
-        )}
+        {!isDesktop() &&
+          (info ? (
+            <a
+              className="icon-btn"
+              href={`${basePath}${info.download_url}`}
+              download={info.name}
+              title={t('imageviewer.download')}
+              aria-label={t('imageviewer.download')}
+            >
+              <DownloadIcon />
+            </a>
+          ) : (
+            <button
+              type="button"
+              className="icon-btn"
+              disabled
+              title={t('imageviewer.download')}
+              aria-label={t('imageviewer.download')}
+            >
+              <DownloadIcon />
+            </button>
+          ))}
         <button
           type="button"
           className="icon-btn"
