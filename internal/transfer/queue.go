@@ -393,6 +393,9 @@ func (q *Queue) downloader(uid int, job *store.DownloadJob) (*Downloader, error)
 	if q.NewDownloader != nil {
 		return q.NewDownloader(uid)
 	}
+	if q.Clients == nil {
+		return nil, errors.New("transfer: no client provider configured")
+	}
 	client, err := q.Clients(context.Background(), uid, job.AccountID)
 	if err != nil {
 		return nil, err
@@ -469,6 +472,9 @@ func (q *Queue) runUpload(parent context.Context, job store.UploadJob) {
 func (q *Queue) uploader(job store.UploadJob) (*Uploader, error) {
 	if q.NewUploader != nil {
 		return q.NewUploader(job.UID)
+	}
+	if q.Clients == nil {
+		return nil, errors.New("transfer: no client provider configured")
 	}
 	client, err := q.Clients(context.Background(), job.UID, job.AccountID)
 	if err != nil {

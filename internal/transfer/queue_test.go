@@ -69,10 +69,10 @@ func TestQueueDownloadsAndMarksDone(t *testing.T) {
 	defer srv.Close()
 
 	q, st, _ := newQueue(t)
-	job := queuedDownload(t, st, "j1", 10)
 	q.NewDownloader = func(int) (*Downloader, error) {
 		return &Downloader{Links: staticLink(srv.URL, 10)}, nil
 	}
+	job := queuedDownload(t, st, "j1", 10)
 	q.Notify()
 
 	waitFor(t, "download to finish", func() bool {
@@ -88,14 +88,14 @@ func TestQueueDownloadsAndMarksDone(t *testing.T) {
 func TestQueueSkipsPausedJobs(t *testing.T) {
 	var calls int32
 	q, st, _ := newQueue(t)
+	q.NewDownloader = func(int) (*Downloader, error) {
+		atomic.AddInt32(&calls, 1)
+		return &Downloader{Links: staticLink("http://127.0.0.1:1", 10)}, nil
+	}
 	job := queuedDownload(t, st, "j1", 10)
 	job.Status = "paused"
 	if err := st.PutDownloadJob(context.Background(), job); err != nil {
 		t.Fatal(err)
-	}
-	q.NewDownloader = func(int) (*Downloader, error) {
-		atomic.AddInt32(&calls, 1)
-		return &Downloader{Links: staticLink("http://127.0.0.1:1", 10)}, nil
 	}
 	q.Notify()
 	time.Sleep(150 * time.Millisecond)
@@ -119,11 +119,11 @@ func TestQueueRespectsGlobalConcurrency(t *testing.T) {
 	defer srv.Close()
 
 	q, st, _ := newQueue(t)
-	queuedDownload(t, st, "j1", 10)
-	queuedDownload(t, st, "j2", 10)
 	q.NewDownloader = func(int) (*Downloader, error) {
 		return &Downloader{Links: staticLink(srv.URL, 10)}, nil
 	}
+	queuedDownload(t, st, "j1", 10)
+	queuedDownload(t, st, "j2", 10)
 	q.Notify()
 
 	waitFor(t, "first transfer to start", func() bool { return atomic.LoadInt32(&started) == 1 })
@@ -142,12 +142,12 @@ func TestQueueRespectsGlobalConcurrency(t *testing.T) {
 
 func TestQueueMarksDownloadFailure(t *testing.T) {
 	q, st, _ := newQueue(t)
-	queuedDownload(t, st, "j1", 10)
 	q.NewDownloader = func(int) (*Downloader, error) {
 		return &Downloader{Links: LinkSourceFunc(func(context.Context, string) (Link, error) {
 			return Link{}, errors.New("upstream blew up")
 		})}, nil
 	}
+	queuedDownload(t, st, "j1", 10)
 	q.Notify()
 
 	waitFor(t, "failure", func() bool {
@@ -169,10 +169,10 @@ func TestQueuePauseKeepsPausedStatus(t *testing.T) {
 	defer close(block)
 
 	q, st, _ := newQueue(t)
-	job := queuedDownload(t, st, "j1", 10)
 	q.NewDownloader = func(int) (*Downloader, error) {
 		return &Downloader{Links: staticLink(srv.URL, 10)}, nil
 	}
+	job := queuedDownload(t, st, "j1", 10)
 	q.Notify()
 
 	waitFor(t, "running", func() bool {
@@ -198,6 +198,11 @@ func TestQueuePauseKeepsPausedStatus(t *testing.T) {
 
 func TestQueueUploadsAndAppliesSkipPolicy(t *testing.T) {
 	q, st, _ := newQueue(t)
+	q.NewUploader = func(int) (*Uploader, error) {
+		return &Uploader{Client: &fakeUploadClient{files: []pikpak.File{
+			{ID: "x1", Name: "a.mkv", Kind: "drive#file"},
+		}}}, nil
+	}
 	dir := t.TempDir()
 	path := filepath.Join(dir, "a.mkv")
 	if err := os.WriteFile(path, []byte("hello"), 0o644); err != nil {
@@ -212,12 +217,6 @@ func TestQueueUploadsAndAppliesSkipPolicy(t *testing.T) {
 	}
 	if err := st.SetUserSetting(context.Background(), 1000, "conflict", "skip"); err != nil {
 		t.Fatal(err)
-	}
-
-	q.NewUploader = func(int) (*Uploader, error) {
-		return &Uploader{Client: &fakeUploadClient{files: []pikpak.File{
-			{ID: "x1", Name: "a.mkv", Kind: "drive#file"},
-		}}}, nil
 	}
 	q.Notify()
 
@@ -653,10 +652,10 @@ func TestQueueRecordsShareDownloadOnSuccess(t *testing.T) {
 	defer srv.Close()
 
 	q, st, _ := newQueue(t)
-	job := queuedShareDownload(t, st, "j1", 10)
 	q.NewDownloader = func(int) (*Downloader, error) {
 		return &Downloader{Links: staticLink(srv.URL, 10)}, nil
 	}
+	job := queuedShareDownload(t, st, "j1", 10)
 	q.Notify()
 
 	waitFor(t, "download to finish", func() bool {
@@ -681,10 +680,10 @@ func TestQueueFailureDoesNotRecordShareDownload(t *testing.T) {
 	defer srv.Close()
 
 	q, st, _ := newQueue(t)
-	queuedShareDownload(t, st, "j1", 10)
 	q.NewDownloader = func(int) (*Downloader, error) {
 		return &Downloader{Links: staticLink(srv.URL, 10)}, nil
 	}
+	queuedShareDownload(t, st, "j1", 10)
 	q.Notify()
 
 	waitFor(t, "download to fail", func() bool {
@@ -700,6 +699,9 @@ func TestQueueFailureDoesNotRecordShareDownload(t *testing.T) {
 
 func TestQueuePauseDoesNotRecordShareDownload(t *testing.T) {
 	q, st, _ := newQueue(t)
+	q.NewDownloader = func(int) (*Downloader, error) {
+		return &Downloader{Links: staticLink("http://127.0.0.1:1", 10)}, nil
+	}
 	dir := t.TempDir()
 	job := store.DownloadJob{
 		ID: "j1", UID: 1000, FileID: "f-j1", FileName: "j1.bin",
@@ -708,9 +710,6 @@ func TestQueuePauseDoesNotRecordShareDownload(t *testing.T) {
 	}
 	if err := st.PutDownloadJob(context.Background(), job); err != nil {
 		t.Fatal(err)
-	}
-	q.NewDownloader = func(int) (*Downloader, error) {
-		return &Downloader{Links: staticLink("http://127.0.0.1:1", 10)}, nil
 	}
 	q.Notify()
 	time.Sleep(150 * time.Millisecond)
@@ -736,5 +735,27 @@ func TestQueueDeletedJobDoesNotRecordShareDownload(t *testing.T) {
 		[]store.ShareDownloadRef{{ShareID: "VO1", FileID: "sf-j1"}})
 	if err != nil || len(set) != 0 {
 		t.Fatalf("history written for a deleted job: %v err=%v", set, err)
+	}
+}
+
+// A queue with no client provider (or a provider configured after a job is
+// already visible) must fail the job cleanly rather than dereference a nil
+// function in the scheduler worker.
+func TestQueueWithoutClientProviderMarksDownloadFailed(t *testing.T) {
+	st := openQueueStore(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	q := &Queue{Store: st, MaxGlobal: 1, Tick: 20 * time.Millisecond}
+	q.Start(ctx)
+	queuedDownload(t, st, "j1", 10)
+	q.Notify()
+
+	waitFor(t, "job to fail without a provider", func() bool {
+		got, err := st.GetDownloadJob(context.Background(), 1000, "j1")
+		return err == nil && got.Status == "failed"
+	})
+	got, _ := st.GetDownloadJob(context.Background(), 1000, "j1")
+	if got.ErrorCode != "client_unavailable" {
+		t.Fatalf("job = %+v", got)
 	}
 }
