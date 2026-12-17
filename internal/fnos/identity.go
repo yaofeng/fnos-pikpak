@@ -28,6 +28,13 @@ func withIdentity(ctx context.Context, id Identity) context.Context {
 	return context.WithValue(ctx, identityKey{}, id)
 }
 
+// WithIdentityContext stores an already-authenticated identity in ctx. The CS
+// token middleware uses it so every handler reads the identity the same way
+// as on the gateway path.
+func WithIdentityContext(ctx context.Context, id Identity) context.Context {
+	return withIdentity(ctx, id)
+}
+
 // IdentityFrom returns the identity stored by the middleware.
 func IdentityFrom(ctx context.Context) (Identity, bool) {
 	id, ok := ctx.Value(identityKey{}).(Identity)

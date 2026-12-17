@@ -5,6 +5,7 @@ import { ChevronLeft, RefreshIcon, TrashIcon } from '../components/icons'
 import { dateText } from '../dates'
 import { formatSize } from '../files'
 import { getLang, makeT } from '../i18n'
+import { confirmAction } from '../dialog'
 import { reportCacheAlerts } from '../cacheAlerts'
 import {
   cacheUpdatedAt,
@@ -120,7 +121,7 @@ export default function CacheManager() {
 
   async function clear(item: CacheStatusItem) {
     const name = item.share_title || item.share_id
-    if (!window.confirm(t('cache.clear_one_confirm').replace('{name}', name))) return
+    if (!(await confirmAction(t('cache.clear_one_confirm').replace('{name}', name)))) return
     setBusy(item.share_id)
     try {
       await apiDelete(`share-cache?share_id=${encodeURIComponent(item.share_id)}`)
@@ -138,11 +139,11 @@ export default function CacheManager() {
 // unfavourited shares if the cache is over its size cap.
   async function cleanCold(current: CacheUsage) {
     if (
-      !window.confirm(
+      !(await confirmAction(
         t('cache.retention_confirm')
           .replace('{shares}', String(current.cold_shares))
           .replace('{cold}', formatSize(current.cold_bytes)),
-      )
+      ))
     ) {
       return
     }
@@ -174,7 +175,7 @@ export default function CacheManager() {
   async function cleanLegacy() {
     if (!legacy) return
     const size = formatSize(legacyCleanupBytes(legacy))
-    if (!window.confirm(t('cache.legacy_confirm').replace('{size}', size))) return
+    if (!(await confirmAction(t('cache.legacy_confirm').replace('{size}', size)))) return
     setBusy('legacy')
     try {
       const result = await apiPost<{ started?: boolean; freed_bytes?: number }>(

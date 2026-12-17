@@ -1,16 +1,8 @@
 import { filenameFromDisposition } from './backup'
+import { basePath } from './basePath'
+import { DESKTOP_AUTH_EVENT, isDesktop, isDesktopAuthError } from './desktop'
 import { errorText, getLang } from './i18n'
 import { notifyError } from './toast'
-
-const basePath = (() => {
-  // No window outside the browser (unit tests, prerendering): requests then
-  // resolve against the server root.
-  if (typeof window === 'undefined') return ''
-  const path = window.location.pathname
-    .replace(/\/index\.html$/, '')
-    .replace(/\/+$/, '')
-  return path
-})()
 
 // ApiError keeps the protocol facts (status, code, the server's own wording)
 // apart from the copy a person reads, so a translated message never hides what
@@ -36,6 +28,9 @@ function apiFailure(res: Response, body: any): ApiError {
   const raw: string =
     body?.error?.message ?? (typeof body?.error === 'string' ? body.error : res.statusText)
   const message = errorText(code, getLang()) ?? raw
+  if (isDesktop() && isDesktopAuthError(code) && typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(DESKTOP_AUTH_EVENT, { detail: { code, message } }))
+  }
   return new ApiError(res.status, code, message, `${res.status} ${code}: ${raw}`)
 }
 
@@ -144,4 +139,4 @@ export async function apiUploadJSON<T,>(path: string, text: string): Promise<T> 
   return body as T
 }
 
-export { basePath }
+export { basePath, DESKTOP_AUTH_EVENT }

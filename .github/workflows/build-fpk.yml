@@ -18,8 +18,11 @@ env:
 jobs:
   build:
     runs-on: ubuntu-latest
+    concurrency:
+      group: release-${{ github.ref_name }}
+      cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Resolve version from tag
         id: version
@@ -33,12 +36,12 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "Building PikPak $version"
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
           cache: true
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
           cache: npm
@@ -151,23 +154,41 @@ jobs:
           echo "包已签名：$pkg"
 
       - name: Upload package artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: pikpak-${{ steps.version.outputs.version }}-x86
           path: dist/pikpak-${{ steps.version.outputs.version }}-x86.fpk
           if-no-files-found: error
 
-      - name: Create GitHub release
-        uses: softprops/action-gh-release@v2
-        with:
-          name: PikPak ${{ steps.version.outputs.version }}
-          files: dist/pikpak-${{ steps.version.outputs.version }}-x86.fpk
-          generate_release_notes: true
-          body: |
-            PikPak for fnOS ${{ steps.version.outputs.version }} (x86 / linux-amd64).
+      - name: Write release notes section
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          SIGNED: ${{ secrets.FN_DEVELOPER_KEY != '' && secrets.FN_DEVELOPER_CERT != '' }}
+        run: |
+          set -euo pipefail
+          notes="$RUNNER_TEMP/fpk-release-notes.md"
+          {
+            echo '<!-- pikpak-fnos-fpk -->'
+            echo "PikPak for fnOS ${VERSION} (x86 / linux-amd64)."
+            echo ''
+            echo "安装：应用中心 → 手动安装 → 选择 \`pikpak-${VERSION}-x86.fpk\`。"
+            echo "详见 [\`docs/install.md\`](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/docs/install.md)。"
+            echo ''
+            echo "包内版本号：manifest \`version\` 与二进制 \`--version\` 均为 \`${VERSION}\`。"
+            if [[ "$SIGNED" == "true" ]]; then
+              echo '✅ 本包已用开发者证书签名。'
+            else
+              echo '⚠️ 本包未签名（仓库未配置 FN_DEVELOPER_KEY / FN_DEVELOPER_CERT），仅适合本地调试。'
+            fi
+          } > "$notes"
 
-            安装：应用中心 → 手动安装 → 选择 `pikpak-${{ steps.version.outputs.version }}-x86.fpk`。
-            详见 [`docs/install.md`](https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/docs/install.md)。
-
-            包内版本号：manifest `version` 与二进制 `--version` 均为 `${{ steps.version.outputs.version }}`。
-            ${{ secrets.FN_DEVELOPER_KEY == '' && '⚠️ 本包未签名（仓库未配置 FN_DEVELOPER_KEY / FN_DEVELOPER_CERT），仅适合本地调试。' || '✅ 本包已用开发者证书签名。' }}
+      - name: Publish GitHub release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          bash scripts/ci/release.sh ensure "$GITHUB_REF_NAME" "PikPak $VERSION" "$RUNNER_TEMP/fpk-release-notes.md" "<!-- pikpak-fnos-fpk -->"
+          bash scripts/ci/release.sh upload "$GITHUB_REF_NAME" "dist/pikpak-${VERSION}-x86.fpk"

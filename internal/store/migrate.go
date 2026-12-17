@@ -305,4 +305,21 @@ ALTER TABLE download_jobs ADD COLUMN source_share_file_id TEXT NOT NULL DEFAULT 
 ALTER TABLE download_jobs ADD COLUMN source_share_name TEXT NOT NULL DEFAULT '';
 ALTER TABLE download_jobs ADD COLUMN source_share_owner TEXT NOT NULL DEFAULT '';
 `,
+	`
+CREATE TABLE desktop_tokens (
+  id             TEXT PRIMARY KEY,          -- 16 hex 公开 id
+  uid            INTEGER NOT NULL,          -- 绑定的飞牛用户
+  name           TEXT NOT NULL,             -- 设备名（1~64 字符）
+  token_hash     TEXT NOT NULL UNIQUE,      -- SHA-256(明文 token) 的 hex
+  scope          TEXT NOT NULL DEFAULT 'full', -- full | readonly（预留）
+  created_at     TEXT NOT NULL,
+  expires_at     TEXT NOT NULL,
+  last_used_at   TEXT NOT NULL DEFAULT '',
+  last_used_ip   TEXT NOT NULL DEFAULT '',
+  last_used_ua   TEXT NOT NULL DEFAULT '',
+  revoked_at     TEXT NOT NULL DEFAULT '',
+  revoked_reason TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX idx_desktop_tokens_uid ON desktop_tokens(uid, created_at);
+`,
 }

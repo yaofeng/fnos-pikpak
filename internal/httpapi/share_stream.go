@@ -14,8 +14,8 @@ import (
 // registerShareStreamRoutes serves share media outside the identity
 // middleware: a <video> element cannot send the gateway header, so the signed
 // token is the identity. Download is the same bytes with an attachment header.
-func registerShareStreamRoutes(root *http.ServeMux, deps Deps) {
-	for _, prefix := range []string{"", gatewayPrefix} {
+func registerShareStreamRoutes(root *http.ServeMux, deps Deps, prefixes ...string) {
+	for _, prefix := range prefixes {
 		root.HandleFunc(prefix+"/api/share/stream/{share}/{file}", deps.shareMedia(false))
 		root.HandleFunc(prefix+"/api/share/download/{share}/{file}", deps.shareMedia(true))
 	}
@@ -39,6 +39,10 @@ func (deps Deps) shareMedia(attachment bool) http.HandlerFunc {
 		if err != nil || claims.ShareID == "" ||
 			claims.ShareID != r.PathValue("share") || claims.FileID != r.PathValue("file") {
 			writeError(w, http.StatusUnauthorized, "invalid_token", "播放链接无效")
+			return
+		}
+		if err := verifyDesktopStreamClaim(r.Context(), deps, claims, time.Now()); err != nil {
+			writeStreamTokenError(w, err)
 			return
 		}
 		passToken, _, ok := deps.ShareSessions.get(claims.UID, claims.AccountID, claims.ShareID, time.Now())

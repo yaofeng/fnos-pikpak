@@ -33,7 +33,7 @@ func registerPlayRoutes(mux *http.ServeMux, deps Deps) {
 		}
 		// The token names the account the file was found on, so the stream
 		// spends that account's session and no other's.
-		token, err := playtoken.Sign(deps.PlaySecret, id.UID, acct.ID, file.ID, playTokenTTL, time.Now())
+		token, err := signDriveStreamToken(r.Context(), deps, id.UID, acct.ID, file.ID, time.Now())
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "internal", "无法签发播放链接")
 			return
@@ -50,9 +50,10 @@ func registerPlayRoutes(mux *http.ServeMux, deps Deps) {
 
 // registerStreamRoutesPlay wires the stream endpoint outside the identity
 // middleware: a <video> element cannot add headers, so the signed token is the
-// only identity this route accepts.
-func registerStreamRoutesPlay(root *http.ServeMux, deps Deps) {
-	for _, prefix := range []string{"", gatewayPrefix} {
+// only identity this route accepts. Each prefix registers the same handler;
+// the gateway passes "", gatewayPrefix and the CS entry passes "".
+func registerStreamRoutesPlay(root *http.ServeMux, deps Deps, prefixes ...string) {
+	for _, prefix := range prefixes {
 		// Registered without a method so a stray POST gets 405 here instead of
 		// falling into the identity middleware and answering 401.
 		root.HandleFunc(prefix+"/api/stream/{id}", deps.streamFile)
@@ -80,6 +81,10 @@ func (deps Deps) streamFile(w http.ResponseWriter, r *http.Request) {
 	if claims.FileID != r.PathValue("id") || claims.ShareID != "" {
 		// A share token names a share as well; it must not open a drive file.
 		writeError(w, http.StatusUnauthorized, "invalid_token", "播放链接与文件不匹配")
+		return
+	}
+	if err := verifyDesktopStreamClaim(r.Context(), deps, claims, time.Now()); err != nil {
+		writeStreamTokenError(w, err)
 		return
 	}
 

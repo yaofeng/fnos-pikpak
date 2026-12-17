@@ -24,7 +24,14 @@ func registerVideoRoutes(mux *http.ServeMux, deps Deps) {
 			writeVideoError(w, err)
 			return
 		}
+		// The job runs in the background after this request is gone, so it
+		// must carry the desktop auth context forward to mint a bound stream
+		// token for the CS entry.
+		auth, hasDesktopAuth := desktopAuthFrom(r.Context())
 		jobID, started := deps.Videos.Start(id.UID, func(ctx context.Context) (videoPrepareResult, error) {
+			if hasDesktopAuth {
+				ctx = withDesktopAuth(ctx, auth)
+			}
 			return prepareVideo(ctx, deps, id.UID, req)
 		})
 		if !started {

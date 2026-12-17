@@ -139,6 +139,30 @@ export function dismiss(id: number) {
   if (toasts.length !== before) emit()
 }
 
+// Desktop auth failures arrive as error toasts that never auto-dismiss. Once
+// the user reconnects with a fresh token they are stale, so clear them while
+// leaving unrelated errors and the message history intact.
+const desktopAuthCodes = [
+  'token_required',
+  'invalid_token',
+  'token_expired',
+  'token_revoked',
+  'user_inactive',
+]
+
+function isDesktopAuthToast(t: Toast): boolean {
+  if (!t.detail) return false
+  return desktopAuthCodes.some((code) => t.detail!.includes(code))
+}
+
+export function clearAuthToasts() {
+  const next = toasts.filter((t) => !isDesktopAuthToast(t))
+  if (next.length !== toasts.length) {
+    toasts = next
+    emit()
+  }
+}
+
 export function resetToasts() {
   toasts = []
   history = []

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'vitest'
+import { afterEach, describe, expect, test, vi } from 'vitest'
 import { ApiError, apiGet, apiGetQuiet } from './api'
 import { getToasts, resetToasts } from './toast'
 
@@ -47,4 +47,24 @@ describe('ApiError', () => {
     expect(toasts).toHaveLength(1)
     expect(toasts[0].detail).toContain('upstream said no')
   })
+})
+
+test('dispatches the desktop auth event when the local proxy reports a dead token', async () => {
+  const events: Event[] = []
+  vi.stubGlobal('window', {
+    __PIKPAK_DESKTOP__: true,
+    location: { pathname: '/p/abc/' },
+    dispatchEvent: (e: Event) => {
+      events.push(e)
+      return true
+    },
+  })
+  try {
+    stubFetch(401, JSON.stringify({ error: { code: 'invalid_token', message: 'bad' } }))
+    await apiGet('me').catch(() => undefined)
+    expect(events).toHaveLength(1)
+    expect((events[0] as CustomEvent).detail.code).toBe('invalid_token')
+  } finally {
+    vi.unstubAllGlobals()
+  }
 })

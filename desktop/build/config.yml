@@ -1,0 +1,27 @@
+version: '3'
+
+info:
+  companyName: "YaoFeng"
+  productName: "PikPak"
+  productIdentifier: "top.hypnos.pikpak"
+  description: "PikPak desktop client"
+  copyright: "(c) 2026, YaoFeng"
+  comments: "PikPak 文件管理、离线下载与在线播放桌面客户端"
+  version: "2.8.0"
+
+dev_mode:
+  root_path: .
+  log_level: warn
+  debounce: 1000
+  ignore:
+    dir:
+      - .git
+      - internal/webui/dist
+      - bin
+    file:
+      - .DS_Store
+      - .gitignore
+      - .gitkeep
+    watched_extension:
+      - "*.go"
+    git_ignore: true

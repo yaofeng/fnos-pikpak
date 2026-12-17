@@ -24,10 +24,25 @@ import {
   type SettingValues,
 } from '../settings'
 import { AccountSection } from '../components/AccountSection'
+import DesktopTokens from '../components/DesktopTokens'
+import ServerBrowser from '../components/ServerBrowser'
 import CacheManager from './CacheManager'
 import { reportCacheAlerts } from '../cacheAlerts'
+import {
+  checkForUpdate,
+  desktopDisconnect,
+  desktopStatus,
+  isDesktop,
+  openUpdateDownload,
+  pickerMode,
+  type ClientTokenInfo,
+  type DesktopStatus,
+  type UpdateResult,
+} from '../desktop'
+import { tokenState } from '../desktopTokens'
 import { errorText, getLang, makeT } from '../i18n'
 import { notify, notifyError } from '../toast'
+import { confirmAction } from '../dialog'
 
 type Me = { uid: number; bound: boolean; display_name: string }
 
@@ -93,6 +108,138 @@ const searchScopeOptions = [
   { value: 'all', key: 'settings.scope_all' },
 ]
 
+type DesktopSelf = ClientTokenInfo & { server_version?: string }
+
+// DesktopSettingsCard replaces the token manager in desktop mode: it shows the
+// active connection, the client version, manual update checks and disconnect.
+function DesktopSettingsCard() {
+  const lang = getLang()
+  const t = makeT(lang)
+  const [status, setStatus] = useState<DesktopStatus | null>(null)
+  const [self, setSelf] = useState<DesktopSelf | null>(null)
+  const [update, setUpdate] = useState<UpdateResult | null>(null)
+  const [busy, setBusy] = useState('')
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    let alive = true
+    Promise.all([desktopStatus(), apiGet<DesktopSelf>('desktop-token/self')])
+      .then(([st, info]) => {
+        if (!alive) return
+        setStatus(st)
+        setSelf(info)
+      })
+      .catch((err) => {
+        if (alive) setError(err instanceof Error ? err.message : String(err))
+      })
+    return () => {
+      alive = false
+    }
+  }, [])
+
+  async function check() {
+    setBusy('update')
+    setError('')
+    try {
+      setUpdate(await checkForUpdate())
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy('')
+    }
+  }
+
+  async function openDownload() {
+    try {
+      await openUpdateDownload()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  async function disconnect() {
+    if (!(await confirmAction(t('desktop.settings.disconnect_confirm')))) return
+    setBusy('disconnect')
+    setError('')
+    try {
+      await desktopDisconnect()
+      if (typeof window !== 'undefined') window.location.reload()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+      setBusy('')
+    }
+  }
+
+  const state = self ? tokenState(self.expires_at, new Date()) : null
+  const reason = update?.reason ?? ''
+  return (
+    <section className="card">
+      <div className="card-header">
+        <h2>{t('desktop.settings.title')}</h2>
+        <button type="button" disabled={busy !== ''} onClick={() => void disconnect()}>
+          {t('desktop.settings.disconnect')}
+        </button>
+      </div>
+      {error && <p className="error">{error}</p>}
+      <dl className="kv">
+        <dt>{t('desktop.settings.server')}</dt>
+        <dd className="mono">{status?.server_url || '—'}</dd>
+        <dt>{t('desktop.settings.client_version')}</dt>
+        <dd>{status?.client_version || '—'}</dd>
+        <dt>{t('desktop.settings.token_name')}</dt>
+        <dd>{self?.name || '—'}</dd>
+        <dt>{t('desktop.settings.token_expires')}</dt>
+        <dd>
+          {self ? dateText(self.expires_at) : '—'}
+          {state === 'expired' && (
+            <span className="tag tag-warn"> {t('desktop.settings.token_state_expired')}</span>
+          )}
+          {state === 'expiring' && (
+            <span className="tag tag-warn"> {t('desktop.settings.token_state_expiring')}</span>
+          )}
+          {state === 'active' && (
+            <span className="tag tag-pass"> {t('desktop.settings.token_state_active')}</span>
+          )}
+        </dd>
+      </dl>
+      {state && state !== 'active' && <p className="error">{t('desktop.settings.token_warn')}</p>}
+      <div className="actions">
+        <button type="button" disabled={busy !== ''} onClick={() => void check()}>
+          {busy === 'update' ? t('desktop.settings.checking') : t('desktop.settings.check_update')}
+        </button>
+        {update?.available && (
+          <button type="button" onClick={() => void openDownload()}>
+            {t('desktop.settings.open_download')}
+          </button>
+        )}
+      </div>
+      {update && (
+        <div className="desktop-update-result">
+          {update.available ? (
+            <>
+              <p>
+                {t('desktop.settings.update_available').replace(
+                  '{version}',
+                  update.latest ?? '',
+                )}
+              </p>
+              {update.notes && <p className="muted small">{update.notes}</p>}
+            </>
+          ) : reason === 'up_to_date' ? (
+            <p className="muted">{t('desktop.settings.up_to_date')}</p>
+          ) : reason === 'feed_not_configured' ? (
+            <p className="muted">{t('desktop.settings.feed_not_configured')}</p>
+          ) : (
+            <p className="muted">
+              {t('desktop.settings.update_failed').replace('{reason}', reason || 'unknown')}
+            </p>
+          )}
+        </div>
+      )}
+    </section>
+  )
+}
+
 function optionLabel(options: { value: string; key?: string; label?: string }[], value: string, t: (key: string) => string): string {
   for (const o of options) {
     if (o.value === value) return o.key ? t(o.key) : (o.label ?? value)
@@ -112,6 +259,7 @@ export default function Settings() {
   const [userSettings, setUserSettings] = useState<SettingValues>({})
   const [folders, setFolders] = useState<Folder[]>([])
   const [diag, setDiag] = useState<Diag | null>(null)
+  const [dirPickerOpen, setDirPickerOpen] = useState(false)
   const [saving, setSaving] = useState('')
   const [backupBusy, setBackupBusy] = useState('')
   // Full (encrypted) export: the checkbox reveals the passphrase pair.
@@ -234,6 +382,10 @@ export default function Settings() {
   }
 
   async function chooseDownloadDir() {
+    if (pickerMode(hostAvailable()) === 'server') {
+      setDirPickerOpen(true)
+      return
+    }
     let dir = ''
     if (hostAvailable()) {
       const picked = await pickDirectory(t('settings.pick_dir_dialog'))
@@ -614,48 +766,54 @@ export default function Settings() {
           <h2>{t('backup.title')}</h2>
         </div>
         <p className="muted">{t('backup.hint')}</p>
-        <label className="muted small">
-          <input type="checkbox" checked={fullBackup} onChange={(e) => setFullBackup(e.target.checked)} />
-          {t('backup.full_checkbox')}
-        </label>
-        {fullBackup && (
+        {isDesktop() ? (
+          <p className="muted small">{t('desktop.settings.backup_note')}</p>
+        ) : (
           <>
-            <label className="field">
-              <span>{t('backup.passphrase')}</span>
-              <input
-                type="password"
-                autoComplete="new-password"
-                value={pass}
-                onChange={(e) => setPass(e.target.value)}
-              />
+            <label className="muted small">
+              <input type="checkbox" checked={fullBackup} onChange={(e) => setFullBackup(e.target.checked)} />
+              {t('backup.full_checkbox')}
             </label>
-            <label className="field">
-              <span>{t('backup.passphrase_confirm')}</span>
+            {fullBackup && (
+              <>
+                <label className="field">
+                  <span>{t('backup.passphrase')}</span>
+                  <input
+                    type="password"
+                    autoComplete="new-password"
+                    value={pass}
+                    onChange={(e) => setPass(e.target.value)}
+                  />
+                </label>
+                <label className="field">
+                  <span>{t('backup.passphrase_confirm')}</span>
+                  <input
+                    type="password"
+                    autoComplete="new-password"
+                    value={pass2}
+                    onChange={(e) => setPass2(e.target.value)}
+                  />
+                </label>
+                <p className="muted small">{t('backup.full_warning')}</p>
+              </>
+            )}
+            <div className="actions">
+              <button type="button" disabled={backupBusy !== ''} onClick={() => void exportBackup()}>
+                {backupBusy === 'export' ? t('backup.exporting') : t('backup.export')}
+              </button>
+              <button type="button" disabled={backupBusy !== ''} onClick={() => backupFile.current?.click()}>
+                {backupBusy === 'restore' ? t('backup.restoring') : t('backup.restore')}
+              </button>
               <input
-                type="password"
-                autoComplete="new-password"
-                value={pass2}
-                onChange={(e) => setPass2(e.target.value)}
+                ref={backupFile}
+                type="file"
+                accept=".json,application/json"
+                style={{ display: 'none' }}
+                onChange={onBackupFilePicked}
               />
-            </label>
-            <p className="muted small">{t('backup.full_warning')}</p>
+            </div>
           </>
         )}
-        <div className="actions">
-          <button type="button" disabled={backupBusy !== ''} onClick={() => void exportBackup()}>
-            {backupBusy === 'export' ? t('backup.exporting') : t('backup.export')}
-          </button>
-          <button type="button" disabled={backupBusy !== ''} onClick={() => backupFile.current?.click()}>
-            {backupBusy === 'restore' ? t('backup.restoring') : t('backup.restore')}
-          </button>
-          <input
-            ref={backupFile}
-            type="file"
-            accept=".json,application/json"
-            style={{ display: 'none' }}
-            onChange={onBackupFilePicked}
-          />
-        </div>
         {pendingBackup && (
           <div className="pending-backup">
             <p className="muted">{t('backup.import_passphrase')}</p>
@@ -701,23 +859,28 @@ export default function Settings() {
           </p>
         )}
         <div className="actions">
-          <button type="button" disabled={cacheBusy !== ''} onClick={() => void exportCache()}>
-            {t('cache.export')}
-          </button>
-          <button type="button" disabled={cacheBusy !== ''} onClick={() => cacheFile.current?.click()}>
-            {t('cache.import')}
-          </button>
+          {!isDesktop() && (
+            <>
+              <button type="button" disabled={cacheBusy !== ''} onClick={() => void exportCache()}>
+                {t('cache.export')}
+              </button>
+              <button type="button" disabled={cacheBusy !== ''} onClick={() => cacheFile.current?.click()}>
+                {t('cache.import')}
+              </button>
+              <input
+                ref={cacheFile}
+                type="file"
+                accept="application/json,.json"
+                style={{ display: 'none' }}
+                onChange={onCacheFilePicked}
+              />
+            </>
+          )}
           <button type="button" disabled={cacheBusy !== ''} onClick={() => navigate('/settings/cache')}>
             {t('cache.manage')}
           </button>
-          <input
-            ref={cacheFile}
-            type="file"
-            accept="application/json,.json"
-            style={{ display: 'none' }}
-            onChange={onCacheFilePicked}
-          />
         </div>
+        {isDesktop() && <p className="muted small">{t('desktop.settings.cache_note')}</p>}
       </section>
 
       <section className="card">
@@ -739,6 +902,10 @@ export default function Settings() {
         )}
         <p className="muted small">{t('folders.hint')}</p>
       </section>
+
+      <DesktopTokens />
+
+      {isDesktop() && <DesktopSettingsCard />}
 
       <section className="card">
         <div className="card-header">
@@ -802,6 +969,18 @@ export default function Settings() {
           </table>
         )}
       </section>
+
+      {dirPickerOpen && (
+        <ServerBrowser
+          mode="dir"
+          title={t('settings.pick_dir_dialog')}
+          onClose={() => setDirPickerOpen(false)}
+          onPick={(paths) => {
+            setDirPickerOpen(false)
+            if (paths[0]) editUser('download_dir', paths[0])
+          }}
+        />
+      )}
     </>
   )
 }

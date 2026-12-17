@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"fnos-pikpak/internal/pikpak"
-	"fnos-pikpak/internal/playtoken"
 	"fnos-pikpak/internal/probe"
 	"fnos-pikpak/internal/store"
 )
@@ -353,7 +352,7 @@ func recordShareFileCopy(ctx context.Context, deps Deps, uid int, shareID, fileI
 // when 设置 says IINA, adds the file's own CDN link so the external player
 // never goes through the proxy.
 func finishedVideoResult(ctx context.Context, deps Deps, client *pikpak.Client, uid int, accountID string, file pikpak.File) (videoPrepareResult, error) {
-	out, err := signVideoResult(deps, uid, accountID, file)
+	out, err := signVideoResult(ctx, deps, uid, accountID, file)
 	if err != nil {
 		return videoPrepareResult{}, err
 	}
@@ -390,7 +389,7 @@ func previewShareVideo(ctx context.Context, deps Deps, uid int, req videoPrepare
 	if err != nil {
 		return videoPreviewResult{}, videoUpstreamMessage(err)
 	}
-	token, err := playtoken.SignShare(deps.PlaySecret, uid, acctID, source.shareID, source.fileID, playTokenTTL, time.Now())
+	token, err := signShareStreamToken(ctx, deps, uid, acctID, source.shareID, source.fileID, time.Now())
 	if err != nil {
 		return videoPreviewResult{}, err
 	}
@@ -652,8 +651,8 @@ func waitTask(ctx context.Context, client *pikpak.Client, taskID string) (pikpak
 
 // signVideoResult signs the proxy URL under the copy's own account: the
 // stream endpoint then spends exactly that account's session.
-func signVideoResult(deps Deps, uid int, accountID string, file pikpak.File) (videoPrepareResult, error) {
-	token, err := playtoken.Sign(deps.PlaySecret, uid, accountID, file.ID, playTokenTTL, time.Now())
+func signVideoResult(ctx context.Context, deps Deps, uid int, accountID string, file pikpak.File) (videoPrepareResult, error) {
+	token, err := signDriveStreamToken(ctx, deps, uid, accountID, file.ID, time.Now())
 	if err != nil {
 		return videoPrepareResult{}, err
 	}

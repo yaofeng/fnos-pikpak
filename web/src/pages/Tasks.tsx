@@ -14,6 +14,7 @@ import {
   type OfflineTask,
 } from '../tasks'
 import { notify, notifyError } from '../toast'
+import { confirmAction } from '../dialog'
 import { getLang, makeT } from '../i18n'
 
 type AccountError = { account_id: string; account_name?: string; error: string }
@@ -148,7 +149,7 @@ export default function Tasks() {
 
   async function remove(task: OfflineTask) {
     const extra = deleteFiles ? t('tasks.confirm_delete_extra') : ''
-    if (!window.confirm(t('tasks.confirm_delete').replace('{name}', taskTitle(task)).replace('{extra}', extra))) return
+    if (!(await confirmAction(t('tasks.confirm_delete').replace('{name}', taskTitle(task)).replace('{extra}', extra)))) return
     setBusy(`${task.id}:delete`)
     try {
       // groupByAccount keeps one request per owning account, each naming its
@@ -169,7 +170,7 @@ export default function Tasks() {
   }
 
   async function clearFinished() {
-    if (!window.confirm(t('tasks.confirm_clear'))) return
+    if (!(await confirmAction(t('tasks.confirm_clear')))) return
     setBusy('clear')
     try {
       // Same shape as the list: a concrete scope clears only that account's

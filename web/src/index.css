@@ -2493,3 +2493,118 @@ a.btn-icon {
   border-color: #12a150;
   background: #f2fbf6;
 }
+
+/* Settings → desktop tokens: the one-time token reveal and the name row. */
+.token-create {
+  margin-bottom: 12px;
+}
+
+.token-create input {
+  min-width: 240px;
+}
+
+.token-table {
+  margin-top: 8px;
+}
+
+.token-reveal h2 {
+  margin-top: 0;
+}
+
+.token-plaintext {
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  user-select: all;
+}
+
+/* Desktop client connect screen: a single centred card on a neutral page. */
+.desktop-connect {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: var(--bg);
+}
+
+.desktop-connect-card {
+  width: min(460px, 100%);
+  margin: 0;
+}
+
+.desktop-connect-card h2 {
+  margin-top: 0;
+}
+
+.desktop-loading {
+  display: block;
+  padding: 24px;
+}
+
+/* Server path browser used by the desktop client instead of host pickers. */
+.server-browser-modal {
+  width: min(640px, 100%);
+  max-height: 80vh;
+  overflow: auto;
+}
+
+.server-browser-modal h2 {
+  margin: 0;
+}
+
+.server-browser-roots {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 8px 0;
+}
+
+.server-browser-list {
+  list-style: none;
+  margin: 8px 0;
+  padding: 0;
+  max-height: 45vh;
+  overflow: auto;
+}
+
+.server-browser-list li {
+  padding: 4px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.server-browser-list label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.server-browser-actions {
+  justify-content: flex-end;
+  margin-top: 12px;
+}
+
+/* In-app confirm/prompt dialog used by the desktop WebView. */
+.dialog-modal {
+  width: min(420px, 100%);
+}
+
+.dialog-message {
+  margin: 0 0 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.dialog-input {
+  width: 100%;
+  box-sizing: border-box;
+  margin-bottom: 12px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+}

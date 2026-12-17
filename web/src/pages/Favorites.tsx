@@ -55,6 +55,7 @@ import {
 } from '../shares'
 import { getLang, makeT } from '../i18n'
 import { notify, notifyError } from '../toast'
+import { confirmAction, promptAction } from '../dialog'
 import { useFileSelection } from '../useFileSelection'
 import { waitForVideoJob } from '../videoPrepare'
 
@@ -362,7 +363,7 @@ export default function Favorites() {
   // Renaming is local only: it changes how this list shows the share, never
   // the share itself. An empty prompt restores the share's own title.
   async function rename(fav: ShareFavorite) {
-    const next = window.prompt(t('favorites.rename_prompt'), nameOf(fav))
+    const next = await promptAction(t('favorites.rename_prompt'), nameOf(fav))
     if (next === null) return
     setBusy(true)
     try {
@@ -382,7 +383,7 @@ export default function Favorites() {
       list.length === 1
         ? t('favorites.one_label').replace('{name}', nameOf(list[0]))
         : t('favorites.count_label').replace('{n}', String(list.length))
-    if (!window.confirm(t('favorites.confirm_remove').replace('{label}', label))) return
+    if (!(await confirmAction(t('favorites.confirm_remove').replace('{label}', label)))) return
     setBusy(true)
     try {
       for (const fav of list) await apiDelete(`share-favorites/${fav.id}`)

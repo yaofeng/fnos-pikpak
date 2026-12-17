@@ -5,6 +5,9 @@ import { AccountProvider, useAccounts } from './AccountContext'
 import { sumQuota } from './accounts'
 import Toaster from './components/Toaster'
 import MessageCenter from './components/MessageCenter'
+import DialogHost from './components/DialogHost'
+import DesktopGate from './components/DesktopGate'
+import { isDesktop } from './desktop'
 import { BookmarkIcon, FolderIcon, GearIcon, GlobeIcon, MagnetIcon, StarIcon, TransferIcon, TrashIcon, WrenchIcon } from './components/icons'
 import { detectLang, makeT, setLang, type Lang } from './i18n'
 import { activePath, KEEP_ALIVE_PATHS, nextVisited, pageKey, restoreScroll, saveScroll } from './keepAlive'
@@ -127,6 +130,15 @@ function keepAliveElement(page: string, currentId: string): ReactNode {
 // The provider sits above the shell so the sidebar, the banners and every
 // page read one account list.
 export default function App() {
+  if (isDesktop()) {
+    return (
+      <DesktopGate>
+        <AccountProvider>
+          <Shell />
+        </AccountProvider>
+      </DesktopGate>
+    )
+  }
   return (
     <AccountProvider>
       <Shell />
@@ -457,6 +469,7 @@ function Shell() {
         </main>
 
         <Toaster />
+        <DialogHost />
 
       </div>
     </div>
