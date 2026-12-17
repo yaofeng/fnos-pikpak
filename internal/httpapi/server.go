@@ -151,6 +151,7 @@ func NewMux(deps Deps) *http.ServeMux {
 		registerVideoRoutes(inner, deps)
 	}
 	registerGatewayRoutes(inner)
+	registerDesktopTokenRoutes(inner, deps)
 	if deps.Debug {
 		registerStreamRoutes(inner)
 	}
