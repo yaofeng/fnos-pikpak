@@ -2518,3 +2518,27 @@ a.btn-icon {
   background: var(--bg);
   user-select: all;
 }
+
+/* Desktop client connect screen: a single centred card on a neutral page. */
+.desktop-connect {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: var(--bg);
+}
+
+.desktop-connect-card {
+  width: min(460px, 100%);
+  margin: 0;
+}
+
+.desktop-connect-card h2 {
+  margin-top: 0;
+}
+
+.desktop-loading {
+  display: block;
+  padding: 24px;
+}

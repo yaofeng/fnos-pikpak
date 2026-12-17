@@ -1071,6 +1071,67 @@ const messages: Record<string, Entry> = {
     en: 'Revoking blocks this device immediately. Continue?',
   },
   'settings.desktop_tokens.last_used_none': { 'zh-CN': '从未使用', en: 'Never used' },
+
+  // ---- 桌面客户端连接 / Desktop connect ----
+  'desktop.connect.title': { 'zh-CN': '连接 PikPak 服务器', en: 'Connect to PikPak server' },
+  'desktop.connect.hint': {
+    'zh-CN': '输入飞牛 NAS 上 PikPak 服务端的地址，以及飞牛网页「设置 → 桌面客户端」中生成的设备令牌。',
+    en: 'Enter the PikPak server address on your fnOS NAS and a device token created under Settings → Desktop clients in the fnOS web UI.',
+  },
+  'desktop.connect.server_label': { 'zh-CN': '服务器地址', en: 'Server address' },
+  'desktop.connect.token_label': { 'zh-CN': '设备令牌', en: 'Device token' },
+  'desktop.connect.submit': { 'zh-CN': '连接服务器', en: 'Connect' },
+  'desktop.connect.connecting': { 'zh-CN': '正在连接…', en: 'Connecting…' },
+  'desktop.connect.invalid_url': {
+    'zh-CN': '请输入以 http:// 或 https:// 开头的服务器地址',
+    en: 'Enter a server address starting with http:// or https://',
+  },
+  'desktop.connect.token_required': { 'zh-CN': '请输入设备令牌', en: 'Enter the device token' },
+  'desktop.gate.loading': { 'zh-CN': '正在连接…', en: 'Connecting…' },
+  'desktop.gate.auth_required': {
+    'zh-CN': '设备令牌已失效，请在飞牛网页端重新生成',
+    en: 'The device token is no longer valid. Create a new one in the fnOS web UI.',
+  },
+
+  // ---- 桌面客户端设置卡片 / Desktop settings card ----
+  'desktop.settings.title': { 'zh-CN': '桌面客户端', en: 'Desktop client' },
+  'desktop.settings.server': { 'zh-CN': '服务器地址', en: 'Server address' },
+  'desktop.settings.client_version': { 'zh-CN': '客户端版本', en: 'Client version' },
+  'desktop.settings.token_name': { 'zh-CN': '令牌名称', en: 'Token name' },
+  'desktop.settings.token_expires': { 'zh-CN': '令牌到期时间', en: 'Token expires' },
+  'desktop.settings.token_state_active': { 'zh-CN': '正常', en: 'Active' },
+  'desktop.settings.token_state_expiring': { 'zh-CN': '即将到期', en: 'Expiring soon' },
+  'desktop.settings.token_state_expired': { 'zh-CN': '已过期', en: 'Expired' },
+  'desktop.settings.token_warn': {
+    'zh-CN': '设备令牌已过期或即将过期，请在飞牛网页端重新生成令牌后再连接',
+    en: 'The device token is expired or expiring soon. Regenerate it in the fnOS web UI before reconnecting.',
+  },
+  'desktop.settings.check_update': { 'zh-CN': '检查更新', en: 'Check for updates' },
+  'desktop.settings.checking': { 'zh-CN': '检查中…', en: 'Checking…' },
+  'desktop.settings.up_to_date': { 'zh-CN': '已是最新版本', en: 'You are up to date' },
+  'desktop.settings.feed_not_configured': {
+    'zh-CN': '未配置更新源，请从 GitHub Releases 下载新版本',
+    en: 'Update feed is not configured. Download new versions from GitHub Releases.',
+  },
+  'desktop.settings.update_failed': {
+    'zh-CN': '检查更新失败：{reason}',
+    en: 'Update check failed: {reason}',
+  },
+  'desktop.settings.update_available': { 'zh-CN': '发现新版本 {version}', en: 'New version {version} available' },
+  'desktop.settings.open_download': { 'zh-CN': '打开下载页', en: 'Open download page' },
+  'desktop.settings.disconnect': { 'zh-CN': '断开连接', en: 'Disconnect' },
+  'desktop.settings.disconnect_confirm': {
+    'zh-CN': '断开后需要重新输入设备令牌才能连接，确定断开？',
+    en: 'You will need to enter the device token again to reconnect. Disconnect?',
+  },
+  'desktop.settings.backup_note': {
+    'zh-CN': '桌面客户端不操作本机文件，备份导出/导入请在飞牛网页端操作',
+    en: 'The desktop client does not touch local files. Export/import backups in the fnOS web UI.',
+  },
+  'desktop.settings.cache_note': {
+    'zh-CN': '桌面客户端不操作本机文件，缓存导出/导入请在飞牛网页端操作',
+    en: 'The desktop client does not touch local files. Export/import the cache in the fnOS web UI.',
+  },
 }
 
 // errorMessages turns protocol error codes into copy. A code the table does not
