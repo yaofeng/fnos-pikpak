@@ -2417,7 +2417,7 @@ git commit -m "feat(desktop): add signed manual update check and manifest signer
 - 顶层 `permissions: { contents: read }`；`env: WAILS_VERSION: '3.1.0'`（实现时用 `go list -m -versions github.com/wailsapp/wails/v3` 与 Wails 文档确认 CLI 模块路径/版本并固定）。
 - 每个 job 第一步解析版本：tag 事件取 `${GITHUB_REF_NAME#v}`，`workflow_dispatch` 取 `inputs.version`，用与 `build-fpk.yml` 相同正则 `^[0-9]+\.[0-9]+\.[0-9]+(-[0-9]+)?$` 校验；输出 `steps.version.outputs.version`。
 - Job `test`（ubuntu-latest）：checkout、setup-go（`go-version-file: go.mod`）、setup-node（node 22，缓存 `web/package-lock.json`）；`make web`；`cd web && npm test`；`go test ./...`；`cd desktop && go test ./internal/...`。
-- Job `desktop-macos`（macos-14）：
+- Job `desktop-macos`（macos-15）：
   - checkout、setup-go（`cache-dependency-path: go.sum` 可另加 `desktop/go.sum`）、setup-node；`make desktop-web`；
   - `go install github.com/wailsapp/wails/v3/cmd/wails3@v${{ env.WAILS_VERSION }}`（如路径不同按实际调整并写进 `desktop/README.md`）；
   - 构建（`wails3 build` 或项目 Task 配置），注入 `-X fnos-pikpak/desktop/internal/version.Version=$VERSION` 与更新配置 `-X .../update.FeedURL=https://github.com/${{ github.repository }}/releases/latest/download/latest.json`（公钥仅在配置 secret 时注入 hex）；

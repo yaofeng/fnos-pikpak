@@ -76,6 +76,9 @@ func TestWorkflowHardeningAndReleaseProtection(t *testing.T) {
 	if !strings.Contains(desktop, "pikpak-desktop-assets") || !strings.Contains(fpk, "pikpak-fnos-fpk") {
 		t.Error("workflows must carry distinct release notes markers")
 	}
+	if strings.Contains(desktop, "macos-14") || !strings.Contains(desktop, "runs-on: macos-15") {
+		t.Error("build-desktop.yml: GitHub retired macos-14; desktop-macos must use a supported runner label (macos-15)")
+	}
 	for _, want := range []string{
 		"MACOSX_DEPLOYMENT_TARGET=13.0",
 		`CGO_CFLAGS="-mmacosx-version-min=13.0"`,
