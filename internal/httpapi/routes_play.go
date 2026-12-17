@@ -33,7 +33,7 @@ func registerPlayRoutes(mux *http.ServeMux, deps Deps) {
 		}
 		// The token names the account the file was found on, so the stream
 		// spends that account's session and no other's.
-		token, err := playtoken.Sign(deps.PlaySecret, id.UID, acct.ID, file.ID, playTokenTTL, time.Now())
+		token, err := signDriveStreamToken(r.Context(), deps, id.UID, acct.ID, file.ID, time.Now())
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "internal", "无法签发播放链接")
 			return
@@ -81,6 +81,10 @@ func (deps Deps) streamFile(w http.ResponseWriter, r *http.Request) {
 	if claims.FileID != r.PathValue("id") || claims.ShareID != "" {
 		// A share token names a share as well; it must not open a drive file.
 		writeError(w, http.StatusUnauthorized, "invalid_token", "播放链接与文件不匹配")
+		return
+	}
+	if err := verifyDesktopStreamClaim(r.Context(), deps, claims, time.Now()); err != nil {
+		writeStreamTokenError(w, err)
 		return
 	}
 

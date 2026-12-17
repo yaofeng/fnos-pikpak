@@ -166,3 +166,41 @@ func TestSignRejectsEmptyAccount(t *testing.T) {
 		t.Fatalf("SignShare err = %v, want ErrEmptyAccount", err)
 	}
 }
+
+func TestSignDesktopVerifyRoundTrip(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	token, err := SignDesktop(secret, 1000, "acct-1", "f1", "tok1234567890abc", time.Hour, now)
+	if err != nil {
+		t.Fatalf("SignDesktop: %v", err)
+	}
+	claims, err := Verify(secret, token, now)
+	if err != nil || claims.TokenID != "tok1234567890abc" || claims.FileID != "f1" {
+		t.Fatalf("claims=%+v err=%v", claims, err)
+	}
+	shareToken, err := SignShareDesktop(secret, 1000, "acct-1", "VO1", "sf1", "tok1234567890abc", time.Hour, now)
+	if err != nil {
+		t.Fatalf("SignShareDesktop: %v", err)
+	}
+	claims, err = Verify(secret, shareToken, now)
+	if err != nil || claims.TokenID != "tok1234567890abc" || claims.ShareID != "VO1" {
+		t.Fatalf("share claims=%+v err=%v", claims, err)
+	}
+}
+
+func TestSignDesktopRejectsEmptyTokenID(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	if _, err := SignDesktop(secret, 1000, "acct-1", "f1", "", time.Hour, now); !errors.Is(err, ErrEmptyToken) {
+		t.Fatalf("err=%v", err)
+	}
+	if _, err := SignShareDesktop(secret, 1000, "acct-1", "VO1", "sf1", "", time.Hour, now); !errors.Is(err, ErrEmptyToken) {
+		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestVerifyRejectsLegacyShareFiveSegment(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	token := signedToken(secret, "s|1000|acct-1|VO1|9999999999")
+	if _, err := Verify(secret, token, now); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("err=%v", err)
+	}
+}

@@ -14,7 +14,6 @@ import (
 
 	"fnos-pikpak/internal/fnos"
 	"fnos-pikpak/internal/pikpak"
-	"fnos-pikpak/internal/playtoken"
 	"fnos-pikpak/internal/probe"
 	"fnos-pikpak/internal/store"
 )
@@ -261,7 +260,7 @@ func registerShareRoutes(mux *http.ServeMux, deps Deps) {
 			return
 		}
 		now := time.Now()
-		t, err := playtoken.SignShare(deps.PlaySecret, id.UID, acct.ID, shareID, fileID, playTokenTTL, now)
+		t, err := signShareStreamToken(r.Context(), deps, id.UID, acct.ID, shareID, fileID, now)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "internal", "无法签发播放链接")
 			return
