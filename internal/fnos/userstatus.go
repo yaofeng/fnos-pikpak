@@ -1,6 +1,9 @@
 package fnos
 
-import "context"
+import (
+	"context"
+	"errors"
+)
 
 // UserState is what the CS entry asks fnOS about the user a desktop token is
 // bound to. Exists is false when fnOS has no record of the uid.
@@ -13,16 +16,25 @@ type UserState struct {
 //
 // The fnOS Open API does not expose a user-status capability or a trim.user.*
 // scope (calling trim.user.getUserInfo is rejected with HTTP 403 Forbidden /
-// code 200003). The documented per-user capability
-// trim.file.getUserAccessibleFolders (scope trim.file.userAccess) is therefore
-// the probe: a successful response means fnOS knows the uid and accepts the
-// app's user scope. Errors are returned to the caller so the CS middleware
-// fails closed with user_status_unavailable rather than claiming the user is
-// disabled. If fnOS later exposes an explicit disabled state, map it to
+// code 200003), and there is no documented reliable signal that distinguishes
+// a disabled user from an active user with no granted folders. The documented
+// per-user capability trim.file.getUserAccessibleFolders (scope
+// trim.file.userAccess) is therefore the probe: only a well-formed success
+// response containing a paths array (an empty array is valid for a user with
+// no granted folders) means fnOS accepts the uid and the app's user scope.
+// Missing or malformed data is returned as an error so the CS middleware fails
+// closed with user_status_unavailable instead of treating it as active. If
+// fnOS later exposes an explicit disabled state or error code, map it to
 // Disabled here; only this adapter needs to change.
 func (c *Client) GetUserState(ctx context.Context, uid int) (UserState, error) {
-	if _, err := c.GetUserAccessibleFolders(ctx, uid); err != nil {
+	var out struct {
+		Paths *[]string `json:"paths"`
+	}
+	if err := c.Call(ctx, "trim.file.getUserAccessibleFolders", map[string]any{"uid": uid}, &out); err != nil {
 		return UserState{}, err
+	}
+	if out.Paths == nil {
+		return UserState{}, errors.New("fnos: trim.file.getUserAccessibleFolders: response missing paths array")
 	}
 	return UserState{Exists: true}, nil
 }

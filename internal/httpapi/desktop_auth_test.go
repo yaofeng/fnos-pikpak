@@ -356,3 +356,43 @@ func TestDesktopMuxLogsAuthFailures(t *testing.T) {
 		t.Fatalf("success not logged with route: %s", buf.String())
 	}
 }
+
+// A client that disconnects while the fnOS status probe is in flight must not
+// poison the 5-minute cache: the next request retries the gateway immediately.
+func TestDesktopMuxImmediateRetryAfterCanceledStatusCheck(t *testing.T) {
+	deps, _ := newAuthTestDeps(t, "http://127.0.0.1:1")
+	plain := "pkdt_aaaaaaaaaaaaaaaa_testtoken"
+	createDesktopTokenForTest(t, deps, 1000, "aaaaaaaaaaaaaaaa", plain, time.Now().Add(time.Hour))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	calls := 0
+	deps.UserStatus = NewCachedUserStatus(func(fctx context.Context, uid int) (bool, error) {
+		calls++
+		if calls == 1 {
+			cancel()
+			<-fctx.Done()
+			return false, fctx.Err()
+		}
+		return true, nil
+	}, 5*time.Minute, time.Now)
+	h := NewDesktopMux(deps)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/me", nil).WithContext(ctx)
+	req.Header.Set("Authorization", "Bearer "+plain)
+	req.Header.Set(cscontract.HeaderClientVersion, "2.8.0")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("canceled status=%d body=%s", rec.Code, rec.Body)
+	}
+	assertErrorCode(t, rec, cscontract.CodeUserStatusUnavailable)
+
+	rec = desktopReq(h, http.MethodGet, "/api/me", plain, "2.8.0")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("immediate retry status=%d body=%s", rec.Code, rec.Body)
+	}
+	if calls != 2 {
+		t.Fatalf("status probe calls=%d, want immediate retry (2)", calls)
+	}
+}

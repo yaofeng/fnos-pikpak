@@ -25,7 +25,7 @@ YaoFeng 在需求对齐中确认了以下关键决策，其余项按第二轮分
 | 13 | 签名 | 不需要签名证书；桌面产物为未签名测试包（macOS 仅为 arm64 可运行做 ad-hoc 签名），发布说明明确告知 |
 | 14 | 应用标识 | Bundle ID `top.hypnos.pikpak`，应用名 `PikPak` |
 | 15 | 更新 | 手动「检查更新」+ 用户确认；Ed25519 签名 manifest（`latest.json` + `latest.json.sig`）；更新源地址与公钥通过构建注入，未配置时界面明确提示；下载由用户在浏览器完成（v1 不做应用内自替换安装） |
-| 16 | 用户状态 | token 请求时校验飞牛用户是否仍被 fnOS 接受（官方 Open API 无用户状态能力，使用文档化的 `trim.file.getUserAccessibleFolders` 探测），5 分钟缓存 fail closed：明确停用返回 403 `user_inactive`，状态查询失败返回 503 `user_status_unavailable`。fnOS 侧封装在 `internal/fnos/userstatus.go`，后续获得明确停用信号只改该适配文件 |
+| 16 | 用户状态 | token 请求时校验飞牛用户是否仍被 fnOS 接受（官方 Open API 无用户状态能力，使用文档化的 `trim.file.getUserAccessibleFolders` 探测；仅合法 `paths` 数组含空数组合法才视为 active，缺失/异常响应按查询失败处理；取消或超时请求不写入 5 分钟缓存，下一请求立即重试），fail closed：明确停用返回 403 `user_inactive`，状态查询失败返回 503 `user_status_unavailable`。官方 API 无可靠停用判据，真实停用行为待真机确认；fnOS 侧封装在 `internal/fnos/userstatus.go`，获得明确停用信号只改该适配文件 |
 | 17 | 单 profile | v1 单 active profile，切换服务器需重新输入 token；记录 token 创建/撤销/最后使用（时间、IP、UA），token 不进日志 |
 | 18 | 发布 | GitHub Releases；`build-fpk.yml` 保持现状；新增 `build-desktop.yml` 打包桌面端、生成 `SHA256SUMS`/SBOM/签名 manifest，上传 Release 资产 |
 
@@ -123,7 +123,7 @@ CREATE INDEX idx_desktop_tokens_uid ON desktop_tokens(uid, created_at);
   5. 注入 `fnos.WithIdentityContext(ctx, Identity{UID: uid})` 与桌面鉴权上下文 `{TokenID, UID, Scope}`；按节流更新 last_used（IP 取 `RemoteAddr`，默认不信任 `X-Forwarded-For`；UA 截断至 200 字符）。
   6. 请求日志使用既有 `withRequestLog`，只记录 method/route/status/uid/duration。
 - CS 入口忽略 `X-Trim-Userid`，不注册 `/api/gateway/*`、SPA、token 管理路由；不输出任何 CORS 头。
-- 用户状态检查：fnOS Open API 不提供用户状态能力或 `trim.user.*` scope（调用 `trim.user.getUserInfo` 会返回 403 Forbidden/200003），`internal/fnos/userstatus.go` 使用文档化的 `trim.file.getUserAccessibleFolders`（scope `trim.file.userAccess`）探测 uid 是否仍被 fnOS 接受：成功视为 active，错误原样返回以便中间件区分查询失败与真实停用。`httpapi.NewCachedUserStatus(fetch, 5*time.Minute, time.Now)` 缓存成功与失败结果；`FnOSUserStatus(nil)`（开发模式无 fnOS）返回 active。真实停用时 fnOS 的返回码/字段仍需真机确认，若获得明确停用信号仅修改该适配文件。
+- 用户状态检查：fnOS Open API 不提供用户状态能力或 `trim.user.*` scope（调用 `trim.user.getUserInfo` 会返回 403 Forbidden/200003），`internal/fnos/userstatus.go` 使用文档化的 `trim.file.getUserAccessibleFolders`（scope `trim.file.userAccess`）探测 uid 是否仍被 fnOS 接受：只接受包含 `paths` 数组的合法成功响应（空数组表示用户没有授权目录，同样视为 active）；缺失 `data`、`null`、`{}`、缺 `paths` 或类型错误均视为查询失败（fail closed），避免异常响应被误判为活跃。`httpapi.NewCachedUserStatus(fetch, 5*time.Minute, time.Now)` 缓存成功与网关失败结果，但请求上下文取消/超时产生的错误不写入缓存，下一请求立即重试。`FnOSUserStatus(nil)`（开发模式无 fnOS）返回 active。官方文档没有可靠的停用判据（目录查询成功且空列表与停用无法区分），真实停用用户行为需真机确认；若获得明确停用信号仅修改该适配文件。
 
 ### 3.5 版本协商
 

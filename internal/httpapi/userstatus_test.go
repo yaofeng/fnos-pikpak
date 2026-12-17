@@ -60,3 +60,54 @@ func TestFnOSUserStatusNilClientIsActive(t *testing.T) {
 		t.Fatalf("ok=%v err=%v", ok, err)
 	}
 }
+func TestCachedUserStatusDoesNotCacheCanceledRequestAndRetriesImmediately(t *testing.T) {
+	calls := 0
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	checker := NewCachedUserStatus(func(ctx context.Context, uid int) (bool, error) {
+		calls++
+		if calls == 1 {
+			select {
+			case <-ctx.Done():
+				return false, ctx.Err()
+			case <-time.After(time.Second):
+				return true, nil
+			}
+		}
+		return true, nil
+	}, 5*time.Minute, func() time.Time { return now })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if ok, err := checker.Active(ctx, 1000); ok || !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled active=%v err=%v", ok, err)
+	}
+	// The canceled probe must not be cached: the next request retries at once.
+	if ok, err := checker.Active(context.Background(), 1000); err != nil || !ok || calls != 2 {
+		t.Fatalf("retry active=%v err=%v calls=%d", ok, err, calls)
+	}
+	// The successful result is cached within the TTL.
+	if ok, err := checker.Active(context.Background(), 1000); err != nil || !ok || calls != 2 {
+		t.Fatalf("cached active=%v err=%v calls=%d", ok, err, calls)
+	}
+}
+
+func TestCachedUserStatusDoesNotCacheDeadlineExceeded(t *testing.T) {
+	calls := 0
+	checker := NewCachedUserStatus(func(ctx context.Context, uid int) (bool, error) {
+		calls++
+		if calls == 1 {
+			<-ctx.Done()
+			return false, ctx.Err()
+		}
+		return true, nil
+	}, 5*time.Minute, time.Now)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+	defer cancel()
+	if ok, err := checker.Active(ctx, 1000); ok || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("timeout active=%v err=%v", ok, err)
+	}
+	if ok, err := checker.Active(context.Background(), 1000); err != nil || !ok || calls != 2 {
+		t.Fatalf("retry active=%v err=%v calls=%d", ok, err, calls)
+	}
+}

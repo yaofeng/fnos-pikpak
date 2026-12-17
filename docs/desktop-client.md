@@ -148,7 +148,7 @@ pikpak.example.com {
 | `client_too_old` | 客户端版本低于服务端要求（`min_client_version`），升级桌面客户端 |
 | `server_too_old` | 飞牛应用未升级或端口不是 CS 入口（旧版本没有该入口），升级飞牛应用 |
 | `user_inactive` | 飞牛用户已停用或不存在（403）；恢复用户后重试 |
-| `user_status_unavailable` | 服务端暂时无法确认飞牛用户状态（503，fail closed；fnOS 网关不可用、权限或状态探测接口异常）；稍后重试并检查飞牛应用日志 |
+| `user_status_unavailable` | 服务端暂时无法确认飞牛用户状态（503，fail closed；fnOS 网关不可用、权限不足、响应缺失/异常等）；网关失败会缓存 5 分钟，客户端取消/超时的探测不缓存、下一请求立即重试；持续失败请检查飞牛应用日志 |
 | `fnos_unavailable` | 服务端未连上飞牛 Open API；确认应用运行在飞牛环境且权限正常 |
 | 视频拖动卡顿/频繁失败 | 反向代理缓冲了 Range 响应或超时过短：配置 `proxy_buffering off`、足够长的 `proxy_read_timeout`，并确认透传 `Range` 头 |
 | 桌面端选择路径时找不到「本机文件」 | 预期行为：桌面端使用服务端路径浏览器，上传/下载都针对飞牛目录 |
