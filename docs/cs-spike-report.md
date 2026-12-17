@@ -41,7 +41,7 @@
 
 ### 2.2 应用图标
 
-`tools/deskicon` 从 `assets/icon-source.png` 生成 `desktop/build/appicon.png` 与 `desktop/build/darwin/icons.icns`（PNG 编码的 `icp4/icp5/ic12/ic07/ic13/ic09` 分块）；`Info.plist` 设置 `CFBundleIconFile=icons`，workflow 将 `icons.icns` 复制到 `PikPak.app/Contents/Resources/icons.icns` 并校验文件存在。
+`tools/deskicon` 从 `assets/icon-source.png` 生成 `desktop/build/appicon.png`（1024×1024 主图）与 `desktop/build/darwin/icons.icns`（PNG 编码的 `icp4/icp5/ic12/ic07/ic13/ic09/ic10`，16–1024 多尺寸分块）。图标按 macOS 应用图标模板生成：1024 画布居中 824×824 超椭圆连续圆角形状、四周 100px 透明留白、四角透明、保留原图案与配色；每个尺寸在降采样后再次套用模板遮罩，保证小尺寸也没有直角底边。`Info.plist` 设置 `CFBundleIconFile=icons`，workflow 将 `icons.icns` 复制到 `PikPak.app/Contents/Resources/icons.icns` 并校验文件存在。`tools/deskicon` 测试逐尺寸校验四角/边缘透明与透明区域占比，并比对提交的 `icons.icns`/`appicon.png` 与生成结果一致。
 
 ## 3. 本环境已验证项
 

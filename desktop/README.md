@@ -11,7 +11,7 @@
 - `internal/localserver`：本地 HTTP 服务器（静态资源、`__client/*`、`/api/*` 反向代理、连接探测、更新检查）。
 - `internal/update`：Ed25519 签名的更新清单校验。
 - `internal/webui`：嵌入的前端构建产物（`make desktop-web` 生成）。
-- `build/`：Wails 应用元数据、macOS `Info.plist`（Bundle ID `top.hypnos.pikpak`，最低 macOS 13.0，允许本地网络）、`darwin/icons.icns`（`CFBundleIconFile=icons`）与应用图标源 `appicon.png`。
+- `build/`：Wails 应用元数据、macOS `Info.plist`（Bundle ID `top.hypnos.pikpak`，最低 macOS 13.0，允许本地网络）、`darwin/icons.icns`（`CFBundleIconFile=icons`，16–1024 多尺寸）与 `appicon.png`（1024×1024 macOS 模板主图）。
 - `tools/signmanifest`：CI 生成 `latest.json.sig`。
 
 ## 构建
@@ -53,7 +53,7 @@ GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -tags production -trimpath \
   -o build/bin/PikPak.exe .
 ```
 
-图标资源由 `make desktop-icons`（`tools/deskicon`）从 `assets/icon-source.png` 生成并提交（`build/appicon.png`、`build/darwin/icons.icns`）。
+图标资源由 `make desktop-icons`（`tools/deskicon`）从 `assets/icon-source.png` 生成并提交（`build/appicon.png`、`build/darwin/icons.icns`）。生成时按 macOS 应用图标模板处理：1024×1024 画布、居中 824×824 连续圆角（超椭圆）形状、四周 100px 透明留白、保留原图案与配色、四角透明；可用 `go run ./tools/deskicon -preview-dir <dir>` 生成浅色/深色背景预览。
 
 ## 测试
 
