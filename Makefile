@@ -13,7 +13,7 @@ else
 SIGN_ARGS := --key $(FN_KEY) --cert $(FN_CERT)
 endif
 
-.PHONY: build build-linux test genicon web dev set-version fpk release cache-bench
+.PHONY: build build-linux test genicon web desktop-web dev set-version fpk release cache-bench
 
 build:
 	$(GO) build -trimpath -ldflags "$(LDFLAGS)" -o dist/pikpak ./cmd/pikpak
@@ -43,6 +43,11 @@ web:
 	# Vite's own output; the rest is committed.
 	rm -rf internal/webdist/dist/assets
 	cd web && npm install --no-audit --no-fund && npm run build
+
+# Copy the built frontend into the desktop module for go:embed.
+desktop-web: web
+	rm -rf desktop/internal/webui/dist/assets desktop/internal/webui/dist/index.html
+	cp -R internal/webdist/dist/. desktop/internal/webui/dist/
 
 # Run the app on this machine instead of reinstalling the fpk on the NAS.
 # Data (bound accounts) lives in ./.data; the fnOS-only probes skip because

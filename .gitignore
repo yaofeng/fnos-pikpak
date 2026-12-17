@@ -9,3 +9,8 @@ web/node_modules/
 .superpowers/
 app/pikpak
 .data/
+desktop/internal/webui/dist/*
+!desktop/internal/webui/dist/.keep
+desktop/bin/
+desktop/build/bin/
+desktop/.cache/
