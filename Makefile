@@ -1,5 +1,6 @@
 GO ?= go
 VERSION ?= 2.7.1
+WAILS ?= wails3
 LDFLAGS := -s -w -X fnos-pikpak/internal/version.Version=$(VERSION)
 
 # Signing: fnpack needs a developer key/cert to produce an installable signed
@@ -13,7 +14,7 @@ else
 SIGN_ARGS := --key $(FN_KEY) --cert $(FN_CERT)
 endif
 
-.PHONY: build build-linux test genicon web desktop-web dev set-version fpk release cache-bench
+.PHONY: build build-linux test genicon web desktop-web desktop-build dev set-version fpk release cache-bench
 
 build:
 	$(GO) build -trimpath -ldflags "$(LDFLAGS)" -o dist/pikpak ./cmd/pikpak
@@ -48,6 +49,14 @@ web:
 desktop-web: web
 	rm -rf desktop/internal/webui/dist/assets desktop/internal/webui/dist/index.html
 	cp -R internal/webdist/dist/. desktop/internal/webui/dist/
+
+# Host-platform desktop build. macOS universal packaging and Windows x64
+# packaging live in .github/workflows/build-desktop.yml.
+desktop-build: desktop-web
+	mkdir -p desktop/build/bin
+	cd desktop && CGO_ENABLED=1 $(GO) build -tags production -trimpath \
+		-ldflags "-s -w -X fnos-pikpak/desktop/internal/version.Version=$(VERSION)" \
+		-o build/bin/PikPak .
 
 # Run the app on this machine instead of reinstalling the fpk on the NAS.
 # Data (bound accounts) lives in ./.data; the fnOS-only probes skip because
