@@ -12,6 +12,7 @@ import (
 	"os"
 	"time"
 
+	"fnos-pikpak/cscontract"
 	"fnos-pikpak/internal/fnos"
 	"fnos-pikpak/internal/pikpak"
 	"fnos-pikpak/internal/probe"
@@ -75,9 +76,11 @@ type Deps struct {
 	Logger *slog.Logger
 }
 
-// NewMux builds the API surface. Every /api route requires a gateway identity.
-func NewMux(deps Deps) *http.ServeMux {
-	inner := http.NewServeMux()
+// PrepareDeps fills in the default caches, secrets and checkers shared by the
+// gateway and CS entries. It is idempotent: callers may prepare once and pass
+// the same value to NewMux and NewDesktopMux so both entries share one
+// PlaySecret and one set of caches.
+func PrepareDeps(deps Deps) Deps {
 	if deps.Accounts == nil {
 		deps.Accounts = newAccountCache(defaultAccountTTL)
 	}
@@ -99,6 +102,9 @@ func NewMux(deps Deps) *http.ServeMux {
 	if deps.PathCache == nil {
 		deps.PathCache = newPathCache()
 	}
+	if deps.UserStatus == nil {
+		deps.UserStatus = NewCachedUserStatus(FnOSUserStatus(deps.Fnos), 5*time.Minute, time.Now)
+	}
 	// The directory queue starts with the API surface; its workers own all
 	// background share refreshes. Start is idempotent and a no-op when the
 	// cache database or the queue is switched off.
@@ -112,59 +118,79 @@ func NewMux(deps Deps) *http.ServeMux {
 		}
 		deps.PlaySecret = secret
 	}
+	return deps
+}
 
-	inner.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
+// registerCommonRoutes registers the business routes both entries share. It
+// leaves out the SPA, gateway routes, desktop token management and the debug
+// stream probe; each entry adds what it alone may serve.
+func registerCommonRoutes(mux *http.ServeMux, deps Deps) {
+	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
 		id, _ := fnos.IdentityFrom(r.Context())
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":      true,
-			"version": deps.Version,
-			"uid":     id.UID,
+			"ok":                 true,
+			"version":            deps.Version,
+			"uid":                id.UID,
+			"api_version":        cscontract.APIVersion,
+			"min_client_version": cscontract.MinClientVersion,
+			"capabilities": map[string]bool{
+				"desktop_tokens": true,
+				"desktop_stream": true,
+			},
 		})
 	})
 
-	inner.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "接口不存在")
 	})
 
 	if deps.Debug && deps.Probes != nil {
-		registerProbeRoutes(inner, deps, newReportStore())
+		registerProbeRoutes(mux, deps, newReportStore())
 	}
 	if deps.Debug && deps.Fnos != nil {
-		registerFSProbe(inner, deps)
+		registerFSProbe(mux, deps)
 	}
 	if deps.Store != nil {
 		// Copy any legacy share cache into pikpak-cache.db in the background
 		// and keep the favorite mirror reconciled. Startup only checks the
 		// cache schema, so this never delays serving.
 		deps.Store.StartCacheMaintenance(context.Background())
-		registerFSFolderRoutes(inner, deps)
-		registerShareCacheRoutes(inner, deps)
+		registerFSFolderRoutes(mux, deps)
+		registerShareCacheRoutes(mux, deps)
 	}
 	if deps.Sessions != nil {
-		registerAuthRoutes(inner, deps)
-		registerAccountRoutes(inner, deps)
-		registerAccountsRoute(inner, deps)
-		registerFileRoutes(inner, deps)
-		registerUploadRoutes(inner, deps)
-		registerTransferRoutes(inner, deps)
-		registerTaskRoutes(inner, deps)
-		registerShareRoutes(inner, deps)
-		registerThumbRoutes(inner, deps)
-		registerPlayRoutes(inner, deps)
-		registerVideoRoutes(inner, deps)
-	}
-	registerGatewayRoutes(inner)
-	registerDesktopTokenRoutes(inner, deps)
-	if deps.Debug {
-		registerStreamRoutes(inner)
+		registerAuthRoutes(mux, deps)
+		registerAccountRoutes(mux, deps)
+		registerAccountsRoute(mux, deps)
+		registerFileRoutes(mux, deps)
+		registerUploadRoutes(mux, deps)
+		registerTransferRoutes(mux, deps)
+		registerTaskRoutes(mux, deps)
+		registerShareRoutes(mux, deps)
+		registerThumbRoutes(mux, deps)
+		registerPlayRoutes(mux, deps)
+		registerVideoRoutes(mux, deps)
 	}
 	if deps.Store != nil {
-		registerSettingsRoutes(inner, deps)
-		registerVideoFavoriteRoutes(inner, deps)
-		registerDownloadHistoryRoutes(inner, deps)
-		registerBackupRoutes(inner, deps)
-		registerWebSearchRoutes(inner, deps)
-		registerDiagRoutes(inner, deps)
+		registerSettingsRoutes(mux, deps)
+		registerVideoFavoriteRoutes(mux, deps)
+		registerDownloadHistoryRoutes(mux, deps)
+		registerBackupRoutes(mux, deps)
+		registerWebSearchRoutes(mux, deps)
+		registerDiagRoutes(mux, deps)
+	}
+}
+
+// NewMux builds the gateway API surface. Every /api route requires a gateway
+// identity.
+func NewMux(deps Deps) *http.ServeMux {
+	deps = PrepareDeps(deps)
+	inner := http.NewServeMux()
+	registerCommonRoutes(inner, deps)
+	registerDesktopTokenRoutes(inner, deps)
+	registerGatewayRoutes(inner)
+	if deps.Debug {
+		registerStreamRoutes(inner)
 	}
 
 	inner.Handle("/", spaHandler())
@@ -178,8 +204,8 @@ func NewMux(deps Deps) *http.ServeMux {
 
 	// Streaming is authenticated by its signed token, not by the gateway
 	// header, because a <video> element cannot send one.
-	registerStreamRoutesPlay(root, deps)
-	registerShareStreamRoutes(root, deps)
+	registerStreamRoutesPlay(root, deps, "", gatewayPrefix)
+	registerShareStreamRoutes(root, deps, "", gatewayPrefix)
 
 	logger := deps.Logger
 	if logger == nil {
@@ -187,6 +213,24 @@ func NewMux(deps Deps) *http.ServeMux {
 	}
 	root.Handle("/", stripGatewayPrefix(gatewayPrefix, fnos.WithIdentity(deps.DevUID, withRequestLog(inner, logger))))
 	return root
+}
+
+// NewDesktopMux builds the CS (desktop) API surface: the same business routes
+// with Bearer-token authentication, version negotiation and user-status checks.
+// It never serves the SPA, gateway routes or token management.
+func NewDesktopMux(deps Deps) http.Handler {
+	deps = PrepareDeps(deps)
+	mux := http.NewServeMux()
+	registerCommonRoutes(mux, deps)
+	mux.HandleFunc("GET /api/desktop-token/self", deps.desktopTokenSelf)
+	registerStreamRoutesPlay(mux, deps, "")
+	registerShareStreamRoutes(mux, deps, "")
+
+	logger := deps.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return withDesktopToken(deps, withRequestLog(mux, logger))
 }
 
 // Start listens on a Unix socket with 0600 permissions and serves h.

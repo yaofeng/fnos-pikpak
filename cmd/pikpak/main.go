@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -37,9 +38,33 @@ func dataDir() string {
 	return "./.data"
 }
 
+// resolveCSListen decides where the desktop (CS) listener binds. Priority:
+// explicit --cs-listen, then PIKPAK_CS_LISTEN, then the default ":8788" in
+// fnOS socket mode. Development mode (--listen) disables the CS listener
+// unless an address is set explicitly. "off" or empty disables it.
+func resolveCSListen(csFlag, envVal, devListen string) string {
+	if flagVal := strings.TrimSpace(csFlag); flagVal != "" {
+		if strings.EqualFold(flagVal, "off") {
+			return ""
+		}
+		return flagVal
+	}
+	if env := strings.TrimSpace(envVal); env != "" {
+		if strings.EqualFold(env, "off") {
+			return ""
+		}
+		return env
+	}
+	if devListen != "" {
+		return ""
+	}
+	return ":8788"
+}
+
 func main() {
 	socket := flag.String("socket", defaultSocket(), "unix socket path to listen on")
 	listen := flag.String("listen", "", "development only: listen on a TCP address instead of the unix socket")
+	csListen := flag.String("cs-listen", "", "desktop (CS) HTTP listen address; default :8788 in fnOS socket mode; 'off' disables")
 	devUID := flag.Int("dev-uid", 0, "development only: identity to use when the gateway header is absent")
 	debug := flag.Bool("debug", false, "expose the probe/report endpoints and the Debug page")
 	showVersion := flag.Bool("version", false, "print version and exit")
@@ -134,7 +159,37 @@ func main() {
 		ShareCache: scheduler,
 	}
 	deps.DirGuard = dirGuard
+	deps = httpapi.PrepareDeps(deps)
 	handler := httpapi.NewMux(deps)
+
+	// The CS listener is fail-soft: a port conflict only logs an error and
+	// must never take the gateway Web UI down.
+	var csServer *http.Server
+	if csAddr := resolveCSListen(*csListen, os.Getenv("PIKPAK_CS_LISTEN"), *listen); csAddr != "" {
+		desktopHandler := httpapi.NewDesktopMux(deps)
+		ln, err := net.Listen("tcp", csAddr)
+		if err != nil {
+			slog.Error("cs listen failed", "addr", csAddr, "err", err)
+		} else {
+			csServer = &http.Server{
+				Handler:           desktopHandler,
+				ReadHeaderTimeout: 10 * time.Second,
+				IdleTimeout:       120 * time.Second,
+			}
+			go func() { _ = csServer.Serve(ln) }()
+			fmt.Printf("cs listening on %s\n", ln.Addr())
+		}
+	}
+	shutdownCS := func() {
+		if csServer == nil {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = csServer.Shutdown(ctx)
+		_ = csServer.Close()
+	}
+
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
 
@@ -151,6 +206,7 @@ func main() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(ctx)
+		shutdownCS()
 		return
 	}
 
@@ -162,4 +218,5 @@ func main() {
 	fmt.Printf("listening on %s\n", *socket)
 	<-signals
 	_ = stop()
+	shutdownCS()
 }

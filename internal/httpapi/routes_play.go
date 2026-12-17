@@ -50,9 +50,10 @@ func registerPlayRoutes(mux *http.ServeMux, deps Deps) {
 
 // registerStreamRoutesPlay wires the stream endpoint outside the identity
 // middleware: a <video> element cannot add headers, so the signed token is the
-// only identity this route accepts.
-func registerStreamRoutesPlay(root *http.ServeMux, deps Deps) {
-	for _, prefix := range []string{"", gatewayPrefix} {
+// only identity this route accepts. Each prefix registers the same handler;
+// the gateway passes "", gatewayPrefix and the CS entry passes "".
+func registerStreamRoutesPlay(root *http.ServeMux, deps Deps, prefixes ...string) {
+	for _, prefix := range prefixes {
 		// Registered without a method so a stray POST gets 405 here instead of
 		// falling into the identity middleware and answering 401.
 		root.HandleFunc(prefix+"/api/stream/{id}", deps.streamFile)
