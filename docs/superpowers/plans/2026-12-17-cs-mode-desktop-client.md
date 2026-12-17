@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- 平台：仅 macOS 11+（universal：arm64 + x64）与 Windows 10+（x64）；不做 Linux 桌面端与移动端。
+- 平台：仅 macOS 13+（universal：arm64 + x64；Go 1.27 工具链最低支持 macOS 13.0）与 Windows 10+（x64）；不做 Linux 桌面端与移动端。
 - 服务端 CS 入口默认 `:8788`（仅在 fnOS socket 模式；`--cs-listen` / `PIKPAK_CS_LISTEN` 覆盖，`off`/空禁用）。
 - CS 入口只认 `Authorization: Bearer <token>`；不读 `X-Trim-Userid`，不回退 `DevUID`，不输出 CORS 头，不注册 `/api/desktop-tokens*`、`/api/gateway/*`、SPA。
 - Token：`pkdt_<16hex>_<43char base64url>`；TTL 90 天；明文仅响应一次；库内只存 SHA-256 hex；scope 默认 `full`（预留只读）；只在网关身份的「设置」页管理；撤销立即生效。
@@ -2160,8 +2160,8 @@ git commit -m "feat(desktop): proxy API and video ranges with injected bearer to
 
 **Files:**
 - Create: `desktop/main.go`
-- Create: `desktop/build/config.yml`（Wails v3 应用元数据：名称 `PikPak`、Bundle ID `top.hypnos.pikpak`、macOS 最低 11.0）
-- Create: `desktop/build/darwin/Info.plist` 或由 Wails 模板生成的等价配置（包含 `NSAppTransportSecurity` → `NSAllowsLocalNetworking = true`、`LSMinimumSystemVersion = 11.0`、`CFBundleIdentifier = top.hypnos.pikpak`）
+- Create: `desktop/build/config.yml`（Wails v3 应用元数据：名称 `PikPak`、Bundle ID `top.hypnos.pikpak`、macOS 最低 13.0）
+- Create: `desktop/build/darwin/Info.plist` 或由 Wails 模板生成的等价配置（包含 `NSAppTransportSecurity` → `NSAllowsLocalNetworking = true`、`LSMinimumSystemVersion = 13.0`、`CFBundleIdentifier = top.hypnos.pikpak`）
 - Create: `desktop/build/appicon.png`（从 `assets/icon-source.png` 复制）
 - Create: `desktop/README.md`（构建与真机验证命令）
 - Modify: `Makefile`（新增 `desktop-build` 目标）、`.gitignore`
@@ -2182,7 +2182,7 @@ git commit -m "feat(desktop): proxy API and video ranges with injected bearer to
   - 创建主窗口：`Title: "PikPak"`、`Width: 1280`、`Height: 820`、`MinWidth: 960`、`MinHeight: 600`、初始 URL = `srv.URL()`。
   - `app.OnShutdown(func() { _ = srv.Close() })`，`app.Run()` 返回错误时 `log.Fatal`。
   - **兼容处理**：若 v3.1 窗口选项不接受外部 URL，则改为通过 `Assets.Options.Handler` 挂载 `srv.Handler()`，并把窗口初始路径设为 `srv.Prefix()`；无论哪种方式，必须满足 `window.location.pathname` 为 `/p/<prefix>/`（或 `/p/<prefix>/index.html`）。将实际采用的方式与版本写入 `docs/cs-spike-report.md`。
-- 构建配置：应用名 `PikPak`、Bundle ID `top.hypnos.pikpak`、版本由 ldflags `-X fnos-pikpak/desktop/internal/version.Version=<version>` 及 Wails 配置注入；macOS 最低 11.0；macOS 窗口允许本地网络（ATS `NSAllowsLocalNetworking`）；图标来自 `assets/icon-source.png`。
+- 构建配置：应用名 `PikPak`、Bundle ID `top.hypnos.pikpak`、版本由 ldflags `-X fnos-pikpak/desktop/internal/version.Version=<version>` 及 Wails 配置注入；macOS 最低 13.0；macOS 窗口允许本地网络（ATS `NSAllowsLocalNetworking`）；图标来自 `assets/icon-source.png`。
 - `Makefile` 增加：
   ```make
   WAILS ?= wails3
@@ -2195,7 +2195,7 @@ git commit -m "feat(desktop): proxy API and video ranges with injected bearer to
 按顺序执行（两平台都做；若当前环境缺某平台真机，先完成可构建平台并把另一平台标为阻塞交 Athena 安排，不得跳过）：
 
 1. 安装固定版本 Wails v3 CLI，`make desktop-web`，`cd desktop && go build ./internal/...` 单测通过；构建未签名应用。
-2. macOS：`lipo -archs` 确认 universal（x86_64 + arm64）；`defaults read`/`PlistBuddy` 确认 Bundle ID `top.hypnos.pikpak`、版本号、最低系统 11.0；`PikPak.app/Contents/MacOS/PikPak --version` 输出目标版本。ad-hoc 签名 `codesign --force --deep --sign - PikPak.app` 并 `codesign --verify --deep --strict` 通过。
+2. macOS：`lipo -archs` 确认 universal（x86_64 + arm64）；`defaults read`/`PlistBuddy` 确认 Bundle ID `top.hypnos.pikpak`、版本号、最低系统 13.0；`PikPak.app/Contents/MacOS/PikPak --version` 输出目标版本。ad-hoc 签名 `codesign --force --deep --sign - PikPak.app` 并 `codesign --verify --deep --strict` 通过。
 3. Windows：确认产物为 x64 PE，`go version -m PikPak.exe` 含 `GOARCH=amd64` 与注入版本；`--version`（若 GUI 子系统不输出，以 build info 为准）。
 4. 启动应用：首次显示连接界面（不是空窗口/白屏）；确认页面 URL 路径为 `/p/<32hex>/`。
 5. 连接一个满足 Task 5/6 的服务端（可用测试机或本机 `make dev` 方式启动的 CS 入口 + 测试 token）：连接成功进入文件页；浏览文件；打开视频并拖动进度条多次；服务端日志/代理观察可见 Range 请求（206）且带 `Authorization`，视频继续播放。
@@ -2421,7 +2421,7 @@ git commit -m "feat(desktop): add signed manual update check and manifest signer
   - checkout、setup-go（`cache-dependency-path: go.sum` 可另加 `desktop/go.sum`）、setup-node；`make desktop-web`；
   - `go install github.com/wailsapp/wails/v3/cmd/wails3@v${{ env.WAILS_VERSION }}`（如路径不同按实际调整并写进 `desktop/README.md`）；
   - 构建（`wails3 build` 或项目 Task 配置），注入 `-X fnos-pikpak/desktop/internal/version.Version=$VERSION` 与更新配置 `-X .../update.FeedURL=https://github.com/${{ github.repository }}/releases/latest/download/latest.json`（公钥仅在配置 secret 时注入 hex）；
-  - 打包：整理 `PikPak.app` 到临时目录（含 `Applications` 符号链接），`codesign --force --deep --sign - PikPak.app`，`codesign --verify --deep --strict PikPak.app`；校验 `lipo -archs` 含 `x86_64` 与 `arm64`；校验 Info.plist `CFBundleIdentifier=top.hypnos.pikpak`、`CFBundleShortVersionString=$VERSION`、`LSMinimumSystemVersion=11.0`；校验 `PikPak.app/Contents/MacOS/PikPak --version == $VERSION`；`hdiutil create -volname "PikPak" -srcfolder <stage> -ov -format UDZO dist/PikPak-${VERSION}-macOS-universal.dmg`；
+  - 打包：整理 `PikPak.app` 到临时目录（含 `Applications` 符号链接），`codesign --force --deep --sign - PikPak.app`，`codesign --verify --deep --strict PikPak.app`；校验 `lipo -archs` 含 `x86_64` 与 `arm64`；校验 Info.plist `CFBundleIdentifier=top.hypnos.pikpak`、`CFBundleShortVersionString=$VERSION`、`LSMinimumSystemVersion=13.0`；校验 `PikPak.app/Contents/MacOS/PikPak --version == $VERSION`；`hdiutil create -volname "PikPak" -srcfolder <stage> -ov -format UDZO dist/PikPak-${VERSION}-macOS-universal.dmg`；
   - `actions/upload-artifact@v4` 上传 `dist/PikPak-${VERSION}-macOS-universal.dmg`（`if-no-files-found: error`）。
 - Job `desktop-windows`（windows-latest）：
   - 同上准备 Go/Node/Wails CLI 与 `make desktop-web`；
@@ -2480,7 +2480,7 @@ git commit -m "ci: build and publish macOS and Windows desktop packages"
 - 服务端启用：默认 `:8788`、`--cs-listen`、`PIKPAK_CS_LISTEN`、`off` 禁用、日志 `cs listening on ...`、端口不可用时的 fail-soft 行为；原飞牛网页入口不变。
 - 反向代理 HTTPS 示例（Nginx/Caddy）：`proxy_pass http://127.0.0.1:8788`、保留 `Range`、关闭响应缓冲（`proxy_buffering off`）避免拖动卡顿、`X-Forwarded-For` 透传（说明当前 last_used_ip 默认记录直连地址）；客户端填 `https://` 地址。
 - Token 管理：网页「设置 → 桌面客户端」创建（明文一次）/重新生成/撤销；90 天到期与 14 天提醒；撤销对播放与请求的影响。
-- 客户端连接：macOS 11+ universal、Windows 10+ x64；首次输入服务器地址 + 令牌；切换服务器/断开；未签名包启动方法（macOS 右键打开或 `xattr -dr com.apple.quarantine /Applications/PikPak.app`，Windows SmartScreen「更多信息 → 仍要运行」）。
+- 客户端连接：macOS 13+ universal、Windows 10+ x64；首次输入服务器地址 + 令牌；切换服务器/断开；未签名包启动方法（macOS 右键打开或 `xattr -dr com.apple.quarantine /Applications/PikPak.app`，Windows SmartScreen「更多信息 → 仍要运行」）。
 - 桌面端功能边界：不操作本机文件、上传/下载目录使用服务端浏览器、隐藏的入口列表。
 - 手动更新：默认从 Releases 下载；配置更新密钥与 `UpdateFeedURL/PublicKeyHex` 后的「检查更新」流程与 manifest 格式。
 - 故障排查表：无法连接、`token_expired/revoked`、`client_too_old`、`server_too_old`、`user_inactive`、`fnos_unavailable`、反向代理缓冲导致 Range 异常。

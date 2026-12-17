@@ -20,7 +20,7 @@ YaoFeng 在需求对齐中确认了以下关键决策，其余项按第二轮分
 | 8 | 撤销语义 | 撤销立即拒绝新请求与后续视频分段；已提交到 NAS 的下载任务继续执行 |
 | 9 | 视频 Range | stream token 绑定桌面 token ID；桌面端 stream token TTL 1 小时（Web 保持 6 小时）；每次 Range 请求校验撤销/过期与绑定关系 |
 | 10 | 版本协商 | `/api/health`（及 `/api/desktop-token/self`）返回 `api_version`、`min_client_version`、`capabilities`；客户端带 `X-Client-Version`；不兼容时阻止业务并提示升级哪一端 |
-| 11 | 平台 | macOS 11+（universal：arm64 + x64）与 Windows 10+（x64）；不做 Linux 桌面端、不做移动端 |
+| 11 | 平台 | macOS 13+（universal：arm64 + x64；Go 1.27 工具链最低支持 macOS 13.0）与 Windows 10+（x64）；不做 Linux 桌面端、不做移动端 |
 | 12 | 客户端功能边界 | 不操作客户端本机：隐藏播放器本机「下载」链接、图片本机下载、备份导出/导入、缓存导出/导入；上传与下载目录改用服务端路径（`/api/fs/folders` + `/api/fs/list`）浏览器选择；下载仍走现有服务端队列写入飞牛目录 |
 | 13 | 签名 | 不需要签名证书；桌面产物为未签名测试包（macOS 仅为 arm64 可运行做 ad-hoc 签名），发布说明明确告知 |
 | 14 | 应用标识 | Bundle ID `top.hypnos.pikpak`，应用名 `PikPak` |
@@ -154,7 +154,7 @@ desktop/internal/webui                  go:embed dist（由 make desktop-web 从
 desktop/internal/localserver            本地 HTTP：静态资源、__client 端点、连接探测、反向代理
 desktop/internal/update                 Ed25519 manifest 校验、版本比较、检查更新
 desktop/tools/signmanifest              CI 生成 latest.json.sig
-desktop/build/                          Wails v3 打包配置（Bundle ID top.hypnos.pikpak、应用名 PikPak、macOS 11+、ATS 本地网络）
+desktop/build/                          Wails v3 打包配置（Bundle ID top.hypnos.pikpak、应用名 PikPak、macOS 13+、icons.icns、ATS 本地网络）
 ```
 
 ### 4.2 凭据与 profile
@@ -203,11 +203,11 @@ desktop/build/                          Wails v3 打包配置（Bundle ID top.hy
 ## 5. GitHub workflow 与发布
 
 - 保留 `build-fpk.yml`；新增 `build-desktop.yml`：
-  - 触发：`push.tags: ['[0-9]*', 'v[0-9]*']` 与 `workflow_dispatch.inputs.version`（x.y.z）。
-  - `test`（ubuntu）：前端构建 + `cd web && npm test` + `go test ./...` + `cd desktop && go test ./internal/...`。
-  - `desktop-macos`（macos-14）：安装 Wails v3 CLI（固定版本），构建 universal（arm64+x64），Bundle ID `top.hypnos.pikpak`、应用名 `PikPak`、最低 macOS 11.0、版本与 tag 一致；ad-hoc 签名并验证结构、架构、Info.plist、`--version`；产出 `PikPak-<version>-macOS-universal.dmg`。
-  - `desktop-windows`（windows-latest）：Wails v3 构建 `GOOS=windows GOARCH=amd64`；验证 build 信息中版本与 GOARCH；产出 `PikPak-<version>-Windows-x64.zip`（含 exe 与未签名说明）。
-  - `release`（仅 tag，`environment: release`，`contents: write`）：下载产物、生成 `SHA256SUMS`、SPDX JSON SBOM、按需生成 `latest.json` + `.sig`；用 `gh release view || gh release create` + `gh release upload --clobber` 挂到 Release，不覆盖 `build-fpk.yml` 写入的发布说明。
+  - 触发：`push.tags: ['[0-9]*', 'v[0-9]*']` 与 `workflow_dispatch.inputs.version`（x.y.z，经 `INPUT_VERSION` 环境变量传入 shell）；所有 `uses:` Action 固定到 40 位提交 SHA 并在行尾注释版本。
+  - `test`（ubuntu）：前端构建 + `cd web && npm test` + `go test ./...`（含 `tools/ci` workflow/发布脚本测试）+ `go -C desktop test ./internal/... ./tools/...`。
+  - `desktop-macos`（macos-14）：不安装 Wails CLI；使用与 Wails 模板等价的 `go build -tags production`（`MACOSX_DEPLOYMENT_TARGET=13.0`、`-mmacosx-version-min=13.0`）分别构建 amd64/arm64 后 `lipo` 合成 universal（arm64+x64），Bundle ID `top.hypnos.pikpak`、应用名 `PikPak`、最低 macOS 13.0（Go 1.27 最低支持版本）、图标 `desktop/build/darwin/icons.icns`（`CFBundleIconFile=icons`）、版本与 tag 一致；ad-hoc 签名并验证结构、架构、Info.plist、图标、`--version`；产出 `PikPak-<version>-macOS-universal.dmg`。
+  - `desktop-windows`（windows-latest）：`GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -tags production`；先用 console 构建验证 `--version`，再产出 GUI exe 并验证 build 信息中版本与 GOARCH；产出 `PikPak-<version>-Windows-x64.zip`（含 exe 与未签名说明）。
+  - `release`（仅 tag，`environment: release`，`contents: write`）：下载产物、生成 `SHA256SUMS`、SPDX JSON SBOM、按需生成 `latest.json` + `.sig`；通过共享脚本 `scripts/ci/release.sh ensure/upload` 挂到 Release：创建带重试并容忍并发 422，发布 job 共用 `release-<tag>` concurrency group，按各自 HTML marker 幂等追加桌面/fpk 发布说明段，不覆盖已有说明。
   - 未配置签名证书：不伪造签名状态；产物为未签名测试包，文档给出 macOS Gatekeeper 与 Windows SmartScreen 绕过步骤。
 - 版本号目标：`2.8.0`（`Makefile VERSION`、`manifest`、`cscontract.MinClientVersion` 一致）。
 

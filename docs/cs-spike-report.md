@@ -32,8 +32,16 @@
   的 `wails.yaml` 实验流水线）。本仓库不依赖 CLI/Taskfile，CI 与 `README` 使用与
   Wails 模板等价的 `go build -tags production` 命令，减少重复的模板文件。
 - macOS 配置：`desktop/build/darwin/Info.plist` 设置 `CFBundleIdentifier=top.hypnos.pikpak`、
-  应用名 `PikPak`、`LSMinimumSystemVersion=11.0`、`NSAllowsLocalNetworking=true`；
+  应用名 `PikPak`、`LSMinimumSystemVersion=13.0`、`NSAllowsLocalNetworking=true`；
   `desktop/build/config.yml` 与 `build/appicon.png` 保存应用元数据与图标。
+
+### 2.1 最低 macOS 版本调整（验收问题 2）
+
+验收测试在 macOS 构建时看到链接器警告：部分目标文件按 macOS 13.0 构建而尝试按更低版本链接。核对 Go 1.27 工具链源码（`cmd/link/internal/ld/macho.go`）确认 `macOS = macVersionFlag{13, 0, 0}` 是 Go 1.27 声明的最低支持 macOS 版本；对 Go 1.27 编译的纯 Go darwin 二进制检查 Mach-O `LC_BUILD_VERSION`，`minos` 同为 `13.0.0`。因此无法在保留 Go 1.27 的前提下真实支持更早的 macOS 版本，按决策统一为实际最低支持版本 **macOS 13.0**：`Info.plist` 的 `LSMinimumSystemVersion`、workflow 的 `MACOSX_DEPLOYMENT_TARGET` / `-mmacosx-version-min` 与校验断言、README/`docs/desktop-client.md`/`docs/cs-acceptance.md` 同步更新，并非仅压制警告。
+
+### 2.2 应用图标
+
+`tools/deskicon` 从 `assets/icon-source.png` 生成 `desktop/build/appicon.png` 与 `desktop/build/darwin/icons.icns`（PNG 编码的 `icp4/icp5/ic12/ic07/ic13/ic09` 分块）；`Info.plist` 设置 `CFBundleIconFile=icons`，workflow 将 `icons.icns` 复制到 `PikPak.app/Contents/Resources/icons.icns` 并校验文件存在。
 
 ## 3. 本环境已验证项
 
@@ -63,3 +71,11 @@
 - 未执行 `gh workflow run build-desktop.yml`：`workflow_dispatch` 只在默认分支存在该 workflow 时可用，且触发 tag 构建/写入 Release 属于对外发布动作，本环境未推送至默认分支或创建 tag。
 - 因此 `test`、`desktop-macos`、`desktop-windows` 三个 job 的实际 runner 运行、DMG/zip 产物大小与 SHA256SUMS/SBOM/`latest.json.sig` 的生成结果尚未在 GitHub Actions 上验证，标记为阻塞，交 Athena 在合并后通过 `workflow_dispatch` 安排验证。
 - Workflow 使用与 Wails 模板等价的 `go build -tags production`（见第 2 节的 Ruling），不安装 `wails3` CLI；更新公钥通过 `DESKTOP_UPDATE_ED25519_PUBLIC_KEY` 注入构建，签名密钥通过 `DESKTOP_UPDATE_ED25519_KEY` 只在 release job 使用；两者都未配置时客户端提示 `feed_not_configured`、release 跳过 `latest.json` 并输出 warning。
+## 6. 验收问题修复记录（2026-12-17）
+
+- **发布竞态与发布说明保护**：新增 `scripts/ci/release.sh`（共享于 `build-fpk.yml` 与 `build-desktop.yml`），创建 Release 重试并处理 422 并发已创建；按 HTML 注释 marker 幂等追加各自发布说明段，保留已有说明；两个发布 job 使用同一 `release-<tag>` concurrency group 串行化。`tools/ci` 的 Go 测试用假 `gh` 覆盖创建/追加/保留/并发/重试/上传分支。
+- **macOS 最低版本**：统一为 13.0（见 2.1）。
+- **macOS 图标**：加入 `icons.icns`（见 2.2）。
+- **Workflow 加固**：所有 Actions 固定到 40 位提交 SHA 并注释版本；移除未使用的 `WAILS_VERSION`；`workflow_dispatch` 的 `inputs.version` 经 `INPUT_VERSION` 环境变量传入；静态校验见 `tools/ci/workflows_test.go`。
+- **桌面端旧认证 Toast**：`toast.ts` 新增 `clearAuthToasts()`，桌面端重新连接成功（`DesktopGate.onConnected`）时清理认证类错误 Toast；`toast.test.ts` 覆盖。
+- **CS 鉴权失败请求日志**：`withDesktopToken` 在 401/403/426/5xx 拒绝时调用与正常请求一致的 `logRequest`（`route` 记为 `-`），成功请求仍保留 mux route；`desktop_auth_test.go` 覆盖。

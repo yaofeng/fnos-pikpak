@@ -80,7 +80,7 @@ pikpak.example.com {
 
 ## 4. 客户端连接与使用
 
-支持平台：macOS 11+（universal：arm64 + x64）、Windows 10+（x64）。
+支持平台：macOS 13+（universal：arm64 + x64）、Windows 10+（x64）。当前 Go 1.27 工具链与 Wails v3.1.0 的最低支持系统为 macOS 13.0，因此桌面端最低系统统一为 macOS 13.0，更早的 macOS 版本不再支持。
 
 1. 首次启动进入连接界面：填写服务器地址（如 `http://192.168.1.10:8788` 或
    `https://pikpak.example.com`）与设备令牌，点击「连接服务器」。

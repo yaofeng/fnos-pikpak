@@ -2,7 +2,7 @@
 
 桌面客户端把现有 React 前端通过 `go:embed` 打进 Go 二进制，在 `127.0.0.1`
 随机端口启动本地服务器，并由本地反向代理持有设备令牌、为 `/api/*` 注入
-`Authorization: Bearer`。支持 macOS 11+（universal）与 Windows 10+（x64）。
+`Authorization: Bearer`。支持 macOS 13+（universal）与 Windows 10+（x64）。Go 1.27 工具链的最低支持系统为 macOS 13.0，桌面端最低系统统一为 13.0。
 
 ## 目录
 
@@ -11,7 +11,7 @@
 - `internal/localserver`：本地 HTTP 服务器（静态资源、`__client/*`、`/api/*` 反向代理、连接探测、更新检查）。
 - `internal/update`：Ed25519 签名的更新清单校验。
 - `internal/webui`：嵌入的前端构建产物（`make desktop-web` 生成）。
-- `build/`：Wails 应用元数据、macOS `Info.plist`（Bundle ID `top.hypnos.pikpak`，最低 macOS 11.0，允许本地网络）与应用图标。
+- `build/`：Wails 应用元数据、macOS `Info.plist`（Bundle ID `top.hypnos.pikpak`，最低 macOS 13.0，允许本地网络）、`darwin/icons.icns`（`CFBundleIconFile=icons`）与应用图标源 `appicon.png`。
 - `tools/signmanifest`：CI 生成 `latest.json.sig`。
 
 ## 构建
@@ -27,10 +27,12 @@ make desktop-web
 ```bash
 cd desktop
 make desktop-web -C ..
-CGO_ENABLED=1 GOOS=darwin GOARCH=amd64 go build -tags production -trimpath \
+MACOSX_DEPLOYMENT_TARGET=13.0 CGO_CFLAGS="-mmacosx-version-min=13.0" CGO_LDFLAGS="-mmacosx-version-min=13.0" \
+  CGO_ENABLED=1 GOOS=darwin GOARCH=amd64 go build -tags production -trimpath \
   -ldflags "-s -w -X fnos-pikpak/desktop/internal/version.Version=2.8.0" \
   -o build/bin/PikPak-amd64 .
-CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build -tags production -trimpath \
+MACOSX_DEPLOYMENT_TARGET=13.0 CGO_CFLAGS="-mmacosx-version-min=13.0" CGO_LDFLAGS="-mmacosx-version-min=13.0" \
+  CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build -tags production -trimpath \
   -ldflags "-s -w -X fnos-pikpak/desktop/internal/version.Version=2.8.0" \
   -o build/bin/PikPak-arm64 .
 lipo -create -output build/bin/PikPak build/bin/PikPak-amd64 build/bin/PikPak-arm64
@@ -50,6 +52,8 @@ GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -tags production -trimpath \
   -ldflags "-s -w -H windowsgui -X fnos-pikpak/desktop/internal/version.Version=2.8.0" \
   -o build/bin/PikPak.exe .
 ```
+
+图标资源由 `make desktop-icons`（`tools/deskicon`）从 `assets/icon-source.png` 生成并提交（`build/appicon.png`、`build/darwin/icons.icns`）。
 
 ## 测试
 

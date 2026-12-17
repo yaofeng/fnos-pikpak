@@ -100,14 +100,14 @@ macOS 设备/版本 `______`；Windows 设备/版本 `______`；执行人 `_____
 | 10.2 | Windows x64 zip/exe 大小 | < 20 MB | `______ MB` | |
 | 10.3 | 桌面端空闲内存（macOS / Windows） | < 150 MB | `______ MB` | |
 | 10.4 | 首次启动页面路径 | `/p/<32hex>/` | | |
-| 10.5 | macOS 应用信息 | Bundle ID `top.hypnos.pikpak`、应用名 `PikPak`、最低 macOS 11.0、`--version` 与 tag 一致 | | |
+| 10.5 | macOS 应用信息 | Bundle ID `top.hypnos.pikpak`、应用名 `PikPak`、最低 macOS 13.0、`--version` 与 tag 一致；`Contents/Resources/icons.icns` 存在且 `CFBundleIconFile=icons` | | |
 | 10.6 | macOS 签名 | ad-hoc 签名且 `codesign --verify --deep --strict` 通过（无 Developer ID） | | |
 
 ## 11. GitHub workflow 产物
 
 | # | 步骤 | 预期 | 结果记录 |
 |---|---|---|---|
-| 11.1 | 合并后通过 `gh workflow run build-desktop.yml -f version=2.8.0` 运行 | `test`、`desktop-macos`、`desktop-windows` 全绿 | |
+| 11.1 | 合并后通过 `gh workflow run build-desktop.yml -f version=2.8.0` 运行 | `test`（含 `tools/ci` workflow/发布脚本回归测试）、`desktop-macos`、`desktop-windows` 全绿 | |
 | 11.2 | 下载 Actions artifacts | 含 `PikPak-2.8.0-macOS-universal.dmg` 与 `PikPak-2.8.0-Windows-x64.zip`，版本与输入一致 | |
 | 11.3 | 推送版本 tag 后检查 Release | 资产含 DMG、zip（含未签名 README）、`SHA256SUMS`、`SBOM.spdx.json`；`build-fpk.yml` 仍产出 fpk，发布说明未被覆盖 | |
 | 11.4 | 配置 `DESKTOP_UPDATE_ED25519_KEY` / `DESKTOP_UPDATE_ED25519_PUBLIC_KEY` 后构建 | Release 含 `latest.json` 与 `latest.json.sig`，客户端可验签并显示新版本；点击「打开下载页」打开验签通过的 URL | |

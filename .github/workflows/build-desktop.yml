@@ -16,24 +16,23 @@ on:
 permissions:
   contents: read
 
-env:
-  WAILS_VERSION: '3.1.0'
-
 jobs:
   test:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Resolve version
         id: version
         shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
           if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
-            version="${{ inputs.version }}"
+            version="$INPUT_VERSION"
           else
             version="${GITHUB_REF_NAME#v}"
           fi
@@ -44,7 +43,7 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "Building PikPak desktop $version"
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
           cache: true
@@ -52,7 +51,7 @@ jobs:
             go.sum
             desktop/go.sum
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
           cache: npm
@@ -80,9 +79,9 @@ jobs:
     needs: test
     runs-on: macos-14
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
           cache: true
@@ -90,7 +89,7 @@ jobs:
             go.sum
             desktop/go.sum
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
           cache: npm
@@ -122,9 +121,9 @@ jobs:
             cd desktop
             for arch in amd64 arm64; do
               CGO_ENABLED=1 GOOS=darwin GOARCH="$arch" \
-                MACOSX_DEPLOYMENT_TARGET=11.0 \
-                CGO_CFLAGS="-mmacosx-version-min=11.0" \
-                CGO_LDFLAGS="-mmacosx-version-min=11.0" \
+                MACOSX_DEPLOYMENT_TARGET=13.0 \
+                CGO_CFLAGS="-mmacosx-version-min=13.0" \
+                CGO_LDFLAGS="-mmacosx-version-min=13.0" \
                 go build -tags production -trimpath -ldflags "$ldflags" \
                 -o "build/bin/PikPak-${arch}" .
             done
@@ -136,6 +135,7 @@ jobs:
           mkdir -p "$stage/PikPak.app/Contents/MacOS" "$stage/PikPak.app/Contents/Resources"
           cp desktop/build/bin/PikPak "$stage/PikPak.app/Contents/MacOS/PikPak"
           cp desktop/build/darwin/Info.plist "$stage/PikPak.app/Contents/Info.plist"
+          cp desktop/build/darwin/icons.icns "$stage/PikPak.app/Contents/Resources/icons.icns"
           /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION}" "$stage/PikPak.app/Contents/Info.plist"
           /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${VERSION}" "$stage/PikPak.app/Contents/Info.plist"
           codesign --force --deep --sign - "$stage/PikPak.app"
@@ -146,10 +146,13 @@ jobs:
           [[ "$archs" == *x86_64* && "$archs" == *arm64* ]]
           bundle_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$stage/PikPak.app/Contents/Info.plist")"
           min_os="$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$stage/PikPak.app/Contents/Info.plist")"
+          icon_file="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$stage/PikPak.app/Contents/Info.plist")"
           reported="$("$stage/PikPak.app/Contents/MacOS/PikPak" --version)"
-          echo "bundle_id=$bundle_id min_os=$min_os version=$reported"
+          echo "bundle_id=$bundle_id min_os=$min_os icon=$icon_file version=$reported"
           [[ "$bundle_id" == "top.hypnos.pikpak" ]]
-          [[ "$min_os" == "11.0" ]]
+          [[ "$min_os" == "13.0" ]]
+          [[ "$icon_file" == "icons" ]]
+          [[ -f "$stage/PikPak.app/Contents/Resources/icons.icns" ]]
           [[ "$reported" == "$VERSION" ]]
 
           ln -s /Applications "$stage/Applications"
@@ -158,7 +161,7 @@ jobs:
           ls -la dist
 
       - name: Upload macOS artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: desktop-macos
           path: dist/PikPak-${{ needs.test.outputs.version }}-macOS-universal.dmg
@@ -168,9 +171,9 @@ jobs:
     needs: test
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
           cache: true
@@ -178,7 +181,7 @@ jobs:
             go.sum
             desktop/go.sum
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
           cache: npm
@@ -248,7 +251,7 @@ jobs:
           Get-ChildItem dist
 
       - name: Upload Windows artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: desktop-windows
           path: dist/PikPak-${{ needs.test.outputs.version }}-Windows-x64.zip
@@ -259,12 +262,15 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     environment: release
+    concurrency:
+      group: release-${{ github.ref_name }}
+      cancel-in-progress: false
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
           cache: true
@@ -273,7 +279,7 @@ jobs:
             desktop/go.sum
 
       - name: Download desktop artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: dist
           merge-multiple: true
@@ -287,7 +293,7 @@ jobs:
           cat SHA256SUMS
 
       - name: Generate SPDX SBOM
-        uses: anchore/sbom-action@v0
+        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0
         with:
           path: .
           format: spdx-json
@@ -323,17 +329,37 @@ jobs:
           go run ./tools/signmanifest -in ../dist/latest.json -out ../dist/latest.json.sig
           ls -la ../dist
 
-      - name: Upload release assets
+      - name: Write release notes section
+        shell: bash
+        env:
+          VERSION: ${{ needs.test.outputs.version }}
+        run: |
+          set -euo pipefail
+          notes="$RUNNER_TEMP/desktop-release-notes.md"
+          {
+            echo '<!-- pikpak-desktop-assets -->'
+            echo '### 桌面客户端（macOS / Windows）'
+            echo ''
+            echo "- \`PikPak-${VERSION}-macOS-universal.dmg\`：macOS 13+ universal（arm64 + x64），ad-hoc 签名（未配置 Developer ID，未公证）"
+            echo "- \`PikPak-${VERSION}-Windows-x64.zip\`：Windows 10+ x64，未签名"
+            echo '- `SHA256SUMS`、`SBOM.spdx.json`'
+            if [[ -f dist/latest.json ]]; then
+              echo '- `latest.json` / `latest.json.sig`（Ed25519 签名更新清单）'
+            fi
+            echo ''
+            echo "未签名包启动说明见 [docs/desktop-client.md](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/docs/desktop-client.md)。"
+          } > "$notes"
+
+      - name: Publish release assets
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.test.outputs.version }}
         run: |
           set -euo pipefail
           tag="${GITHUB_REF_NAME}"
-          version="${tag#v}"
-          gh release view "$tag" >/dev/null 2>&1 || \
-            gh release create "$tag" --title "PikPak $version" --generate-notes
-          gh release upload "$tag" dist/* --clobber
+          bash scripts/ci/release.sh ensure "$tag" "PikPak ${VERSION}" "$RUNNER_TEMP/desktop-release-notes.md" "<!-- pikpak-desktop-assets -->"
+          bash scripts/ci/release.sh upload "$tag" dist/*
           echo "Uploaded desktop assets to release $tag"
 
       - name: Record output summary
@@ -344,7 +370,7 @@ jobs:
           {
             echo "PikPak ${VERSION} desktop artifacts"
             echo ""
-            echo "- PikPak-${VERSION}-macOS-universal.dmg (unsigned, ad-hoc signed)"
+            echo "- PikPak-${VERSION}-macOS-universal.dmg (macOS 13+ universal, unsigned, ad-hoc signed)"
             echo "- PikPak-${VERSION}-Windows-x64.zip (unsigned)"
             echo "- SHA256SUMS, SBOM.spdx.json"
           } >> "$GITHUB_STEP_SUMMARY"
