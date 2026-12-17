@@ -14,7 +14,7 @@ else
 SIGN_ARGS := --key $(FN_KEY) --cert $(FN_CERT)
 endif
 
-.PHONY: build build-linux test genicon web desktop-web desktop-build dev set-version fpk release cache-bench
+.PHONY: build build-linux test genicon desktop-icons web desktop-web desktop-build dev set-version fpk release cache-bench
 
 build:
 	$(GO) build -trimpath -ldflags "$(LDFLAGS)" -o dist/pikpak ./cmd/pikpak
@@ -49,6 +49,11 @@ web:
 desktop-web: web
 	rm -rf desktop/internal/webui/dist/assets desktop/internal/webui/dist/index.html
 	cp -R internal/webdist/dist/. desktop/internal/webui/dist/
+
+# Regenerate the desktop app icon assets (appicon.png + macOS icons.icns)
+# from assets/icon-source.png. Commit the output after replacing the source.
+desktop-icons:
+	$(GO) run ./tools/deskicon
 
 # Host-platform desktop build. macOS universal packaging and Windows x64
 # packaging live in .github/workflows/build-desktop.yml.
