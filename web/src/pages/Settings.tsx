@@ -24,6 +24,7 @@ import {
   type SettingValues,
 } from '../settings'
 import { AccountSection } from '../components/AccountSection'
+import DesktopTokens from '../components/DesktopTokens'
 import CacheManager from './CacheManager'
 import { reportCacheAlerts } from '../cacheAlerts'
 import { errorText, getLang, makeT } from '../i18n'
@@ -739,6 +740,8 @@ export default function Settings() {
         )}
         <p className="muted small">{t('folders.hint')}</p>
       </section>
+
+      <DesktopTokens />
 
       <section className="card">
         <div className="card-header">
