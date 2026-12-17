@@ -65,6 +65,9 @@ type Deps struct {
 	// DevUID, when non-zero, lets localhost development skip the gateway
 	// identity header. Production never sets it.
 	DevUID int
+	// UserStatus answers whether the fnOS user behind a desktop token is still
+	// active. Nil means the default 5-minute cached fnOS check.
+	UserStatus UserStatusChecker
 	// Debug exposes the probe/report endpoints and the Debug page. It is off
 	// in production: one of those endpoints writes probe files on demand.
 	Debug bool
