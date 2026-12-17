@@ -5,6 +5,7 @@ package localserver
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -13,6 +14,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,14 +22,19 @@ import (
 
 	"fnos-pikpak/cscontract"
 	"fnos-pikpak/desktop/internal/credentials"
+	"fnos-pikpak/desktop/internal/update"
 )
 
 type Options struct {
-	Store      *credentials.Store
-	Assets     fs.FS
-	Version    string
-	Now        func() time.Time
-	HTTPClient *http.Client
+	Store              *credentials.Store
+	Assets             fs.FS
+	Version            string
+	Now                func() time.Time
+	HTTPClient         *http.Client
+	UpdateFeedURL      string
+	UpdatePublicKeyHex string
+	Opener             func(string) error
+	PlatformKey        string
 }
 
 type activeConn struct {
@@ -50,6 +57,13 @@ type Server struct {
 
 	mu     sync.RWMutex
 	active *activeConn
+
+	updateFeedURL   string
+	updatePublicKey ed25519.PublicKey
+	platformKey     string
+	opener          func(string) error
+	updateMu        sync.Mutex
+	lastUpdateURL   string
 }
 
 func randomPrefix() (string, error) {
@@ -117,6 +131,26 @@ func Start(opts Options) (*Server, error) {
 			s.active = &activeConn{serverURL: serverURL, token: token}
 		}
 	}
+	s.updateFeedURL = opts.UpdateFeedURL
+	if s.updateFeedURL == "" {
+		s.updateFeedURL = update.FeedURL
+	}
+	keyHex := opts.UpdatePublicKeyHex
+	if keyHex == "" {
+		keyHex = update.PublicKeyHex
+	}
+	if keyHex != "" {
+		if key, err := update.ParsePublicKey(keyHex); err == nil {
+			s.updatePublicKey = key
+		} else {
+			slog.Warn("desktop update public key invalid", "err", err)
+		}
+	}
+	s.platformKey = opts.PlatformKey
+	if s.platformKey == "" {
+		s.platformKey = update.AssetKey(runtime.GOOS, runtime.GOARCH)
+	}
+	s.opener = opts.Opener
 	s.handler = s.routes()
 	s.srv = &http.Server{Handler: s.handler, ReadHeaderTimeout: 10 * time.Second}
 	go func() { _ = s.srv.Serve(ln) }()
@@ -176,6 +210,10 @@ func (s *Server) routes() http.Handler {
 			s.handleConnect(w, r)
 		case rest == "__client/disconnect" && r.Method == http.MethodPost:
 			s.handleDisconnect(w, r)
+		case rest == "__client/update/check" && r.Method == http.MethodPost:
+			s.handleUpdateCheck(w, r)
+		case rest == "__client/open-update" && r.Method == http.MethodPost:
+			s.handleOpenUpdate(w, r)
 		case strings.HasPrefix(rest, "api/"):
 			s.proxyHandler().ServeHTTP(w, r)
 		case rest == "__client" || strings.HasPrefix(rest, "__client/"):

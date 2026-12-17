@@ -10,16 +10,34 @@ import (
 	"io/fs"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 
 	"fnos-pikpak/cscontract"
 	"fnos-pikpak/desktop/internal/credentials"
 	"fnos-pikpak/desktop/internal/localserver"
+	"fnos-pikpak/desktop/internal/update"
 	"fnos-pikpak/desktop/internal/version"
 	"fnos-pikpak/desktop/internal/webui"
 )
+
+// openBrowser opens a verified download URL in the system browser. The URL
+// always comes from the signature-checked update manifest.
+func openBrowser(url string) error {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin":
+		cmd = exec.Command("open", url)
+	case "windows":
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
+	default:
+		cmd = exec.Command("xdg-open", url)
+	}
+	return cmd.Start()
+}
 
 func main() {
 	showVersion := flag.Bool("version", false, "print version and exit")
@@ -45,9 +63,13 @@ func main() {
 		log.Fatalf("embedded ui: %v", err)
 	}
 	srv, err := localserver.Start(localserver.Options{
-		Store:   store,
-		Assets:  assets,
-		Version: version.Version,
+		Store:              store,
+		Assets:             assets,
+		Version:            version.Version,
+		UpdateFeedURL:      update.FeedURL,
+		UpdatePublicKeyHex: update.PublicKeyHex,
+		PlatformKey:        update.AssetKey(runtime.GOOS, runtime.GOARCH),
+		Opener:             openBrowser,
 	})
 	if err != nil {
 		log.Fatalf("start local server: %v", err)
