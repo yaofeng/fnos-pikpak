@@ -26,6 +26,7 @@ import {
 } from '../videoFavorites'
 import { waitForVideoJob } from '../videoPrepare'
 import { notify, notifyError } from '../toast'
+import { confirmAction, promptAction } from '../dialog'
 import { getLang, makeT } from '../i18n'
 
 type PlayTarget = { file_id: string; name: string; stream_url: string }
@@ -223,7 +224,7 @@ export default function VideoFavorites() {
   async function renameGroup(group: VideoFavoriteGroup) {
     // The ungrouped card starts empty so confirming it does not fold the
     // whole group back into "derive from the share".
-    const next = window.prompt(
+    const next = await promptAction(
       t('vfav.group_rename_prompt'),
       group.label === ungroupedKey ? '' : group.label,
     )
@@ -250,7 +251,7 @@ export default function VideoFavorites() {
   // collapse, and a blank answer files them under 未分组.
   async function renamePickedGroup() {
     if (picked.length === 0) return
-    const raw = window.prompt(t('vfav.rename_group_prompt'), '')
+    const raw = await promptAction(t('vfav.rename_group_prompt'), '')
     if (raw === null) return
     if (isReservedGroupName(raw)) {
       notifyError(t('vfav.reserved_group_name'))
@@ -317,7 +318,7 @@ export default function VideoFavorites() {
   // Renaming is local only: it changes how this list shows the video, never
   // the file in the share. An empty prompt restores the original name.
   async function rename(f: VideoFavorite) {
-    const next = window.prompt(t('favorites.rename_prompt'), f.display_name || f.name)
+    const next = await promptAction(t('favorites.rename_prompt'), f.display_name || f.name)
     if (next === null) return
     setBusy('rename')
     try {
@@ -337,7 +338,7 @@ export default function VideoFavorites() {
       list.length === 1
         ? t('favorites.one_label').replace('{name}', list[0].display_name || list[0].name)
         : t('vfav.count_label').replace('{n}', String(list.length))
-    if (!window.confirm(t('vfav.confirm_remove').replace('{label}', label))) return
+    if (!(await confirmAction(t('vfav.confirm_remove').replace('{label}', label)))) return
     setBusy('remove')
     try {
       for (const f of list) await apiDelete(`video-favorites/${f.id}`)

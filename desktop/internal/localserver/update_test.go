@@ -75,3 +75,49 @@ func TestLocalServerUpdateVerifiedAndOpenOnlyVerifiedURL(t *testing.T) {
 		t.Fatalf("opened=%q", opened)
 	}
 }
+
+func TestLocalServerUpdateFollowsRedirects(t *testing.T) {
+	pub, seed := updateTestKey()
+	manifest := []byte(`{"version":"2.9.0","published_at":"2026-12-20T00:00:00Z","notes":"fix","downloads":{"darwin-universal":"https://github.com/o/r/releases/download/v2.9.0/PikPak.dmg"}}`)
+	sig := ed25519.Sign(ed25519.NewKeyFromSeed(seed), manifest)
+	feed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/latest.json":
+			http.Redirect(w, r, "/assets/latest.json", http.StatusFound)
+		case "/latest.json.sig":
+			http.Redirect(w, r, "/assets/latest.json.sig", http.StatusFound)
+		case "/assets/latest.json":
+			_, _ = w.Write(manifest)
+		case "/assets/latest.json.sig":
+			_, _ = w.Write([]byte(base64.StdEncoding.EncodeToString(sig)))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer feed.Close()
+
+	srv := startTestServer(t, Options{
+		UpdateFeedURL:      feed.URL + "/latest.json",
+		UpdatePublicKeyHex: hex.EncodeToString(pub),
+		PlatformKey:        "darwin-universal",
+	})
+	res := postJSON(t, srv.URL()+"__client/update/check", map[string]any{})
+	var out map[string]any
+	_ = json.Unmarshal([]byte(res.body), &out)
+	if res.status != http.StatusOK || out["available"] != true {
+		t.Fatalf("status=%d body=%s", res.status, res.body)
+	}
+}
+
+func TestLocalServerOpenURLOnlyHTTPS(t *testing.T) {
+	var opened string
+	srv := startTestServer(t, Options{Opener: func(u string) error { opened = u; return nil }})
+	res := postJSON(t, srv.URL()+"__client/open-url", map[string]any{"url": "https://mypikpak.com/drive/activate?x=1"})
+	if res.status != http.StatusOK || opened != "https://mypikpak.com/drive/activate?x=1" {
+		t.Fatalf("open status=%d body=%s opened=%q", res.status, res.body, opened)
+	}
+	res = postJSON(t, srv.URL()+"__client/open-url", map[string]any{"url": "http://evil.example/x"})
+	if res.status != http.StatusBadRequest || res.code != "invalid_url" {
+		t.Fatalf("http status=%d code=%q body=%s", res.status, res.code, res.body)
+	}
+}

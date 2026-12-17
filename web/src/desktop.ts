@@ -146,3 +146,7 @@ export function checkForUpdate(): Promise<UpdateResult> {
 export function openUpdateDownload(): Promise<void> {
   return localRequest<void>('open-update', { method: 'POST', body: '{}' })
 }
+
+export function openExternalURL(url: string): Promise<void> {
+  return localRequest<void>('open-url', { method: 'POST', body: JSON.stringify({ url }) })
+}

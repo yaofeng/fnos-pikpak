@@ -11,6 +11,7 @@ import {
 } from '../desktopTokens'
 import { getLang, makeT } from '../i18n'
 import { notifyError } from '../toast'
+import { confirmAction } from '../dialog'
 
 function stateLabel(state: TokenState, t: (key: string) => string): string {
   if (state === 'expired') return t('settings.desktop_tokens.state_expired')
@@ -70,7 +71,7 @@ export default function DesktopTokens() {
   }
 
   async function rotate(id: string) {
-    if (typeof window !== 'undefined' && !window.confirm(t('settings.desktop_tokens.rotate_confirm'))) return
+    if (!(await confirmAction(t('settings.desktop_tokens.rotate_confirm')))) return
     setBusy(id)
     setError('')
     try {
@@ -86,7 +87,7 @@ export default function DesktopTokens() {
   }
 
   async function revoke(id: string) {
-    if (typeof window !== 'undefined' && !window.confirm(t('settings.desktop_tokens.revoke_confirm'))) return
+    if (!(await confirmAction(t('settings.desktop_tokens.revoke_confirm')))) return
     setBusy(id)
     setError('')
     try {

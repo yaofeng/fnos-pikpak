@@ -11,6 +11,7 @@ import (
 
 	"fnos-pikpak/cscontract"
 	"fnos-pikpak/internal/playtoken"
+	"fnos-pikpak/internal/store"
 )
 
 func (e *streamEnv) streamTarget(t *testing.T, body map[string]any) string {
@@ -165,5 +166,77 @@ func TestSignShareStreamTokenBindsDesktopID(t *testing.T) {
 	}
 	if d := webClaims.ExpiresAt.Sub(now); d != playTokenTTL {
 		t.Fatalf("web ttl=%v", d)
+	}
+}
+
+func desktopJSONReq(t *testing.T, h http.Handler, method, path, token, version string, body any) (*httptest.ResponseRecorder, map[string]any) {
+	t.Helper()
+	var buf strings.Builder
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		buf.Write(raw)
+	}
+	req := httptest.NewRequest(method, path, strings.NewReader(buf.String()))
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set(cscontract.HeaderClientVersion, version)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	var out map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	return rec, out
+}
+
+// 完整播放的 prepare 在后台 goroutine 里签发 stream URL，必须继承发起请求的
+// 桌面鉴权上下文，否则会签出 Web 令牌（TokenID 为空），CS 入口会拒绝播放。
+func TestDesktopPrepareStreamTokenBindsDeviceToken(t *testing.T) {
+	deps, _, _, _ := newMultiVideoEnv(t, nil, func(up *videoUpstream) {
+		up.set("", fileEntry("df-b", "new.mp4", 50, "2026-11-20T10:00:00Z"))
+	})
+	plain, id := "pkdt_aaaaaaaaaaaaaaaa_tokA", "aaaaaaaaaaaaaaaa"
+	createDesktopTokenForTest(t, deps, 1000, id, plain, time.Now().Add(time.Hour))
+	fav, err := deps.Store.AddVideoFavorite(t.Context(), 1000, store.VideoFavorite{
+		ShareID: "VOabc123", FileID: "sf2", Name: "new.mp4", Size: 50, PassCode: "7f3a",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := deps.Store.PutShareFileCopy(t.Context(), 1000, store.ShareFileCopy{
+		ShareID: "VOabc123", FileID: "sf2", AccountID: acctB, CopyID: "df-b",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h := NewDesktopMux(deps)
+
+	rec, out := desktopJSONReq(t, h, http.MethodPost, "/api/videos/prepare", plain, "2.8.0", map[string]any{"video_favorite_id": fav.ID})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("prepare status=%d body=%s", rec.Code, rec.Body)
+	}
+	jobID, _ := out["job_id"].(string)
+	if jobID == "" {
+		t.Fatalf("no job_id in %v", out)
+	}
+	var job map[string]any
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		r, got := desktopJSONReq(t, h, http.MethodGet, "/api/videos/jobs/"+jobID, plain, "2.8.0", nil)
+		if r.Code != http.StatusOK {
+			t.Fatalf("job status=%d body=%s", r.Code, r.Body)
+		}
+		if got["state"] == "ready" || got["state"] == "failed" {
+			job = got
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if job == nil || job["state"] != "ready" {
+		t.Fatalf("job=%v", job)
+	}
+	claims, err := playtoken.Verify(deps.PlaySecret, tokenFromStreamURL(t, job["stream_url"]), time.Now())
+	if err != nil || claims.TokenID != id {
+		t.Fatalf("claims=%+v err=%v, want TokenID %q", claims, err, id)
 	}
 }

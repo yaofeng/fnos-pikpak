@@ -5,6 +5,7 @@ import { renameAccount, validateDisplayName, type AccountInfo } from '../account
 import { copyText } from '../clipboard'
 import { getLang, makeT } from '../i18n'
 import { notifyError } from '../toast'
+import { isDesktop, openExternalURL } from '../desktop'
 
 type DeviceStart = {
   id: string
@@ -60,7 +61,17 @@ function FlowPanel(props: {
           <p>{t('flow.open_link')}</p>
           <p className="user-code mono">{flow.user_code}</p>
           <p>
-            <a href={flow.verify_url} target="_blank" rel="noreferrer">
+            <a
+              href={flow.verify_url}
+              target="_blank"
+              rel="noreferrer"
+              onClick={(e) => {
+                if (isDesktop()) {
+                  e.preventDefault()
+                  void openExternalURL(flow.verify_url).catch(() => undefined)
+                }
+              }}
+            >
               {flow.verify_url}
             </a>
             <button type="button" className="link" onClick={onCopyFail}>

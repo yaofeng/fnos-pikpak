@@ -42,6 +42,7 @@ import {
 import { tokenState } from '../desktopTokens'
 import { errorText, getLang, makeT } from '../i18n'
 import { notify, notifyError } from '../toast'
+import { confirmAction } from '../dialog'
 
 type Me = { uid: number; bound: boolean; display_name: string }
 
@@ -129,7 +130,7 @@ function DesktopSettingsCard() {
         setSelf(info)
       })
       .catch((err) => {
-        if (alive) setError(err instanceof ApiError ? err.message : String(err))
+        if (alive) setError(err instanceof Error ? err.message : String(err))
       })
     return () => {
       alive = false
@@ -142,7 +143,7 @@ function DesktopSettingsCard() {
     try {
       setUpdate(await checkForUpdate())
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : String(err))
+      setError(err instanceof Error ? err.message : String(err))
     } finally {
       setBusy('')
     }
@@ -152,19 +153,19 @@ function DesktopSettingsCard() {
     try {
       await openUpdateDownload()
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : String(err))
+      setError(err instanceof Error ? err.message : String(err))
     }
   }
 
   async function disconnect() {
-    if (typeof window !== 'undefined' && !window.confirm(t('desktop.settings.disconnect_confirm'))) return
+    if (!(await confirmAction(t('desktop.settings.disconnect_confirm')))) return
     setBusy('disconnect')
     setError('')
     try {
       await desktopDisconnect()
       if (typeof window !== 'undefined') window.location.reload()
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : String(err))
+      setError(err instanceof Error ? err.message : String(err))
       setBusy('')
     }
   }

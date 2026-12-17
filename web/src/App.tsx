@@ -5,6 +5,7 @@ import { AccountProvider, useAccounts } from './AccountContext'
 import { sumQuota } from './accounts'
 import Toaster from './components/Toaster'
 import MessageCenter from './components/MessageCenter'
+import DialogHost from './components/DialogHost'
 import DesktopGate from './components/DesktopGate'
 import { isDesktop } from './desktop'
 import { BookmarkIcon, FolderIcon, GearIcon, GlobeIcon, MagnetIcon, StarIcon, TransferIcon, TrashIcon, WrenchIcon } from './components/icons'
@@ -468,6 +469,7 @@ function Shell() {
         </main>
 
         <Toaster />
+        <DialogHost />
 
       </div>
     </div>

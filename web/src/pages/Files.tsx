@@ -31,6 +31,7 @@ import { deletePlan, type DeleteMode } from '../deleteFlow'
 import { dropPrefix, readDir, writeDir } from '../dirCache'
 import { cacheKeys } from '../listCache'
 import { notify, notifyError } from '../toast'
+import { promptAction } from '../dialog'
 import { useFileSelection } from '../useFileSelection'
 import { useMarquee } from '../useMarquee'
 import {
@@ -325,7 +326,7 @@ export default function Files() {
     // new folder and the toolbar entry is disabled there — this backstop
     // keeps a stray invocation from writing to whatever the scope falls back to.
     if (merged) return
-    const name = window.prompt(t('files.folder_name_prompt'))
+    const name = await promptAction(t('files.folder_name_prompt'))
     if (!name?.trim()) return
     setBusy(true)
     try {
@@ -340,7 +341,7 @@ export default function Files() {
   }
 
   async function rename(f: FileItem) {
-    const name = window.prompt(t('files.rename_prompt'), f.name)
+    const name = await promptAction(t('files.rename_prompt'), f.name)
     if (!name?.trim() || name.trim() === f.name) return
     setBusy(true)
     try {

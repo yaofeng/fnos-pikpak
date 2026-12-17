@@ -92,7 +92,7 @@ func (s *Server) probeSelf(ctx context.Context, baseURL, token string) (selfInfo
 	req.Header.Set(cscontract.HeaderClientVersion, s.version)
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
-		return selfInfo{}, http.StatusBadGateway, cscontract.CodeServerUnreachable, "无法连接服务器"
+		return selfInfo{}, http.StatusBadGateway, cscontract.CodeServerUnreachable, "无法连接服务器：请检查地址与端口；旧版飞牛应用需升级到 2.8.0 才有 CS 入口"
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))

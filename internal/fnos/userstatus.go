@@ -2,6 +2,7 @@ package fnos
 
 import (
 	"context"
+	"fmt"
 	"strings"
 )
 
@@ -25,7 +26,18 @@ func (c *Client) GetUserState(ctx context.Context, uid int) (UserState, error) {
 	if err := c.Call(ctx, "trim.user.getUserInfo", map[string]any{"uid": uid}, &out); err != nil {
 		return UserState{}, err
 	}
+	if out.Disabled {
+		return UserState{Exists: true, Disabled: true}, nil
+	}
 	status := strings.ToLower(strings.TrimSpace(out.Status))
-	disabled := out.Disabled || status == "disabled" || status == "inactive"
-	return UserState{Exists: true, Disabled: disabled}, nil
+	switch status {
+	case "active", "enabled", "normal", "ok", "1":
+		return UserState{Exists: true}, nil
+	case "disabled", "inactive", "suspended", "locked", "banned", "0":
+		return UserState{Exists: true, Disabled: true}, nil
+	default:
+		// Fail closed: an empty or unknown status means the response did not
+		// match what this adapter expects, so the user is not treated as active.
+		return UserState{}, fmt.Errorf("fnos: user %d: unrecognized user status %q", uid, out.Status)
+	}
 }

@@ -35,3 +35,13 @@ func TestClientGetUserStateForbiddenIsError(t *testing.T) {
 		t.Fatal("expected error")
 	}
 }
+
+func TestClientGetUserStateFailsClosedOnMissingStatus(t *testing.T) {
+	sock := fnostest.StartGateway(t, func(req string, data map[string]any) (int, string) {
+		return 0, `{}`
+	})
+	c := &Client{SocketPath: sock, AppName: "pikpak", Token: func() string { return "test-token" }}
+	if _, err := c.GetUserState(context.Background(), 1000); err == nil {
+		t.Fatal("missing status must fail closed")
+	}
+}

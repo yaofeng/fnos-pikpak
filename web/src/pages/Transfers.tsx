@@ -22,6 +22,7 @@ import {
   type TransferJob,
 } from '../transfers'
 import { notifyError } from '../toast'
+import { confirmAction } from '../dialog'
 import { getLang, makeT } from '../i18n'
 
 type Kind = 'downloads' | 'uploads'
@@ -109,7 +110,7 @@ export default function Transfers() {
     const finishedDownload = kind === 'downloads' && job.status === 'done'
     const deleteFile =
       finishedDownload &&
-      window.confirm(t('transfers.confirm_delete_file').replace('{name}', jobName(job)))
+      (await confirmAction(t('transfers.confirm_delete_file').replace('{name}', jobName(job))))
     setBusy(`${job.id}:delete`)
     try {
       // Same as control: the job row carries its account, the request names none.

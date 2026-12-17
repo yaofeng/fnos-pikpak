@@ -214,6 +214,8 @@ func (s *Server) routes() http.Handler {
 			s.handleUpdateCheck(w, r)
 		case rest == "__client/open-update" && r.Method == http.MethodPost:
 			s.handleOpenUpdate(w, r)
+		case rest == "__client/open-url" && r.Method == http.MethodPost:
+			s.handleOpenURL(w, r)
 		case strings.HasPrefix(rest, "api/"):
 			s.proxyHandler().ServeHTTP(w, r)
 		case rest == "__client" || strings.HasPrefix(rest, "__client/"):

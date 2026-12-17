@@ -75,6 +75,7 @@ const messages: Record<string, Entry> = {
   'flow.waiting': { 'zh-CN': '剩余 {time}，等待授权…', en: '{time} left, waiting for authorization…' },
   'flow.retry': { 'zh-CN': '重试', en: 'Retry' },
   'common.cancel': { 'zh-CN': '取消', en: 'Cancel' },
+  'dialog.confirm': { 'zh-CN': '确定', en: 'OK' },
 
   // ---- 设置页 / Settings page ----
   'settings.privacy_line': {
@@ -1225,7 +1226,10 @@ const errorMessages: Record<string, Entry> = {
     en: 'Client and server versions are incompatible',
   },
   not_connected: { 'zh-CN': '尚未连接服务器', en: 'Not connected to a server' },
-  server_unreachable: { 'zh-CN': '无法连接服务器', en: 'Server unreachable' },
+  server_unreachable: {
+    'zh-CN': '无法连接服务器：请检查服务器地址、端口或反向代理；旧版飞牛应用需升级到 2.8.0 才有 CS 入口',
+    en: 'Server unreachable. Check the address, port, or reverse proxy; fnOS apps older than 2.8.0 have no CS listener and need upgrading.',
+  },
   invalid_url: { 'zh-CN': '服务器地址无效', en: 'Invalid server URL' },
   upstream_error: { 'zh-CN': '上游服务错误', en: 'Upstream error' },
   bad_name: {

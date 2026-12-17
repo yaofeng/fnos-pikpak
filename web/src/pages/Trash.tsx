@@ -11,6 +11,7 @@ import { RefreshIcon, RestoreIcon, TrashIcon } from '../components/icons'
 import { groupByAccount, openAction, thumbPath, trashQuery, type FileItem } from '../files'
 import { cacheKeys, dropCachePrefix, readCache, resetCache, writeCache } from '../listCache'
 import { notify, notifyError } from '../toast'
+import { confirmAction, promptAction } from '../dialog'
 import { getLang, makeT } from '../i18n'
 import { useFileSelection } from '../useFileSelection'
 import { useMarquee } from '../useMarquee'
@@ -143,7 +144,7 @@ export default function Trash() {
 
   async function run(action: 'untrash' | 'delete', target: string[]) {
     if (!target.length) return
-    if (action === 'delete' && !window.confirm(t('trash.confirm_delete').replace('{n}', String(target.length)))) return
+    if (action === 'delete' && !(await confirmAction(t('trash.confirm_delete').replace('{n}', String(target.length))))) return
     setBusy(true)
     try {
       // A merged selection spans accounts: split the rows by the account that
@@ -180,7 +181,7 @@ export default function Trash() {
   }
 
   async function emptyTrash() {
-    const answer = window.prompt(t('trash.confirm_empty_prompt'))
+    const answer = await promptAction(t('trash.confirm_empty_prompt'))
     if (answer !== t('trash.confirm_word')) return
     setBusy(true)
     try {
