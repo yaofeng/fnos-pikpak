@@ -577,7 +577,7 @@ export default function VideoFavorites() {
                     <td>
                       <span className="shine-name">
                         <FileIcon file={toFileItem(f)} size={20} />
-                        <span title={f.name}>{f.display_name || f.name}</span>
+                        <span>{f.display_name || f.name}</span>
                       </span>
                       {f.display_name && (
                         <span className="muted small">

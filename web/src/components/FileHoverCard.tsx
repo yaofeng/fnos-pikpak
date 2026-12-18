@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type PointerEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { dateText } from '../dates'
 import { formatSize, isFolder, type FileItem } from '../files'
@@ -32,21 +32,30 @@ export const FILE_HOVER_DELAY = 350
 // instead of flashing the fallback icon.
 const thumbStates = new Map<string, 'ready' | 'failed'>()
 
+// SSR has no layout to measure, so the static render keeps plain useEffect.
+const useIsomorphicLayoutEffect = typeof window === 'undefined' ? useEffect : useLayoutEffect
+
 // FileHoverCard is the shared information card. In the list view it shows a
 // 16:10 thumbnail on the left and the text column on the right; in the icon
-// view it shows the text column only. The text column always reserves two
-// title lines so the card height never jumps between short and long names,
-// and carries the size, modified time and any account, share or path the
-// caller supplied. It carries information only — pointer-events stay off — so
-// it never intercepts the row's own click, double-click, right-click or drag.
+// view it shows the text column only. The text column keeps a two-line title
+// minimum so short names never shrink the card, while a long name wraps in
+// full because the card replaces the native title tooltip. It carries the
+// size, modified time and any account, share or path the caller supplied. It
+// is information only — pointer-events stay off — so it never intercepts the
+// row's own click, double-click, right-click or drag.
 export default function FileHoverCard({
   file,
   info,
   position,
+  onMeasure,
 }: {
   file: FileItem
   info?: HoverCardInfo
   position: { left: number; top: number }
+  // onMeasure hands the rendered border-box height back to the owner so a
+  // card grown by a long wrapped title can still fold and clamp inside the
+  // viewport.
+  onMeasure?: (height: number) => void
 }) {
   const t = makeT(getLang())
   const layout = info?.layout ?? 'list'
@@ -56,9 +65,18 @@ export default function FileHoverCard({
   const [loaded, setLoaded] = useState(known === 'ready')
   const [failed, setFailed] = useState(known === 'failed')
   const showThumb = layout === 'list' && Boolean(thumb) && !failed
+  const cardRef = useRef<HTMLDivElement>(null)
+
+  // Runs before paint in the browser, so the card never flashes at a position
+  // computed for the initial height estimate.
+  useIsomorphicLayoutEffect(() => {
+    const el = cardRef.current
+    if (el && onMeasure) onMeasure(Math.ceil(el.getBoundingClientRect().height))
+  }, [onMeasure, file.name, layout, info?.account, info?.share, info?.path])
 
   return (
     <div
+      ref={cardRef}
       className={layout === 'list' ? 'file-hover-card' : 'file-hover-card text-only'}
       role="tooltip"
       style={{ left: position.left, top: position.top }}
@@ -91,13 +109,8 @@ export default function FileHoverCard({
         </div>
       )}
       <div className="file-hover-card-body">
-        <div className="file-hover-card-name" title={file.name}>
+        <div className="file-hover-card-name">
           <span className="file-hover-card-name-text">{file.name}</span>
-          {/* The hidden second line reserves the slot: a one-line title still
-              leaves the card exactly two lines tall. */}
-          <span className="file-hover-card-name-placeholder" aria-hidden="true">
-            {' \n '}
-          </span>
         </div>
         <div className="file-hover-card-line">
           {t('files.th_size')} {folder ? '—' : formatSize(file.size)}
@@ -142,14 +155,19 @@ function rectOf(el: Element): HoverAnchor {
 // position; an icon-grid card anchors to the tile's rect. Scrolling, starting
 // a drag, opening a context menu, double-clicking or the window losing focus
 // hides the card or cancels its timer at once, because those are exactly the
-// moments the card must not stand in the way. The card is portalled to <body>
-// and positioned in viewport coordinates.
+// moments the card must not stand in the way. Its measured height feeds the
+// placement, so a long wrapped title still opens fully inside the viewport.
+// The card is portalled to <body> and positioned in viewport coordinates.
 export function useFileHoverCard(): {
   enter(e: PointerEvent<HTMLElement>, f: FileItem, info?: HoverCardInfo): void
   leave(): void
   card: ReactNode
 } {
   const [state, setState] = useState<HoverState | null>(null)
+  // The card's measured border-box height for the current file; until it is
+  // measured the initial estimate is used, then a wrapped long title's true
+  // height drives the viewport fold/clamp.
+  const [measured, setMeasured] = useState<{ id: string; height: number } | null>(null)
   const timer = useRef<number | null>(null)
   const pendingPoint = useRef<HoverPoint | null>(null)
 
@@ -167,6 +185,7 @@ export function useFileHoverCard(): {
 
   const leave = useCallback(() => {
     clearTimer()
+    setMeasured(null)
     setState(null)
   }, [clearTimer])
 
@@ -181,6 +200,7 @@ export function useFileHoverCard(): {
         timer.current = window.setTimeout(() => {
           timer.current = null
           if (!el.isConnected) return
+          setMeasured(null)
           setState({ file: f, info, anchor: { kind: 'rect', rect: rectOf(el) } })
         }, FILE_HOVER_DELAY)
         return
@@ -193,6 +213,7 @@ export function useFileHoverCard(): {
         timer.current = null
         window.removeEventListener('pointermove', trackPointer, true)
         if (!el.isConnected) return
+        setMeasured(null)
         setState({
           file: f,
           info,
@@ -225,6 +246,14 @@ export function useFileHoverCard(): {
   // Unmounting the list drops any pending timer.
   useEffect(() => clearTimer, [clearTimer])
 
+  const activeID = state?.file.id ?? ''
+  const onMeasure = useCallback(
+    (height: number) => {
+      setMeasured((prev) => (prev && prev.id === activeID && prev.height === height ? prev : { id: activeID, height }))
+    },
+    [activeID],
+  )
+
   let card: ReactNode = null
   if (state && typeof document !== 'undefined') {
     const viewport = { width: window.innerWidth, height: window.innerHeight }
@@ -233,13 +262,20 @@ export function useFileHoverCard(): {
       layout === 'grid' ? HOVER_CARD_GRID_WIDTH : HOVER_CARD_LIST_WIDTH,
       viewport.width - 2 * HOVER_CARD_MARGIN,
     )
-    const box = { width, height: HOVER_CARD_HEIGHT }
+    const height = measured && measured.id === state.file.id ? measured.height : HOVER_CARD_HEIGHT
+    const box = { width, height }
     const position =
       state.anchor.kind === 'pointer'
         ? pointerHoverCardPosition(state.anchor.point, viewport, box)
         : hoverCardPosition(state.anchor.rect, viewport, box)
     card = createPortal(
-      <FileHoverCard key={state.file.id} file={state.file} info={state.info} position={position} />,
+      <FileHoverCard
+        key={state.file.id}
+        file={state.file}
+        info={state.info}
+        position={position}
+        onMeasure={onMeasure}
+      />,
       document.body,
     )
   }

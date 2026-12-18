@@ -97,9 +97,9 @@ export default function FileGrid({ items, selected, onSelect, onOpen, onMenu, on
             {!isFolder(f) && <span className="tile-size">{formatSize(f.size)}</span>}
           </div>
           <div className="tile-label">
-            <span className="tile-name" title={f.account_name ? `${f.name}@${f.account_name}` : f.name}>
-              {f.name}
-            </span>
+            {/* The hover card carries the full name and account, so the tile
+                name stays free of a native title tooltip that would cover it. */}
+            <span className="tile-name">{f.name}</span>
             {accountOf && <span className="muted small">{accountOf(f)}</span>}
           </div>
         </div>
