@@ -905,36 +905,19 @@ a.btn-icon {
   line-height: 1.4;
 }
 
-/* The title slot is always exactly two lines: a long name clamps at two, a
-   short one leaves the hidden placeholder line empty, so the card height never
-   jumps between rows. */
+/* The name wraps in full: the card replaces the native title tooltip, so a
+   long name must stay readable instead of being clamped. The two-line minimum
+   keeps short names from shrinking the card and changing its height. */
 .file-hover-card-name {
-  display: grid;
-  height: calc(2 * 1.35em);
-  overflow: hidden;
+  min-height: calc(2 * 1.35em);
   font-size: 13px;
   font-weight: 600;
   line-height: 1.35;
 }
 
-.file-hover-card-name-text,
-.file-hover-card-name-placeholder {
-  grid-area: 1 / 1;
-  min-width: 0;
-}
-
 .file-hover-card-name-text {
-  display: -webkit-box;
-  overflow: hidden;
+  display: block;
   overflow-wrap: anywhere;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-}
-
-.file-hover-card-name-placeholder {
-  visibility: hidden;
-  white-space: pre-line;
-  pointer-events: none;
 }
 
 .file-hover-card-line {

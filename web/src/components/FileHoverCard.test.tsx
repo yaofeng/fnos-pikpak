@@ -33,12 +33,14 @@ describe('FileHoverCard', () => {
     expect(html).not.toContain('>视频<')
   })
 
-  test('标题固定两行：第 2 行占位始终渲染', () => {
+  test('长文件名完整渲染，不截断占位，也不带原生 title 提示', () => {
+    const longName = '年度旅行照片与视频合集_这是一个非常非常长的文件名用于验证悬停浮窗完整显示.mp4'
     const html = renderToStaticMarkup(
-      <FileHoverCard file={video} info={{ layout: 'list' }} position={{ left: 10, top: 20 }} />,
+      <FileHoverCard file={{ ...video, name: longName }} info={{ layout: 'list' }} position={{ left: 10, top: 20 }} />,
     )
-    expect(html).toContain('file-hover-card-name-text')
-    expect(html).toContain('file-hover-card-name-placeholder')
+    expect(html).toContain(longName)
+    expect(html).not.toContain('file-hover-card-name-placeholder')
+    expect(html).not.toContain('title=')
   })
 
   test('列表模式没有缩略图时回退到类型图标', () => {
@@ -64,7 +66,6 @@ describe('FileHoverCard', () => {
     expect(html).not.toContain('file-hover-card-fallback')
     expect(html).toContain('clip.mkv')
     expect(html).toContain('账号 A')
-    expect(html).toContain('file-hover-card-name-placeholder')
     expect(html).not.toContain('>视频<')
   })
 })

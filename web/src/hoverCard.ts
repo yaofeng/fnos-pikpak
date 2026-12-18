@@ -9,10 +9,11 @@ export type Viewport = { width: number; height: number }
 
 export const HOVER_CARD_MARGIN = 8
 export const HOVER_CARD_GAP = 12
-// The rendered card's border-box size, kept in sync with index.css: a list
+// The rendered card's border-box widths, kept in sync with index.css: a list
 // card carries a 160px thumbnail plus a 256px text column, the text-only icon
-// card is just that column, and the height covers the two-line title and the
-// optional account/share/path lines.
+// card is just that column. HOVER_CARD_HEIGHT is the initial estimate used
+// before the card is measured; a long filename wraps and the measured height
+// replaces it so the card still folds and clamps inside the viewport.
 export const HOVER_CARD_LIST_WIDTH = 450
 export const HOVER_CARD_GRID_WIDTH = 278
 export const HOVER_CARD_HEIGHT = 170
