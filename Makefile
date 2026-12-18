@@ -50,8 +50,10 @@ desktop-web: web
 	rm -rf desktop/internal/webui/dist/assets desktop/internal/webui/dist/index.html
 	cp -R internal/webdist/dist/. desktop/internal/webui/dist/
 
-# Regenerate the desktop app icon assets (appicon.png + macOS icons.icns)
-# from assets/icon-source.png. Commit the output after replacing the source.
+# Regenerate the desktop app icon assets from assets/icon-source.png using the
+# macOS icon template (1024 canvas, 824x824 continuous-corner squircle shape,
+# 100px transparent outer margin, transparent corners): appicon.png +
+# multi-size icons.icns. Commit the output after replacing the source.
 desktop-icons:
 	$(GO) run ./tools/deskicon
 
