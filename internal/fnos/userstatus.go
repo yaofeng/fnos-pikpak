@@ -2,8 +2,7 @@ package fnos
 
 import (
 	"context"
-	"fmt"
-	"strings"
+	"errors"
 )
 
 // UserState is what the CS entry asks fnOS about the user a desktop token is
@@ -13,31 +12,29 @@ type UserState struct {
 	Disabled bool
 }
 
-// GetUserState asks the fnOS Open API whether a user still exists and is
-// active. The CS token middleware fails closed when this errors.
+// GetUserState verifies that fnOS still accepts the uid for this app.
 //
-// NOTE: the capability name and field mapping are verified on a real fnOS
-// device; if they differ, only this file changes.
+// The fnOS Open API does not expose a user-status capability or a trim.user.*
+// scope (calling trim.user.getUserInfo is rejected with HTTP 403 Forbidden /
+// code 200003), and there is no documented reliable signal that distinguishes
+// a disabled user from an active user with no granted folders. The documented
+// per-user capability trim.file.getUserAccessibleFolders (scope
+// trim.file.userAccess) is therefore the probe: only a well-formed success
+// response containing a paths array (an empty array is valid for a user with
+// no granted folders) means fnOS accepts the uid and the app's user scope.
+// Missing or malformed data is returned as an error so the CS middleware fails
+// closed with user_status_unavailable instead of treating it as active. If
+// fnOS later exposes an explicit disabled state or error code, map it to
+// Disabled here; only this adapter needs to change.
 func (c *Client) GetUserState(ctx context.Context, uid int) (UserState, error) {
 	var out struct {
-		Status   string `json:"status"`
-		Disabled bool   `json:"disabled"`
+		Paths *[]string `json:"paths"`
 	}
-	if err := c.Call(ctx, "trim.user.getUserInfo", map[string]any{"uid": uid}, &out); err != nil {
+	if err := c.Call(ctx, "trim.file.getUserAccessibleFolders", map[string]any{"uid": uid}, &out); err != nil {
 		return UserState{}, err
 	}
-	if out.Disabled {
-		return UserState{Exists: true, Disabled: true}, nil
+	if out.Paths == nil {
+		return UserState{}, errors.New("fnos: trim.file.getUserAccessibleFolders: response missing paths array")
 	}
-	status := strings.ToLower(strings.TrimSpace(out.Status))
-	switch status {
-	case "active", "enabled", "normal", "ok", "1":
-		return UserState{Exists: true}, nil
-	case "disabled", "inactive", "suspended", "locked", "banned", "0":
-		return UserState{Exists: true, Disabled: true}, nil
-	default:
-		// Fail closed: an empty or unknown status means the response did not
-		// match what this adapter expects, so the user is not treated as active.
-		return UserState{}, fmt.Errorf("fnos: user %d: unrecognized user status %q", uid, out.Status)
-	}
+	return UserState{Exists: true}, nil
 }

@@ -3,7 +3,6 @@
     "trim.file.userAccess",
     "trim.file.userAcl",
     "trim.file.path",
-    "trim.system.getPlatformConfig",
-    "trim.user.getUserInfo"
+    "trim.system.getPlatformConfig"
   ]
 }

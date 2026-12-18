@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"fnos-pikpak/cscontract"
+	"fnos-pikpak/internal/fnos"
+	"fnos-pikpak/internal/fnostest"
 	"fnos-pikpak/internal/store"
 )
 
@@ -161,16 +163,54 @@ func TestDesktopMuxRejectsInactiveUser(t *testing.T) {
 
 	deps.UserStatus = fakeUserStatus{err: errors.New("down")}
 	rec = desktopReq(NewDesktopMux(deps), http.MethodGet, "/api/me", plain, "2.8.0")
-	if rec.Code != http.StatusForbidden {
+	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("error status=%d body=%s", rec.Code, rec.Body)
 	}
-	assertErrorCode(t, rec, cscontract.CodeUserInactive)
+	assertErrorCode(t, rec, cscontract.CodeUserStatusUnavailable)
 
 	deps.UserStatus = fakeUserStatus{active: true}
 	rec = desktopReq(NewDesktopMux(deps), http.MethodGet, "/api/me", plain, "2.8.0")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("active status=%d body=%s", rec.Code, rec.Body)
 	}
+}
+
+// The fnOS Open API has no trim.user.* capability (it answers 403 Forbidden),
+// so the user-status probe must use the documented per-user folder capability;
+// a successful probe unlocks the CS request, while a gateway error fails
+// closed with user_status_unavailable rather than claiming the user is disabled.
+func TestDesktopMuxUserStatusUsesFnOSFolderCapability(t *testing.T) {
+	sock := fnostest.StartGateway(t, func(req string, data map[string]any) (int, string) {
+		if req != "trim.file.getUserAccessibleFolders" || data["uid"] != float64(1000) {
+			return 1, ""
+		}
+		return 0, `{"paths":["/vol1/1000/docs"]}`
+	})
+	deps, _ := newAuthTestDeps(t, "http://127.0.0.1:1")
+	deps.Fnos = &fnos.Client{SocketPath: sock, AppName: "pikpak", Token: func() string { return "test-token" }}
+	plain := "pkdt_aaaaaaaaaaaaaaaa_testtoken"
+	createDesktopTokenForTest(t, deps, 1000, "aaaaaaaaaaaaaaaa", plain, time.Now().Add(time.Hour))
+	h := NewDesktopMux(deps)
+
+	rec := desktopReq(h, http.MethodGet, "/api/desktop-token/self", plain, "2.8.0")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body)
+	}
+	// The CS listener has no built-in prefix: a path prefix only works behind
+	// a stripping reverse proxy, so a direct prefixed request is a 404 once
+	// authentication and the user-status check pass.
+	if rec := desktopReq(h, http.MethodGet, "/pikpak-cs/api/desktop-token/self", plain, "2.8.0"); rec.Code != http.StatusNotFound {
+		t.Fatalf("direct prefixed path status=%d body=%s", rec.Code, rec.Body)
+	}
+
+	forbiddenSock := fnostest.StartForbiddenGateway(t)
+	deps.Fnos = &fnos.Client{SocketPath: forbiddenSock, AppName: "pikpak", Token: func() string { return "test-token" }}
+	h = NewDesktopMux(deps)
+	rec = desktopReq(h, http.MethodGet, "/api/desktop-token/self", plain, "2.8.0")
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("forbidden status=%d body=%s", rec.Code, rec.Body)
+	}
+	assertErrorCode(t, rec, cscontract.CodeUserStatusUnavailable)
 }
 
 func TestDesktopMuxDoesNotExposeTokenManagement(t *testing.T) {
@@ -314,5 +354,45 @@ func TestDesktopMuxLogsAuthFailures(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), `"route":"GET /api/me"`) || !strings.Contains(buf.String(), `"status":200`) {
 		t.Fatalf("success not logged with route: %s", buf.String())
+	}
+}
+
+// A client that disconnects while the fnOS status probe is in flight must not
+// poison the 5-minute cache: the next request retries the gateway immediately.
+func TestDesktopMuxImmediateRetryAfterCanceledStatusCheck(t *testing.T) {
+	deps, _ := newAuthTestDeps(t, "http://127.0.0.1:1")
+	plain := "pkdt_aaaaaaaaaaaaaaaa_testtoken"
+	createDesktopTokenForTest(t, deps, 1000, "aaaaaaaaaaaaaaaa", plain, time.Now().Add(time.Hour))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	calls := 0
+	deps.UserStatus = NewCachedUserStatus(func(fctx context.Context, uid int) (bool, error) {
+		calls++
+		if calls == 1 {
+			cancel()
+			<-fctx.Done()
+			return false, fctx.Err()
+		}
+		return true, nil
+	}, 5*time.Minute, time.Now)
+	h := NewDesktopMux(deps)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/me", nil).WithContext(ctx)
+	req.Header.Set("Authorization", "Bearer "+plain)
+	req.Header.Set(cscontract.HeaderClientVersion, "2.8.0")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("canceled status=%d body=%s", rec.Code, rec.Body)
+	}
+	assertErrorCode(t, rec, cscontract.CodeUserStatusUnavailable)
+
+	rec = desktopReq(h, http.MethodGet, "/api/me", plain, "2.8.0")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("immediate retry status=%d body=%s", rec.Code, rec.Body)
+	}
+	if calls != 2 {
+		t.Fatalf("status probe calls=%d, want immediate retry (2)", calls)
 	}
 }
