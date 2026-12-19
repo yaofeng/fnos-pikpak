@@ -55,7 +55,7 @@ import { getLang, makeT } from '../i18n'
 type AccountError = { account_id: string; account_name?: string; error: string }
 type Page = { items: FileItem[]; next_page_token: string; account_errors?: AccountError[] }
 type Crumb = { id: string; name: string }
-type CachedList = { items: FileItem[]; token: string }
+type CachedList = { items: FileItem[]; token: string; accountErrors?: AccountError[] }
 
 // withAccount scopes a request path to one account: the server resolves an
 // empty id to the caller's default, so unbound-in-flight pages just omit it.
@@ -164,10 +164,15 @@ export default function Files() {
         const nextItems = reset ? page.items : [...itemsRef.current, ...page.items]
         itemsRef.current = nextItems
         const nextToken = page.next_page_token || ''
+        const nextErrors = page.account_errors ?? []
         setItems(nextItems)
         setToken(nextToken)
-        setAccountErrors(page.account_errors ?? [])
-        writeDir<CachedList>(cacheKeys.files(scope, folderKey, kind), { items: nextItems, token: nextToken })
+        setAccountErrors(nextErrors)
+        writeDir<CachedList>(cacheKeys.files(scope, folderKey, kind), {
+          items: nextItems,
+          token: nextToken,
+          accountErrors: nextErrors,
+        })
       } catch (e) {
         // The api layer already reported the ApiError itself; re-reporting it
         // here would double-count the failure in the notification history.
@@ -200,11 +205,13 @@ export default function Files() {
       try {
         const page = await apiGetQuiet<Page>(`files?${query}`)
         if (id !== reqId.current) return
+        const nextToken = page.next_page_token || ''
+        const nextErrors = page.account_errors ?? []
         itemsRef.current = page.items
         setItems(page.items)
-        setToken(page.next_page_token || '')
-        setAccountErrors(page.account_errors ?? [])
-        writeDir<CachedList>(key, { items: page.items, token: page.next_page_token || '' })
+        setToken(nextToken)
+        setAccountErrors(nextErrors)
+        writeDir<CachedList>(key, { items: page.items, token: nextToken, accountErrors: nextErrors })
       } catch (e) {
         if (id === reqId.current)
           notify(
@@ -234,13 +241,17 @@ export default function Files() {
     const key = cacheKeys.files(scope, folderKey, kind)
     const cached = readDir<CachedList>(key)
     if (cached) {
-      itemsRef.current = cached.entry.value.items
-      setItems(cached.entry.value.items)
-      setToken(cached.entry.value.token)
-      // The replayed folder has no per-account failures of its own; keep the
-      // previous folder's lines from lingering until a fetch resets them.
-      setAccountErrors([])
-      if (cached.fresh) {
+      const { items: cachedItems, token: cachedToken, accountErrors: cachedErrors } = cached.entry.value
+      itemsRef.current = cachedItems
+      setItems(cachedItems)
+      setToken(cachedToken)
+      // Per-account failures belong to the cached listing: replaying its rows
+      // without them would hide that some accounts' files are missing.
+      setAccountErrors(cachedErrors ?? [])
+      // Entries written before accountErrors was stored cannot say which
+      // accounts failed, so revalidate them quietly once instead of trusting
+      // them as fresh.
+      if (cached.fresh && Array.isArray(cachedErrors)) {
         // A fresh hit owns the render outright: orphan any request still in
         // flight for the folder we left — its response would otherwise pass
         // the reqId guard and paint that folder's rows and token into this
@@ -276,6 +287,8 @@ export default function Files() {
 
   useEffect(() => {
     if (!menu) return
+    // openMore stops the opening click from propagating here, so this
+    // listener only sees subsequent clicks.
     const close = () => setMenu(null)
     window.addEventListener('click', close)
     return () => window.removeEventListener('click', close)
@@ -568,6 +581,10 @@ export default function Files() {
   // 更多 opens the same context menu at the button, with the actions that act
   // on the current selection.
   function openMore(e: MouseEvent<HTMLButtonElement>) {
+    // The window listener that closes the menu is registered right after this
+    // state update commits; without stopping propagation this same click
+    // would reach it and close the menu immediately.
+    e.stopPropagation()
     const r = e.currentTarget.getBoundingClientRect()
     setMenu({ x: r.left, y: r.bottom + 4, file: null })
   }
