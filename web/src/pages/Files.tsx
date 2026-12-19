@@ -610,6 +610,9 @@ export default function Files() {
         >
           <RefreshIcon />
         </button>
+        {/* Empty span between refresh and the filter box; on macOS desktop it
+            is the draggable title-bar gap beside the sidebar brand. */}
+        <span className="titlebar-drag-gap" aria-hidden="true" />
         {/* A <form> of its own: a bare input joins Chrome's implicit "unowned"
             form, where the kept-alive Settings password field makes Chrome
             offer saved logins. See Favorites.tsx. */}

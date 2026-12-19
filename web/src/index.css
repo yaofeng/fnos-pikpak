@@ -3256,3 +3256,122 @@ button.link.danger {
   color: inherit;
   font-family: inherit;
 }
+
+/* macOS desktop hidden titlebar (Wails MacTitleBarHiddenInsetUnified).
+   The sidebar and page run to the top edge; native traffic lights occupy the
+   top-left corner, so the brand and the horizontal nav leave room for them.
+   Drag surfaces opt in with Wails' --wails-draggable property. */
+.mac-titlebar .sidebar {
+  gap: 16px;
+  padding-top: 14px;
+}
+
+.mac-titlebar .brand {
+  gap: 10px;
+  padding: 0 13px 8px 80px;
+  font-size: 20px;
+  letter-spacing: -0.6px;
+  --wails-draggable: drag;
+}
+
+.mac-titlebar .brand img {
+  width: 27px;
+  border-radius: 8px;
+}
+
+.mac-titlebar .page {
+  --page-top: 10px;
+}
+
+.mac-titlebar .fm-nav {
+  margin-bottom: 22px;
+}
+
+.mac-titlebar .fm-actions {
+  padding-bottom: 16px;
+}
+
+/* Connect screen: the background drags the window, the card keeps inputs and
+   buttons clickable, and loading text clears the traffic lights. */
+.mac-titlebar .desktop-connect {
+  --wails-draggable: drag;
+}
+
+.mac-titlebar .desktop-connect-card {
+  --wails-draggable: no-drag;
+}
+
+.mac-titlebar .desktop-loading {
+  padding: 60px 24px 24px;
+  --wails-draggable: drag;
+}
+
+.titlebar-drag-gap {
+  display: none;
+}
+
+.mac-titlebar .titlebar-drag-gap {
+  display: block;
+  flex: 1;
+  align-self: stretch;
+  --wails-draggable: drag;
+}
+
+/* The desktop window's minimum width (960px) still keeps the sidebar, so the
+   file toolbar tightens its spacing and type to stay on two rows. */
+@media (min-width: 901px) and (max-width: 1000px) and (orientation: landscape) {
+  .page {
+    --page-side: 24px;
+  }
+
+  .crumb.current,
+  .fm-title {
+    font-size: 20px;
+  }
+
+  .fm-search {
+    width: 180px;
+  }
+
+  .fm-nav,
+  .mac-titlebar .fm-nav {
+    margin-bottom: 16px;
+  }
+
+  .fm-actions {
+    gap: 6px;
+  }
+
+  .fm-actions button,
+  .fm-actions .btn-icon {
+    padding: 7px 7px;
+    gap: 4px;
+  }
+}
+
+@media (max-height: 750px) {
+  .mac-titlebar .sidebar {
+    gap: 8px;
+    padding-top: 12px;
+  }
+}
+
+/* Narrow / portrait layout becomes a horizontal top bar: reserve ~88px on
+   the left for the native traffic lights, leaving only the nav scrolling. */
+@media (max-width: 900px), (orientation: portrait) and (max-width: 1100px) {
+  .mac-titlebar .sidebar {
+    padding: 4px 8px 4px 88px;
+    gap: 8px;
+  }
+
+  .mac-titlebar .brand {
+    gap: 4px;
+    padding: 0 4px;
+    font-size: inherit;
+    letter-spacing: normal;
+  }
+
+  .mac-titlebar .page {
+    --page-top: 16px;
+  }
+}

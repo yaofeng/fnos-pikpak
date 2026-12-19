@@ -22,6 +22,7 @@ import (
 	"fnos-pikpak/desktop/internal/update"
 	"fnos-pikpak/desktop/internal/version"
 	"fnos-pikpak/desktop/internal/webui"
+	"fnos-pikpak/desktop/internal/windowopts"
 )
 
 // openBrowser opens a verified download URL in the system browser. The URL
@@ -87,7 +88,7 @@ func main() {
 		},
 		OnShutdown: func() { _ = srv.Close() },
 	})
-	app.Window.NewWithOptions(application.WebviewWindowOptions{
+	window := application.WebviewWindowOptions{
 		Name:      "main",
 		Title:     "PikPak",
 		Width:     1280,
@@ -95,7 +96,13 @@ func main() {
 		MinWidth:  960,
 		MinHeight: 600,
 		URL:       srv.URL(),
-	})
+	}
+	// macOS overlaps the page with the window controls and lets the React
+	// shell draw its own top bar; Windows and Linux keep the system title bar.
+	if windowopts.MacTitlebarFor(runtime.GOOS) == windowopts.TitlebarHiddenInsetUnified {
+		window.Mac.TitleBar = application.MacTitleBarHiddenInsetUnified
+	}
+	app.Window.NewWithOptions(window)
 	if err := app.Run(); err != nil {
 		log.Fatal(err)
 	}

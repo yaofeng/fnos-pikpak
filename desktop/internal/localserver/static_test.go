@@ -37,3 +37,19 @@ func TestStaticSPAFallbackAndMissingAsset404(t *testing.T) {
 		t.Fatalf("unknown client endpoint status=%d", status)
 	}
 }
+
+func TestStaticIndexInjectsDesktopPlatform(t *testing.T) {
+	for _, platform := range []string{"darwin", "windows"} {
+		srv := startTestServer(t, Options{Platform: platform})
+		res, err := http.Get(srv.URL())
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		want := `window.__PIKPAK_PLATFORM__="` + platform + `";`
+		if res.StatusCode != 200 || !strings.Contains(string(body), want) {
+			t.Fatalf("platform=%s status=%d body=%q", platform, res.StatusCode, body)
+		}
+	}
+}

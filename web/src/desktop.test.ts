@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { basePathFromPathname } from './basePath'
-import { isDesktopAuthError, isValidServerURL, normalizeServerURL, pickerMode } from './desktop'
+import { desktopPlatform, isDesktopAuthError, isMacDesktop, isValidServerURL, normalizeServerURL, pickerMode } from './desktop'
 import { tokenState, daysUntilExpiry } from './desktopTokens'
 
 afterEach(() => {
@@ -45,6 +45,26 @@ describe('desktop auth errors and pickers', () => {
     vi.stubGlobal('window', { location: { pathname: '/app/pikpak/' } })
     expect(pickerMode(true)).toBe('fnos')
     expect(pickerMode(false)).toBe('dev-prompt')
+  })
+})
+
+describe('desktop platform', () => {
+  test('reads the platform injected by the desktop bootstrap', () => {
+    vi.stubGlobal('window', { __PIKPAK_DESKTOP__: true, __PIKPAK_PLATFORM__: 'darwin', location: { pathname: '/p/abc/' } })
+    expect(desktopPlatform()).toBe('darwin')
+    expect(isMacDesktop()).toBe(true)
+  })
+  test('Windows keeps the system title bar and the web is never macOS desktop', () => {
+    vi.stubGlobal('window', { __PIKPAK_DESKTOP__: true, __PIKPAK_PLATFORM__: 'windows', location: { pathname: '/p/abc/' } })
+    expect(desktopPlatform()).toBe('windows')
+    expect(isMacDesktop()).toBe(false)
+    vi.stubGlobal('window', { __PIKPAK_PLATFORM__: 'darwin', location: { pathname: '/app/pikpak/' } })
+    expect(isMacDesktop()).toBe(false)
+  })
+  test('a missing platform is reported as empty', () => {
+    vi.stubGlobal('window', { __PIKPAK_DESKTOP__: true })
+    expect(desktopPlatform()).toBe('')
+    expect(isMacDesktop()).toBe(false)
   })
 })
 
