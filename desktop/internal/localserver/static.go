@@ -63,8 +63,9 @@ func (s *Server) serveStatic(w http.ResponseWriter, r *http.Request, rest string
 
 func (s *Server) writeIndex(w http.ResponseWriter, r *http.Request, index []byte) {
 	versionJSON, _ := json.Marshal(s.version)
+	platformJSON, _ := json.Marshal(s.platform)
 	script := "<script>window.__PIKPAK_DESKTOP__=true;window.__PIKPAK_CLIENT_VERSION__=" +
-		string(versionJSON) + ";</script>"
+		string(versionJSON) + ";window.__PIKPAK_PLATFORM__=" + string(platformJSON) + ";</script>"
 	html := string(index)
 	if i := strings.Index(strings.ToLower(html), "<head>"); i >= 0 {
 		html = html[:i+len("<head>")] + script + html[i+len("<head>"):]

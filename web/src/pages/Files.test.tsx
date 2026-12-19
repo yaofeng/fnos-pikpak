@@ -227,6 +227,20 @@ describe('Files toolbar more menu', () => {
   })
 })
 
+test('第一行在刷新和筛选框之间提供窗口拖拽空白区', async () => {
+  await mount()
+  const nav = container.querySelector('.fm-nav')
+  expect(nav).not.toBeNull()
+  const children = Array.from(nav!.children)
+  const refreshIndex = children.findIndex((el) => el.getAttribute('aria-label') === '刷新')
+  const formIndex = children.findIndex((el) => el.classList.contains('fm-search'))
+  const gapIndex = children.findIndex((el) => el.classList.contains('titlebar-drag-gap'))
+  expect(refreshIndex).toBeGreaterThanOrEqual(0)
+  expect(gapIndex).toBeGreaterThan(refreshIndex)
+  expect(gapIndex).toBeLessThan(formIndex)
+  expect(children[gapIndex].getAttribute('aria-hidden')).toBe('true')
+})
+
 describe('Files merged listing account errors', () => {
   test('重新挂载命中新鲜目录缓存时仍显示部分账号未加载的错误提示', async () => {
     h.apiGet.mockResolvedValue(accountErrorPage)

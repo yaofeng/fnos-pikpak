@@ -35,6 +35,9 @@ type Options struct {
 	UpdatePublicKeyHex string
 	Opener             func(string) error
 	PlatformKey        string
+	// Platform is the build's runtime.GOOS, exposed to the frontend bootstrap
+	// so it can enable macOS-only window chrome. Defaults to runtime.GOOS.
+	Platform string
 }
 
 type activeConn struct {
@@ -61,6 +64,7 @@ type Server struct {
 	updateFeedURL   string
 	updatePublicKey ed25519.PublicKey
 	platformKey     string
+	platform        string
 	opener          func(string) error
 	updateMu        sync.Mutex
 	lastUpdateURL   string
@@ -149,6 +153,10 @@ func Start(opts Options) (*Server, error) {
 	s.platformKey = opts.PlatformKey
 	if s.platformKey == "" {
 		s.platformKey = update.AssetKey(runtime.GOOS, runtime.GOARCH)
+	}
+	s.platform = opts.Platform
+	if s.platform == "" {
+		s.platform = runtime.GOOS
 	}
 	s.opener = opts.Opener
 	s.handler = s.routes()

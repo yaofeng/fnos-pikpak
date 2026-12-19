@@ -17,6 +17,21 @@ export function isDesktop(): boolean {
   return typeof window !== 'undefined' && (window as any).__PIKPAK_DESKTOP__ === true
 }
 
+// desktopPlatform is the GOOS the desktop binary was built for, injected by
+// the local server bootstrap. Older builds omit it and report ''.
+export function desktopPlatform(): string {
+  if (typeof window === 'undefined') return ''
+  const platform = (window as any).__PIKPAK_PLATFORM__
+  return typeof platform === 'string' ? platform : ''
+}
+
+// isMacDesktop reports the Wails macOS shell, whose window hides the native
+// title bar so the React shell draws a unified top bar beside the traffic
+// lights. Windows keeps the system title bar.
+export function isMacDesktop(): boolean {
+  return isDesktop() && desktopPlatform() === 'darwin'
+}
+
 export function clientVersion(): string {
   if (typeof window === 'undefined') return ''
   const v = (window as any).__PIKPAK_CLIENT_VERSION__
