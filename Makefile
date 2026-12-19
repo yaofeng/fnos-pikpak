@@ -1,5 +1,5 @@
 GO ?= go
-VERSION ?= 2.8.2
+VERSION ?= 3.0.0
 WAILS ?= wails3
 LDFLAGS := -s -w -X fnos-pikpak/internal/version.Version=$(VERSION)
 
