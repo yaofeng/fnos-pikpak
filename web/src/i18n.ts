@@ -58,7 +58,7 @@ const messages: Record<string, Entry> = {
     en: 'Account name is too long; 50 characters at most',
   },
   'account.switch_label': { 'zh-CN': '切换账号', en: 'Switch account' },
-  'account.all_accounts': { 'zh-CN': '-全部帐号-', en: '- All accounts -' },
+  'account.all_accounts': { 'zh-CN': '全部账号', en: 'All accounts' },
   'status.ok': { 'zh-CN': '正常', en: 'OK' },
   'status.reauth': { 'zh-CN': '需重新授权', en: 'Re-auth required' },
 
@@ -416,7 +416,8 @@ const messages: Record<string, Entry> = {
   'common.close': { 'zh-CN': '关闭', en: 'Close' },
   'common.collapse': { 'zh-CN': '收起', en: 'Collapse' },
   'app.transfer_title': { 'zh-CN': '共 {n} 个传输任务', en: '{n} active transfers' },
-  'app.transfer_line': { 'zh-CN': '{n} 个任务 ·', en: '{n} tasks ·' },
+  'app.transfer_line': { 'zh-CN': '{n} 个任务', en: '{n} tasks' },
+  'app.capacity': { 'zh-CN': '总容量', en: 'Capacity' },
 
   // ---- 文件列表 / File list ----
   'files.th_name': { 'zh-CN': '文件名', en: 'Name' },

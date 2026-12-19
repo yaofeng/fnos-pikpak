@@ -3,6 +3,7 @@ import { ApiError, apiDelete, apiGet, apiPost } from '../api'
 import { accountLabel } from '../accounts'
 import { useAccounts } from '../AccountContext'
 import AccountSwitcher from '../components/AccountSwitcher'
+import { RefreshIcon, TrashIcon } from '../components/icons'
 import { formatSize } from '../files'
 import {
   canRetry,
@@ -188,14 +189,14 @@ export default function Tasks() {
   const active = items.filter(isTaskActive).length
 
   return (
-    <section className="card task-page">
+    <section className="task-page">
       <div className="transfer-head">
-        <h2>{t('tasks.title')}</h2>
+        <h1>{t('tasks.title')}</h1>
+        {active > 0 && <span className="muted small">{t('tasks.active_count').replace('{n}', String(active))}</span>}
+        <AccountSwitcher accounts={accounts} scope={scope} onChange={setCurrent} />
         <div className="actions">
-          <AccountSwitcher accounts={accounts} scope={scope} onChange={setCurrent} />
-          {active > 0 && <span className="muted small">{t('tasks.active_count').replace('{n}', String(active))}</span>}
-          <button type="button" onClick={() => void load()} disabled={loading}>
-            {t('common.refresh')}
+          <button className="btn-icon" type="button" onClick={() => void load()} disabled={loading}>
+            <RefreshIcon /> {t('common.refresh')}
           </button>
           <button type="button" onClick={() => void clearFinished()} disabled={busy === 'clear'}>
             {t('tasks.clear_finished')}
@@ -216,7 +217,7 @@ export default function Tasks() {
           value={link}
           onChange={(e) => setLink(e.target.value)}
         />
-        <button type="submit" disabled={busy === 'create' || !link.trim()}>
+        <button className="primary" type="submit" disabled={busy === 'create' || !link.trim()}>
           {t('tasks.create')}
         </button>
       </form>
@@ -244,12 +245,12 @@ export default function Tasks() {
 
       <ul className="transfer-list">
         {items.map((task) => (
-          <li key={task.id} className={`transfer-row status-${task.phase === 'PHASE_TYPE_ERROR' ? 'failed' : 'ok'}`}>
+          <li key={task.id} className={`transfer-row ${task.phase}`}>
             <div className="transfer-line">
               <span className="transfer-name" title={taskTitle(task)}>
                 {taskTitle(task)}
               </span>
-              <span className={task.phase === 'PHASE_TYPE_ERROR' ? 'error small' : 'muted small'}>
+              <span className="job-status">
                 {taskStatusText(task, lang)}
               </span>
             </div>
@@ -271,7 +272,7 @@ export default function Tasks() {
             <div className="transfer-actions">
               {canRetry(task) && (
                 <button type="button" disabled={busy === `${task.id}:retry`} onClick={() => void retry(task)}>
-                  {t('tasks.retry')}
+                  <RefreshIcon /> {t('tasks.retry')}
                 </button>
               )}
               <button
@@ -280,7 +281,7 @@ export default function Tasks() {
                 disabled={busy === `${task.id}:delete`}
                 onClick={() => void remove(task)}
               >
-                {t('common.delete')}
+                <TrashIcon /> {t('common.delete')}
               </button>
             </div>
           </li>

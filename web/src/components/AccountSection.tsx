@@ -244,19 +244,17 @@ export function AccountSection() {
     ) : null
 
   return (
-    <section className="card">
+    <section className="card accounts">
       <div className="card-header">
         <h2>{t('account.title')}</h2>
-        <span style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 10 }}>
-          <span className={accounts.length > 0 ? 'tag tag-pass' : 'tag tag-warn'}>
-            {accounts.length > 0
-              ? t('account.bound_count').replace('{n}', String(accounts.length))
-              : t('account.unbound')}
-          </span>
-          <button type="button" onClick={() => startBind()} disabled={busy || !!flow}>
-            {busy ? t('account.requesting') : t('account.add')}
-          </button>
+        <span className="muted">
+          {accounts.length > 0
+            ? t('account.bound_count').replace('{n}', String(accounts.length))
+            : t('account.unbound')}
         </span>
+        <button type="button" onClick={() => startBind()} disabled={busy || !!flow}>
+          {busy ? t('account.requesting') : t('account.add')}
+        </button>
       </div>
 
       {accounts.length === 0 && !flow && <p className="muted">{t('account.empty_hint')}</p>}
@@ -264,24 +262,14 @@ export function AccountSection() {
       {accounts.map((acct) => {
         const tag = statusTag(acct, t)
         return (
-          // The row layout is inline: the stylesheet carries no account-card
-          // rule, and adding one is another task's file.
           <div key={acct.id}>
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 10,
-                padding: '10px 0',
-                borderBottom: '1px solid var(--border)',
-              }}
-            >
+            <div className="account-row">
               {acct.avatar ? (
                 <img className="fav-avatar" src={acct.avatar} alt="" referrerPolicy="no-referrer" />
               ) : (
-                <span className="fav-avatar blank" aria-hidden="true" />
+                <span className="account-avatar" aria-hidden="true">{Array.from(acct.display_name || acct.id)[0]}</span>
               )}
-              <div style={{ flex: 1, minWidth: 0 }}>
+              <div className="account-info">
                 <p>
                   {editingId === acct.id ? (
                     // Inline rename: pre-filled, Enter or blur commits, Esc
@@ -309,7 +297,7 @@ export function AccountSection() {
                 </p>
                 {acct.error && <p className="muted small">{acct.error}</p>}
               </div>
-              <div style={{ display: 'flex', gap: 8, flex: 'none' }}>
+              <div className="account-actions">
                 <button
                   type="button"
                   className="link"
@@ -323,7 +311,7 @@ export function AccountSection() {
                 </button>
                 <button
                   type="button"
-                  className="link"
+                  className="link danger"
                   disabled={pending}
                   onClick={() => setConfirmId(acct.id)}
                 >

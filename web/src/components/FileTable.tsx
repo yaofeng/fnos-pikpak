@@ -37,7 +37,7 @@ export default function FileTable({ items, selected, onSelect, onOpen, onMenu, o
   const hover = useFileHoverCard()
   return (
     <>
-    <table className={pathOf ? 'file-table search-results' : 'file-table'}>
+    <table className={pathOf ? 'file-table search-results' : 'file-table file-list'}>
       <thead>
         <tr>
           <th className="col-status" />
@@ -52,11 +52,13 @@ export default function FileTable({ items, selected, onSelect, onOpen, onMenu, o
         {items.map((f, index) => {
           const isSelected = selected?.has(f.id) ?? false
           const mark = badge?.(f)
+          const account = accountOf?.(f)
           const path = pathOf?.(f)
           return (
             <tr
               key={f.id}
               data-file-id={f.id}
+              aria-selected={isSelected}
               className={isSelected ? 'selected' : ''}
               draggable={Boolean(onDragStart)}
               onDragStart={() => onDragStart?.(f)}
@@ -96,7 +98,7 @@ export default function FileTable({ items, selected, onSelect, onOpen, onMenu, o
                       full name (and @account), and a browser tooltip would
                       paint over that card at the pointer. */}
                   <span className="name-text">{f.name}</span>
-                  {accountOf && <span className="muted small">{accountOf(f)}</span>}
+                  {account && <span className="file-account">{account}</span>}
                 </span>
               </td>
               {pathOf && (

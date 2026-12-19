@@ -2,7 +2,7 @@
 // buttons read the same next to native fnOS controls. Folder and file glyphs
 // are filled instead, the way the native file list draws them.
 import type { SVGProps } from 'react'
-import { fileKind, type FileItem, type FileKind } from '../files'
+import { fileKind, type FileTypeInfo, type FileKind } from '../files'
 
 type IconProps = { size?: number }
 
@@ -28,6 +28,22 @@ export function DownloadedIcon({ size = 16 }: IconProps) {
       <path d="M12 4v11" />
       <path d="m7 10 5 5 5-5" />
       <path d="M5 20h14" />
+    </svg>
+  )
+}
+
+export function CloudIcon({ size = 16 }: IconProps) {
+  return (
+    <svg {...stroke(size)}>
+      <path d="M7 19a5 5 0 0 1-1-9.9A7 7 0 0 1 19.6 11 4.1 4.1 0 0 1 19 19Z" />
+    </svg>
+  )
+}
+
+export function UpIcon({ size = 18 }: IconProps) {
+  return (
+    <svg {...stroke(size)}>
+      <path d="M12 20V4m-7 7 7-7 7 7" />
     </svg>
   )
 }
@@ -91,6 +107,14 @@ export function FolderPlusIcon({ size = 16 }: IconProps) {
       <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z" />
       <path d="M12 11v5" />
       <path d="M9.5 13.5h5" />
+    </svg>
+  )
+}
+
+export function PauseIcon({ size = 16 }: IconProps) {
+  return (
+    <svg {...stroke(size)}>
+      <path d="M8 5v14M16 5v14" strokeWidth="3" />
     </svg>
   )
 }
@@ -269,8 +293,8 @@ export function ShareIcon({ size = 16 }: IconProps) {
 export function GearIcon({ size = 16 }: IconProps) {
   return (
     <svg {...stroke(size)}>
-      <circle cx="12" cy="12" r="3.2" />
-      <path d="M12 3.5v2.2M12 18.3v2.2M20.5 12h-2.2M5.7 12H3.5M18 6l-1.6 1.6M7.6 16.4 6 18M18 18l-1.6-1.6M7.6 7.6 6 6" />
+      <circle cx="12" cy="12" r="3.3" />
+      <path d="m10 2-1 2.6-2.7 1L4 5 2 9l2 2v2l-2 2 2 4 2.3-.6 2.7 1L10 22h4l1-2.6 2.7-1L20 19l2-4-2-2v-2l2-2-2-4-2.3.6-2.7-1L14 2z" />
     </svg>
   )
 }
@@ -302,23 +326,21 @@ export function CloseIcon({ size = 16 }: IconProps) {
   )
 }
 
-// FolderGlyph is the blue two-tone folder the fnOS list and grid both use.
 function FolderGlyph({ size = 22 }: IconProps) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
-      <path
-        d="M3 6.3c0-1 .8-1.8 1.8-1.8h4.4c.5 0 1 .2 1.3.6l1.5 1.4h7.2c1 0 1.8.8 1.8 1.8v9.4c0 1-.8 1.8-1.8 1.8H4.8c-1 0-1.8-.8-1.8-1.8V6.3Z"
-        fill="#5a9ff3"
-      />
-      <path d="M3 9.2h18v8.5c0 1-.8 1.8-1.8 1.8H4.8c-1 0-1.8-.8-1.8-1.8V9.2Z" fill="#8ec2fa" />
+      <path fill="#ffb938" d="M1 6a2 2 0 0 1 2-2h6l2 2h10a2 2 0 0 1 2 2v10H1Z" />
+      <rect x="2" y="7" width="20" height="10" rx="1" fill="#fff9e8" />
+      <rect x="1" y="9" width="22" height="12" rx="1.8" fill="#ffc446" />
+      <path fill="#ffda78" d="M1 10.8Q1 9 2.8 9h18.4Q23 9 23 10.8V13H1Z" />
     </svg>
   )
 }
 
 const tints: Record<Exclude<FileKind, 'folder'>, string> = {
-  video: '#e2574c',
+  video: '#865fee',
   audio: '#8e6bd9',
-  image: '#3fa66a',
+  image: '#10a47a',
   archive: '#c98a2e',
   doc: '#4f9cf0',
   other: '#9aa0a6',
@@ -329,6 +351,22 @@ const tints: Record<Exclude<FileKind, 'folder'>, string> = {
 function FileGlyph({ kind, size = 22 }: { kind: FileKind; size?: number }) {
   if (kind === 'folder') return <FolderGlyph size={size} />
   const tint = tints[kind]
+  if (kind === 'video' || kind === 'image') {
+    return (
+      <svg {...stroke(size)} stroke="white" strokeWidth={1.4}>
+        <rect x="2" y="1" width="20" height="22" rx="5" stroke="none" fill={tint} />
+        {kind === 'video' ? (
+          <path d="M6 6h12v12H6z M9 6v12m6-12v12M6 10h3m6 0h3M6 14h3m6 0h3" />
+        ) : (
+          <>
+            <rect x="6" y="6" width="12" height="12" rx="2" />
+            <circle cx="10" cy="10" r="1" />
+            <path d="m7 17 4-4 2 2 3-3 2 2" />
+          </>
+        )}
+      </svg>
+    )
+  }
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
       <path
@@ -340,9 +378,6 @@ function FileGlyph({ kind, size = 22 }: { kind: FileKind; size?: number }) {
         strokeLinejoin="round"
       />
       <path d="M13.1 3.2v5.3h5.4" stroke={tint} strokeWidth="1.3" fill="none" strokeLinejoin="round" />
-      {kind === 'video' && (
-        <path d="M10.2 12.2v5l4.4-2.5-4.4-2.5Z" fill={tint} />
-      )}
       {kind === 'audio' && (
         <path
           d="M10 17v-4.6l3.6-.8v4.4"
@@ -351,12 +386,6 @@ function FileGlyph({ kind, size = 22 }: { kind: FileKind; size?: number }) {
           fill="none"
           strokeLinecap="round"
         />
-      )}
-      {kind === 'image' && (
-        <>
-          <circle cx="10" cy="12.6" r="1.1" fill={tint} />
-          <path d="m8 17 2.6-2.8 1.7 1.6 1.6-1.6L16 16.6" stroke={tint} strokeWidth="1.3" fill="none" strokeLinejoin="round" />
-        </>
       )}
       {kind === 'archive' && (
         <path d="M10 11h4M10 13.4h4M10 15.8h4" stroke={tint} strokeWidth="1.2" strokeLinecap="round" />
@@ -371,6 +400,6 @@ function FileGlyph({ kind, size = 22 }: { kind: FileKind; size?: number }) {
   )
 }
 
-export function FileIcon({ file, size = 22 }: { file: FileItem; size?: number }) {
+export function FileIcon({ file, size = 22 }: { file: FileTypeInfo; size?: number }) {
   return <FileGlyph kind={fileKind(file)} size={size} />
 }

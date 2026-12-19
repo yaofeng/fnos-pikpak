@@ -599,10 +599,13 @@ export default function Settings() {
 
   return (
     <>
-      <p className="muted small">{t('settings.privacy_line').replace('{uid}', String(me?.uid ?? '—'))}</p>
+      <header className="page-header">
+        <h1>{t('nav.settings')}</h1>
+        <span className="muted">{t('settings.privacy_line').replace('{uid}', String(me?.uid ?? '—'))}</span>
+      </header>
       <AccountSection />
 
-      <section className="card">
+      <section className="card preferences">
         <div className="card-header">
           <h2>{t('settings.title')}</h2>
           <div className="settings-bar">

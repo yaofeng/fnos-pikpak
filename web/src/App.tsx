@@ -1,5 +1,6 @@
 import { Activity, lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
+import logo from '../../ICON.PNG?inline'
 import { apiGet } from './api'
 import { AccountProvider, useAccounts } from './AccountContext'
 import { sumQuota } from './accounts'
@@ -8,7 +9,7 @@ import MessageCenter from './components/MessageCenter'
 import DialogHost from './components/DialogHost'
 import DesktopGate from './components/DesktopGate'
 import { isDesktop } from './desktop'
-import { BookmarkIcon, FolderIcon, GearIcon, GlobeIcon, MagnetIcon, StarIcon, TransferIcon, TrashIcon, WrenchIcon } from './components/icons'
+import { BookmarkIcon, CloudIcon, FolderIcon, GearIcon, GlobeIcon, MagnetIcon, StarIcon, TransferIcon, TrashIcon, WrenchIcon } from './components/icons'
 import { detectLang, makeT, setLang, type Lang } from './i18n'
 import { activePath, KEEP_ALIVE_PATHS, nextVisited, pageKey, restoreScroll, saveScroll } from './keepAlive'
 import { resetCache } from './listCache'
@@ -61,15 +62,15 @@ const navItems = [
 ]
 
 const navIcons: Record<string, ReactNode> = {
-  '/files': <FolderIcon size={17} />,
-  '/trash': <TrashIcon size={17} />,
-  '/transfers': <TransferIcon size={17} />,
-  '/tasks': <MagnetIcon size={17} />,
-  '/favorites': <BookmarkIcon size={17} />,
-  '/video-favorites': <StarIcon size={17} />,
-  '/search': <GlobeIcon size={17} />,
-  '/settings': <GearIcon size={17} />,
-  '/debug': <WrenchIcon size={17} />,
+  '/files': <FolderIcon size={20} />,
+  '/trash': <TrashIcon size={20} />,
+  '/transfers': <TransferIcon size={20} />,
+  '/tasks': <MagnetIcon size={20} />,
+  '/favorites': <BookmarkIcon size={20} />,
+  '/video-favorites': <StarIcon size={20} />,
+  '/search': <GlobeIcon size={20} />,
+  '/settings': <GearIcon size={20} />,
+  '/debug': <WrenchIcon size={20} />,
 }
 
 // transferSummary is what the sidebar reports while transfers run: the bytes
@@ -170,6 +171,19 @@ function Shell() {
     if (page) setVisited((prev) => nextVisited(prev, page))
   }, [page])
 
+  // The navigation strip can scroll horizontally in a narrow window.
+  const navRef = useRef<HTMLElement>(null)
+  useLayoutEffect(() => {
+    const nav = navRef.current
+    const active = nav?.querySelector('.active')
+    if (!nav || !active) return
+    const observer = new ResizeObserver(() => {
+      active.scrollIntoView({ block: 'nearest', inline: 'center' })
+    })
+    observer.observe(nav)
+    return () => observer.disconnect()
+  }, [page, lang])
+
   // Scroll memory for the five plain pages whose scroller is <main> itself
   // (tasks, transfers, trash, settings): hiding such a page's
   // Activity removes its height and the browser clamps main.scrollTop to 0,
@@ -217,7 +231,7 @@ function Shell() {
     return () => window.removeEventListener('pikpak:account-changed', onAccount)
   }, [])
 
-  // The quota pill follows the accounts: a restore, download or upload on the
+  // The quota meter follows the accounts: a restore, download or upload on the
   // NAS changes usage, so the list is re-read every 10 seconds while bound.
   // The server serves cached per-account snapshots, so the poll is cheap.
   useEffect(() => {
@@ -332,8 +346,8 @@ function Shell() {
   return (
     <div className="app">
       <aside className="sidebar">
-        <div className="brand">PikPak</div>
-        <nav className="nav">
+        <div className="brand"><img src={logo} alt="" /><span>PikPak</span></div>
+        <nav ref={navRef} className="nav">
           {navItems.map((item) => (
             <NavLink key={item.to} to={item.to} className={({ isActive }) => (isActive ? 'nav-item active' : 'nav-item')}>
               {navIcons[item.to]}
@@ -344,20 +358,15 @@ function Shell() {
         <div className="sidebar-foot">
           {transfer && (
             <div className="sidebar-transfer" title={t('app.transfer_title').replace('{n}', String(transfer.active))}>
-              <div className="sidebar-transfer-bar">
-                <span
-                  style={{
-                    width: transfer.size > 0 ? `${Math.min(100, (transfer.bytes / transfer.size) * 100)}%` : '0',
-                  }}
-                />
-              </div>
               <div className="sidebar-transfer-line">
-                <span>
-                  {t('app.transfer_line').replace('{n}', String(transfer.active))}{' '}
-                  {transfer.size > 0
-                    ? `${Math.min(100, Math.floor((transfer.bytes / transfer.size) * 100))}%`
-                    : '—'}
-                </span>
+                <TransferIcon />
+                {t('app.transfer_line').replace('{n}', String(transfer.active))}
+                <strong>
+                  {transfer.size > 0 ? `${Math.min(100, Math.floor((transfer.bytes / transfer.size) * 100))}%` : '—'}
+                </strong>
+              </div>
+              <div className="sidebar-meter">
+                <span style={{ width: transfer.size > 0 ? `${Math.min(100, (transfer.bytes / transfer.size) * 100)}%` : '0' }} />
               </div>
               <div className="sidebar-transfer-line muted">
                 <span>↓ {transfer.rates ? formatSpeed(transfer.down) : '—'}</span>
@@ -366,16 +375,17 @@ function Shell() {
             </div>
           )}
           {accounts.length > 0 && (
-            <span className="quota-pill sidebar-quota" title={`${pct.toFixed(1)}%`}>
-              <span
-                className="quota-fill"
-                aria-hidden="true"
-                style={{ width: pct > 0 ? `max(${pct}%, 4px)` : '0' }}
-              />
-              <span className="quota-text">
-                {formatBytes(usage)} / {formatBytes(limit)}
-              </span>
-            </span>
+            <div className="sidebar-quota" title={`${pct.toFixed(1)}%`}>
+              <div className="sidebar-transfer-line">
+                <CloudIcon />
+                {t('app.capacity')}
+                <strong>{limit > 0 ? `${Math.floor(pct)}%` : '—'}</strong>
+              </div>
+              <div className="sidebar-meter">
+                <span style={{ width: pct > 0 ? `max(${pct}%, 4px)` : '0' }} />
+              </div>
+              <span className="muted">{formatBytes(usage)} / {formatBytes(limit)}</span>
+            </div>
           )}
           <div className="sidebar-settings-row">
             <NavLink to="/settings" className={({ isActive }) => (isActive ? 'nav-item active' : 'nav-item')}>
@@ -393,7 +403,7 @@ function Shell() {
         </div>
       </aside>
 
-      <div className="content">
+      <div className={page === '/settings' ? 'content settings-content' : 'content'}>
 
         {me && !me.bound && location.pathname !== '/settings' && (
           <div className="notice">
