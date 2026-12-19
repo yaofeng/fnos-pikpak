@@ -30,7 +30,10 @@ export type SortKey = 'name' | 'size' | 'modified'
 export type SortDir = 'asc' | 'desc'
 export type KindFilter = 'all' | 'folder' | 'file'
 
-export function isFolder(f: FileItem): boolean {
+// Transfer rows can supply a file name and kind before a drive item exists.
+export type FileTypeInfo = Pick<FileItem, 'name' | 'kind'> & Partial<FileItem>
+
+export function isFolder(f: FileTypeInfo): boolean {
   return f.kind === 'drive#folder'
 }
 
@@ -162,7 +165,7 @@ export function formatSize(n: number): string {
   return `${v >= 100 || i === 0 ? Math.round(v) : v.toFixed(1)} ${units[i]}`
 }
 
-export function isVideo(f: FileItem): boolean {
+export function isVideo(f: FileTypeInfo): boolean {
   // A folder is a container even when its name ends in a video extension; the
   // icon, the play actions and previewMode must not see it as media.
   if (isFolder(f)) return false
@@ -205,7 +208,7 @@ function extensionOf(name: string): string {
   return dot < 0 ? '' : name.slice(dot + 1).toLowerCase()
 }
 
-export function isImage(f: FileItem): boolean {
+export function isImage(f: FileTypeInfo): boolean {
   if (isFolder(f)) return false
   if (f.category === 'IMAGE') return true
   if ((f.mime_type ?? '').startsWith('image/')) return true
@@ -214,7 +217,7 @@ export function isImage(f: FileItem): boolean {
 
 // fileKind decides which icon a row shows, the way fnOS 文件管理 picks icons:
 // the server's category and mime type first, then the extension.
-export function fileKind(f: FileItem): FileKind {
+export function fileKind(f: FileTypeInfo): FileKind {
   if (isFolder(f)) return 'folder'
   if (isVideo(f)) return 'video'
   const mime = f.mime_type ?? ''

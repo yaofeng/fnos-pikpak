@@ -1,3 +1,5 @@
+import { useLayoutEffect, useRef } from 'react'
+import { ChevronRight } from './icons'
 import { getLang, makeT } from '../i18n'
 
 type Crumb = { id: string; name: string }
@@ -10,11 +12,17 @@ type Props = {
 
 export default function Breadcrumb({ stack, onNavigate, onDropOn }: Props) {
   const t = makeT(getLang())
+  const pathRef = useRef<HTMLElement>(null)
+  useLayoutEffect(() => {
+    const path = pathRef.current
+    if (path) path.scrollLeft = path.scrollWidth
+  }, [stack])
+
   return (
-    <nav className="breadcrumb">
+    <nav ref={pathRef} className="breadcrumb">
       <button
         type="button"
-        className="crumb"
+        className={stack.length === 0 ? 'crumb current' : 'crumb'}
         onClick={() => onNavigate(-1)}
         onDragOver={(e) => e.preventDefault()}
         onDrop={(e) => {
@@ -28,7 +36,7 @@ export default function Breadcrumb({ stack, onNavigate, onDropOn }: Props) {
           are the path), so an id key would repeat across the stack. */}
       {stack.map((c, i) => (
         <span key={`${c.id}:${i}`} className="crumb-wrap">
-          <span className="crumb-sep">/</span>
+          <ChevronRight />
           <button
             type="button"
             className={i === stack.length - 1 ? 'crumb current' : 'crumb'}

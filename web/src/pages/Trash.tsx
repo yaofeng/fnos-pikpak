@@ -213,7 +213,6 @@ export default function Trash() {
   return (
     <section>
       <div className="fm-nav">
-        <AccountSwitcher accounts={accounts} scope={scope} onChange={setCurrent} />
         <div className="crumb-box">
           <span className="fm-title">{t('trash.title')}</span>
         </div>
@@ -227,11 +226,12 @@ export default function Trash() {
         >
           <RefreshIcon />
         </button>
+        <AccountSwitcher accounts={accounts} scope={scope} onChange={setCurrent} />
       </div>
 
       <div className="fm-actions">
         <button
-          className="btn-icon"
+          className="btn-icon primary"
           type="button"
           onClick={() => void run('untrash', ids)}
           disabled={busy || ids.length === 0}
@@ -240,7 +240,7 @@ export default function Trash() {
           {t('trash.restore')}
         </button>
         <button
-          className="btn-icon"
+          className="btn-icon danger"
           type="button"
           onClick={() => void run('delete', ids)}
           disabled={busy || ids.length === 0}
@@ -275,7 +275,7 @@ export default function Trash() {
         </p>
       )}
 
-      {!loading && items.length === 0 && <p className="muted">{t('trash.empty_state')}</p>}
+      {!loading && items.length === 0 && <div className="empty-state"><TrashIcon size={32} />{t('trash.empty_state')}</div>}
 
       {items.length > 0 && (
         <div className="file-body" ref={bodyRef} onMouseDown={startMarquee}>

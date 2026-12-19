@@ -354,6 +354,7 @@ export default function VideoFavorites() {
 
   return (
     <section className="file-page">
+      <h1 className="page-header">{t('nav.videoFavorites')}</h1>
       <div className="actions fm-actions">
         <button type="button" disabled={!one || busy !== ''} onClick={() => one && void preview(one)}>
           <StarIcon /> {t('vfav.preview')}

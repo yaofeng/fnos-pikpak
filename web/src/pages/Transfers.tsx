@@ -3,6 +3,9 @@ import { ApiError, apiDelete, apiGet, apiPost } from '../api'
 import { accountLabel } from '../accounts'
 import { useAccounts } from '../AccountContext'
 import AccountSwitcher from '../components/AccountSwitcher'
+import {
+  CloseIcon, DownloadIcon, FileIcon, FolderIcon, PauseIcon, PlayIcon, RefreshIcon, UploadIcon,
+} from '../components/icons'
 import { formatSize } from '../files'
 import { hostAvailable, openFolder } from '../fnosSdk'
 import {
@@ -132,23 +135,22 @@ export default function Transfers() {
   const active = items.filter(isActive).length
 
   return (
-    <section className="card transfer-page">
+    <section className="transfer-page">
       <div className="transfer-head">
-        <div className="tabs">
-          <button type="button" className={tab === 'downloads' ? 'tab active' : 'tab'} onClick={() => setTab('downloads')}>
-            {t('common.download')} {shownDownloads.length ? `(${shownDownloads.length})` : ''}
-          </button>
-          <button type="button" className={tab === 'uploads' ? 'tab active' : 'tab'} onClick={() => setTab('uploads')}>
-            {t('common.upload')} {shownUploads.length ? `(${shownUploads.length})` : ''}
-          </button>
-        </div>
-        <div className="actions">
-          <AccountSwitcher accounts={accounts} scope={scope} onChange={setCurrent} />
-          {active > 0 && <span className="muted small">{t('tasks.active_count').replace('{n}', String(active))}</span>}
-          <button type="button" onClick={() => void load(tab)} disabled={loading}>
-            {t('common.refresh')}
-          </button>
-        </div>
+        <h1>{t('nav.transfers')}</h1>
+        <button className="btn-icon" type="button" onClick={() => void load(tab)} disabled={loading}>
+          <RefreshIcon /> {t('common.refresh')}
+        </button>
+        <AccountSwitcher accounts={accounts} scope={scope} onChange={setCurrent} />
+      </div>
+      <div className="tabs">
+        <button type="button" aria-pressed={tab === 'downloads'} className="tab" onClick={() => setTab('downloads')}>
+          <DownloadIcon /> {t('common.download')} {shownDownloads.length > 0 && <span>{shownDownloads.length}</span>}
+        </button>
+        <button type="button" aria-pressed={tab === 'uploads'} className="tab" onClick={() => setTab('uploads')}>
+          <UploadIcon /> {t('common.upload')} {shownUploads.length > 0 && <span>{shownUploads.length}</span>}
+        </button>
+        {active > 0 && <span className="muted small">{t('tasks.active_count').replace('{n}', String(active))}</span>}
       </div>
 
       <p className="muted small">
@@ -166,10 +168,11 @@ export default function Transfers() {
           return (
             <li key={job.id} className={`transfer-row status-${job.status}`}>
               <div className="transfer-line">
+                <FileIcon file={{ name: jobName(job), kind: 'drive#file' }} size={24} />
                 <span className="transfer-name" title={job.dest_path || job.local_path || jobName(job)}>
                   {jobName(job)}
                 </span>
-                <span className={job.status === 'failed' ? 'error small' : 'muted small'}>{statusText(job, lang)}</span>
+                <span className="job-status">{statusText(job, lang)}</span>
               </div>
 
               <div className="progress" aria-label={`${pct}%`}>
@@ -178,8 +181,8 @@ export default function Transfers() {
 
               <div className="transfer-line small muted">
                 <span>
-                  {accountLabel(byId, job.account_id, undefined, lang)} · {pct}% · {formatSize(transferred(job))}
-                  {job.size ? ` / ${formatSize(job.size)}` : ''}
+                  <strong>{pct}%</strong> {formatSize(transferred(job))}
+                  {job.size ? ` / ${formatSize(job.size)}` : ''} · {accountLabel(byId, job.account_id, undefined, lang)}
                 </span>
                 <span>
                   {running && speed > 0 ? `${formatSize(speed)}/s` : ''}
@@ -190,22 +193,23 @@ export default function Transfers() {
               <div className="transfer-actions">
                 {canPause(job) && (
                   <button type="button" disabled={busy === `${job.id}:pause`} onClick={() => void control(tab, job, 'pause')}>
-                    {t('transfers.pause')}
+                    <PauseIcon /> {t('transfers.pause')}
                   </button>
                 )}
                 {canResume(job) && (
                   <button type="button" disabled={busy === `${job.id}:resume`} onClick={() => void control(tab, job, 'resume')}>
+                    {job.status === 'failed' ? <RefreshIcon /> : <PlayIcon />}
                     {job.status === 'failed' ? t('tasks.retry') : t('transfers.resume')}
                   </button>
                 )}
                 {canCancel(job) && (
                   <button type="button" className="danger" disabled={busy === `${job.id}:cancel`} onClick={() => void control(tab, job, 'cancel')}>
-                    {t('common.cancel')}
+                    <CloseIcon /> {t('common.cancel')}
                   </button>
                 )}
                 {tab === 'downloads' && job.status === 'done' && canOpenFolder && (
                   <button type="button" onClick={() => void openFolder(job.dest_dir || '')}>
-                    {t('transfers.open_folder')}
+                    <FolderIcon /> {t('transfers.open_folder')}
                   </button>
                 )}
                 {!isActive(job) && (

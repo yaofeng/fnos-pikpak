@@ -1,6 +1,6 @@
 import { useState, type MouseEvent, type ReactNode } from 'react'
-import { formatSize, isFolder, type FileItem } from '../files'
-import { FileIcon } from './icons'
+import { formatSize, isFolder, isVideo, type FileItem } from '../files'
+import { CheckIcon, FileIcon, PlayIcon } from './icons'
 import { useFileHoverCard, type HoverInfo } from './FileHoverCard'
 
 type Props = {
@@ -19,7 +19,7 @@ type Props = {
   // thumbSrc maps a file to a thumbnail URL. A tile falls back to its icon
   // when the request fails (no thumbnail, expired link, offline).
   thumbSrc?: (f: FileItem) => string
-  // badge draws a local status in the tile's bottom-left corner: a check for
+  // badge draws a local status in the tile's top-right corner: a check for
   // 已转存, a star for a video in 视频收藏夹. The caller decides which one wins.
   badge?: (f: FileItem) => { icon: ReactNode; title: string; kind: 'restored' | 'star' | 'downloaded' } | null
   // accountOf names the account a merged row came from, shown as muted small
@@ -40,6 +40,7 @@ export default function FileGrid({ items, selected, onSelect, onOpen, onMenu, on
     <div className="file-grid" role="listbox" aria-multiselectable="true">
       {items.map((f, index) => {
         const mark = badge?.(f)
+        const account = accountOf?.(f)
         return (
         <div
           key={f.id}
@@ -89,6 +90,8 @@ export default function FileGrid({ items, selected, onSelect, onOpen, onMenu, on
             ) : (
               <FileIcon file={f} size={56} />
             )}
+            {selected.has(f.id) && <span className="tile-check"><CheckIcon size={14} /></span>}
+            {isVideo(f) && <span className="tile-video"><PlayIcon size={13} /></span>}
             {mark && (
               <span className={`tile-badge ${mark.kind}`} title={mark.title} aria-label={mark.title}>
                 {mark.icon}
@@ -100,7 +103,7 @@ export default function FileGrid({ items, selected, onSelect, onOpen, onMenu, on
             {/* The hover card carries the full name and account, so the tile
                 name stays free of a native title tooltip that would cover it. */}
             <span className="tile-name">{f.name}</span>
-            {accountOf && <span className="muted small">{accountOf(f)}</span>}
+            {account && <span className="file-account">{account}</span>}
           </div>
         </div>
         )

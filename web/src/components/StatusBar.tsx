@@ -6,7 +6,7 @@ import { getLang, makeT } from '../i18n'
 export default function StatusBar({ selected, total }: { selected: number; total: number }) {
   const t = makeT(getLang())
   return (
-    <div className="status-bar">
+    <div className={selected > 0 ? 'status-bar has-selection' : 'status-bar'}>
       <span>
         {selected > 0
           ? t('statusbar.selected_of').replace('{n}', String(selected)).replace('{total}', String(total))

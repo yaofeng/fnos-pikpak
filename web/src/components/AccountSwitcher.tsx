@@ -1,4 +1,5 @@
 import type { AccountInfo } from '../accounts'
+import { GlobeIcon } from './icons'
 import { getLang, makeT } from '../i18n'
 
 // accountLabel is the name-only option text: the stored label the user set,
@@ -11,7 +12,7 @@ function accountLabel(a: AccountInfo): string {
 
 // AccountSwitcher is the account picker the 我的文件 and 回收站 toolbars open
 // with: its value is the context's scope — the fixed first option 'all'
-// (-全部帐号-) is the merged view, the rest pick one account. With fewer than
+// is the merged view, the rest pick one account. With fewer than
 // two accounts there is nothing to choose, so it renders nothing and a
 // single-account user never learns the switcher exists.
 export default function AccountSwitcher({ accounts, scope, onChange }: {
@@ -21,8 +22,12 @@ export default function AccountSwitcher({ accounts, scope, onChange }: {
 }) {
   if (accounts.length < 2) return null
   const t = makeT(getLang())
+  const current = accounts.find((a) => a.id === scope)
   return (
-    <label className="fm-pick">
+    <label className="fm-pick account-switch">
+      <span className="account-avatar" aria-hidden="true">
+        {current ? Array.from(accountLabel(current))[0] : <GlobeIcon />}
+      </span>
       <select value={scope} onChange={(e) => onChange(e.target.value)} aria-label={t('account.switch_label')}>
         <option value="all">{t('account.all_accounts')}</option>
         {accounts.map((a) => (

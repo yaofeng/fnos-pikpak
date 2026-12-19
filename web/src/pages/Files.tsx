@@ -13,7 +13,8 @@ import Player from '../components/Player'
 import ServerBrowser from '../components/ServerBrowser'
 import { pickerMode } from '../desktop'
 import {
-  ChevronLeft,
+  UpIcon,
+  FolderIcon,
   DownloadIcon,
   DownloadedIcon,
   FolderPlusIcon,
@@ -115,6 +116,23 @@ export default function Files() {
   // and grid share this one deduped source (跨页同名目录也合并：去重吃的是
   // 累计已加载 items). Single-account listings pass through untouched.
   const visible = merged ? mergeFolderRows(items) : items
+  // Only duplicate names need a visible account suffix in the merged view.
+  const duplicateNames = useMemo(() => {
+    const duplicates = new Set<string>()
+    if (merged) {
+      const seen = new Set<string>()
+      for (const file of items) {
+        if (isFolder(file)) continue
+        if (seen.has(file.name)) duplicates.add(file.name)
+        seen.add(file.name)
+      }
+    }
+    return duplicates
+  }, [items, merged])
+  function accountSuffix(file: FileItem) {
+    if (isFolder(file) || !duplicateNames.has(file.name)) return ''
+    return `@${accountLabel(byId, file.account_id, file.account_name, lang)}`
+  }
   const shown = sortFiles(filterFiles(visible, q, kind), sortKey, sortDir)
   // Selection is by list position, like the Finder: click selects one,
   // Command/Control adds or removes, Shift takes the range, and a drag on the
@@ -559,9 +577,11 @@ export default function Files() {
   return (
     <section className="file-page">
       <div className="fm-nav">
-        <AccountSwitcher accounts={accounts} scope={scope} onChange={setCurrent} />
+        <div className="crumb-box">
+          <Breadcrumb stack={stack} onNavigate={navigate} onDropOn={handleDrop} />
+        </div>
         <button className="icon-btn" type="button" onClick={goUp} disabled={stack.length === 0} title={t('share.up_title')} aria-label={t('share.up_title')}>
-          <ChevronLeft />
+          <UpIcon />
         </button>
         <button
           className="icon-btn"
@@ -573,9 +593,6 @@ export default function Files() {
         >
           <RefreshIcon />
         </button>
-        <div className="crumb-box">
-          <Breadcrumb stack={stack} onNavigate={navigate} onDropOn={handleDrop} />
-        </div>
         {/* A <form> of its own: a bare input joins Chrome's implicit "unowned"
             form, where the kept-alive Settings password field makes Chrome
             offer saved logins. See Favorites.tsx. */}
@@ -591,11 +608,12 @@ export default function Files() {
             onChange={(e) => setQ(e.target.value)}
           />
         </form>
+        <AccountSwitcher accounts={accounts} scope={scope} onChange={setCurrent} />
       </div>
 
       <div className="fm-actions">
         <button
-          className="btn-icon"
+          className="btn-icon primary"
           type="button"
           onClick={() => void uploadFiles()}
           disabled={merged || busy}
@@ -615,24 +633,26 @@ export default function Files() {
           {t('files.new_folder')}
         </button>
         <button
-          className="btn-icon"
+          className="btn-icon compact-action"
+          aria-label={t('common.download')}
           type="button"
           onClick={() => void download(selectedIds)}
           disabled={busy || selectedIds.length === 0}
         >
           <DownloadIcon />
-          {t('common.download')}
+          <span>{t('common.download')}</span>
         </button>
         <button
-          className="btn-icon"
+          className="btn-icon compact-action"
+          aria-label={t('common.delete')}
           type="button"
           onClick={() => setRemoveAsk(selectedIds)}
           disabled={busy || selectedIds.length === 0}
         >
           <TrashIcon />
-          {t('common.delete')}
+          <span>{t('common.delete')}</span>
         </button>
-        <button className="btn-icon" type="button" onClick={openMore}>
+        <button className="btn-icon more-action" type="button" onClick={openMore}>
           <MoreIcon />
           {t('files.more')}
         </button>
@@ -703,7 +723,10 @@ export default function Files() {
       )}
 
       {!loading && shown.length === 0 && (
-        <p className="muted">{items.length === 0 ? t('files.empty_folder') : t('files.no_match')}</p>
+        <div className="empty-state">
+          {items.length === 0 ? <FolderIcon size={32} /> : <SearchIcon size={32} />}
+          <p>{items.length === 0 ? t('files.empty_folder') : t('files.no_match')}</p>
+        </div>
       )}
 
       <div className="file-body" ref={bodyRef} onMouseDown={startMarquee}>
@@ -732,11 +755,13 @@ export default function Files() {
                 ? { icon: <DownloadedIcon size={13} />, title: t('share.badge_downloaded'), kind: 'downloaded' as const }
                 : null
             }
+            accountOf={accountSuffix}
             thumbSrc={(f) => `${basePath}/api/${thumbPath(f.id, undefined, f.account_id || accountId)}`}
             hoverInfo={(f) => ({ account: accountLabel(byId, f.account_id || accountId, f.account_name, lang) })}
           />
         ) : (
           <FileGrid
+            accountOf={accountSuffix}
             thumbSrc={(f) => `${basePath}/api/${thumbPath(f.id, undefined, f.account_id || accountId)}`}
             items={shown}
             selected={selected}
@@ -952,17 +977,17 @@ export default function Files() {
             aria-label={t('common.delete')}
             onClick={(e) => e.stopPropagation()}
           >
-            <h3>{t('files.remove_ask').replace('{n}', String(removeAsk.length))}</h3>
+            <h3><TrashIcon size={20} /> {t('files.remove_ask').replace('{n}', String(removeAsk.length))}</h3>
             <p className="muted small">{t('files.remove_hint')}</p>
-            <div className="actions">
-              <button type="button" className="primary" disabled={busy} onClick={() => void remove(removeAsk, 'trash')}>
-                {t('files.trash_it')}
-              </button>
+            <div className="actions remove-actions">
               <button type="button" className="danger" disabled={busy} onClick={() => void remove(removeAsk, 'delete')}>
                 {t('trash.delete_forever')}
               </button>
-              <button type="button" onClick={() => setRemoveAsk(null)}>
+              <button type="button" autoFocus onClick={() => setRemoveAsk(null)}>
                 {t('common.cancel')}
+              </button>
+              <button type="button" className="primary" disabled={busy} onClick={() => void remove(removeAsk, 'trash')}>
+                {t('files.trash_it')}
               </button>
             </div>
           </div>
