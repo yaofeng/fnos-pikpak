@@ -2244,6 +2244,10 @@ button.link.danger {
   gap: 8px;
   width: min(420px, calc(100vw - 32px));
   z-index: 60;
+  /* The stack sits over the top-right toolbar. Clicks in the gaps between
+     toasts must pass through to the buttons beneath; each .toast opts back
+     into pointer events for its own controls. */
+  pointer-events: none;
 }
 
 .toast {
@@ -2254,6 +2258,7 @@ button.link.danger {
   font-size: 13px;
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.15);
   animation: toast-in 300ms ease-out;
+  pointer-events: auto;
 }
 
 /* Each kind colours its border and message explicitly, so error is never the
