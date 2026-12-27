@@ -178,6 +178,7 @@ func registerCommonRoutes(mux *http.ServeMux, deps Deps) {
 		registerBackupRoutes(mux, deps)
 		registerWebSearchRoutes(mux, deps)
 		registerDiagRoutes(mux, deps)
+		registerLogRoutes(mux, deps)
 	}
 }
 
@@ -211,7 +212,7 @@ func NewMux(deps Deps) *http.ServeMux {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	root.Handle("/", stripGatewayPrefix(gatewayPrefix, fnos.WithIdentity(deps.DevUID, withRequestLog(inner, logger))))
+	root.Handle("/", stripGatewayPrefix(gatewayPrefix, withRequestContext(fnos.WithIdentity(deps.DevUID, withRequestLog(inner, logger)))))
 	return root
 }
 
@@ -230,7 +231,7 @@ func NewDesktopMux(deps Deps) http.Handler {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return withDesktopToken(deps, logger, withRequestLog(mux, logger))
+	return withRequestContext(withDesktopToken(deps, logger, withRequestLog(mux, logger)))
 }
 
 // Start listens on a Unix socket with 0600 permissions and serves h.

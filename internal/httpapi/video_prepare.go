@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"sort"
@@ -91,6 +92,8 @@ func prepareVideo(ctx context.Context, deps Deps, uid int, req videoPrepareReque
 	if err != nil {
 		return videoPrepareResult{}, err
 	}
+	slog.InfoContext(ctx, "video_prepare_start", "uid", uid,
+		"share_id", source.shareID, "share_file_id", source.fileID)
 	link, err := client.GetShareFileLink(ctx, source.shareID, source.fileID, source.token)
 	if err != nil {
 		return videoPrepareResult{}, videoUpstreamMessage(err)
@@ -117,6 +120,9 @@ func prepareVideo(ctx context.Context, deps Deps, uid int, req videoPrepareReque
 	if res, ok, err := reuseShareFileCopy(ctx, deps, uid, source, targetName); err != nil {
 		return videoPrepareResult{}, err
 	} else if ok {
+		slog.InfoContext(ctx, "video_prepare_reuse", "uid", uid,
+			"share_id", source.shareID, "share_file_id", source.fileID,
+			"file_id", res.FileID, "account_id", res.AccountID, "stage", "reuse")
 		return res, nil
 	}
 
@@ -146,6 +152,9 @@ func prepareVideo(ctx context.Context, deps Deps, uid int, req videoPrepareReque
 		}
 		failures = append(failures, accountLabel(acct)+"："+reason)
 	}
+	slog.WarnContext(ctx, "video_prepare_all_accounts_failed", "uid", uid,
+		"share_id", source.shareID, "share_file_id", source.fileID,
+		"reason", strings.Join(failures, "；"))
 	return videoPrepareResult{}, fmt.Errorf("%w：%s", errAllAccountsFailed, strings.Join(failures, "；"))
 }
 
@@ -180,6 +189,9 @@ func restoreOnAccount(ctx context.Context, deps Deps, uid int, acct store.PikPak
 	}
 
 	if err := makeRoom(ctx, client, link.Size); err != nil {
+		slog.WarnContext(ctx, "restore_make_room_failed", "uid", uid,
+			"share_id", source.shareID, "share_file_id", source.fileID,
+			"account_id", acct.ID, "err", err)
 		return videoPrepareResult{}, rotateReason(err), nil
 	}
 	knownRoot := fileIDs(beforeRoot)
@@ -200,16 +212,25 @@ func restoreOnAccount(ctx context.Context, deps Deps, uid int, acct store.PikPak
 	}
 	restoreTaskID, err := client.RestoreShare(ctx, source.shareID, token, []string{source.fileID})
 	if err != nil {
+		slog.WarnContext(ctx, "restore_submit_failed", "uid", uid,
+			"share_id", source.shareID, "share_file_id", source.fileID,
+			"account_id", acct.ID, "err", err)
 		if !isAccountLevelErr(err) {
 			return videoPrepareResult{}, "", videoUpstreamMessage(err)
 		}
 		return videoPrepareResult{}, rotateReason(err), nil
 	}
+	slog.InfoContext(ctx, "restore_submitted", "uid", uid,
+		"share_id", source.shareID, "share_file_id", source.fileID,
+		"account_id", acct.ID, "task_id", restoreTaskID, "size", link.Size)
 	task, err := waitTask(ctx, client, restoreTaskID)
 	if err != nil {
+		slog.WarnContext(ctx, "restore_task_unsettled", "uid", uid,
+			"share_id", source.shareID, "share_file_id", source.fileID,
+			"account_id", acct.ID, "task_id", restoreTaskID, "err", err)
 		return videoPrepareResult{}, rotateReason(err), nil
 	}
-	noteRestoreTask(task, source.shareID, acct.ID)
+	noteRestoreTaskContext(ctx, uid, task, source.shareID, acct.ID)
 
 	// 从这里开始 restore 任务已经落定：副本已存在，之后的失败只报告，不
 	// 再换号重试——别的账号再转存只会造成重复。
@@ -219,12 +240,19 @@ func restoreOnAccount(ctx context.Context, deps Deps, uid int, acct store.PikPak
 	// PikPak 不返回 id 时让播放继续的唯一机制，绝不能因此报错（只有差集
 	// 里完全找不到新增文件时才报）。
 	var restored pikpak.File
+	locateStage := "file_id"
 	if task.FileID != "" {
 		if f, err := client.FileDetail(ctx, task.FileID); err == nil {
 			restored = f
+		} else {
+			slog.WarnContext(ctx, "restore_file_detail_failed", "uid", uid,
+				"share_id", source.shareID, "share_file_id", source.fileID,
+				"account_id", acct.ID, "task_id", restoreTaskID,
+				"file_id", task.FileID, "err", err)
 		}
 	}
 	if restored.ID == "" {
+		locateStage = "diff"
 		afterRoot, err := client.ListAllFiles(ctx, "")
 		if err != nil {
 			return videoPrepareResult{}, "", videoUpstreamMessage(err)
@@ -242,9 +270,16 @@ func restoreOnAccount(ctx context.Context, deps Deps, uid int, acct store.PikPak
 			restored, ok = findRestoredFile(afterRoot, knownRoot, link.Name)
 		}
 		if !ok {
+			slog.ErrorContext(ctx, "restore_locate_missing", "uid", uid,
+				"share_id", source.shareID, "share_file_id", source.fileID,
+				"account_id", acct.ID, "task_id", restoreTaskID, "stage", "diff")
 			return videoPrepareResult{}, "", errors.New("转存已完成，但没有找到该视频")
 		}
 	}
+	slog.InfoContext(ctx, "restore_located", "uid", uid,
+		"share_id", source.shareID, "share_file_id", source.fileID,
+		"account_id", acct.ID, "task_id", restoreTaskID,
+		"file_id", restored.ID, "stage", locateStage)
 	if restored.Name != targetName {
 		if err := client.Rename(ctx, restored.ID, targetName); err != nil {
 			return videoPrepareResult{}, "", videoUpstreamMessage(err)
@@ -252,6 +287,9 @@ func restoreOnAccount(ctx context.Context, deps Deps, uid int, acct store.PikPak
 		restored.Name = targetName
 	}
 	recordShareFileCopy(ctx, deps, uid, source.shareID, source.fileID, acct.ID, restored.ID, link.Name, source.owner)
+	slog.InfoContext(ctx, "restore_copy_recorded", "uid", uid,
+		"share_id", source.shareID, "share_file_id", source.fileID,
+		"account_id", acct.ID, "task_id", restoreTaskID, "file_id", restored.ID)
 	res, err := finishedVideoResult(ctx, deps, client, uid, acct.ID, restored)
 	return res, "", err
 }
@@ -516,6 +554,7 @@ func makeRoom(ctx context.Context, client *pikpak.Client, need int64) error {
 	if err != nil {
 		return videoUpstreamMessage(err)
 	}
+	slog.InfoContext(ctx, "make_room_start", "need_bytes", need, "free_bytes", free)
 	if free >= need {
 		return nil
 	}
@@ -531,6 +570,7 @@ func makeRoom(ctx context.Context, client *pikpak.Client, need int64) error {
 		return videoUpstreamMessage(err)
 	}
 	if free >= need {
+		slog.InfoContext(ctx, "make_room_ok", "need_bytes", need, "free_bytes", free, "stage", "temp")
 		return nil
 	}
 
@@ -547,8 +587,10 @@ func makeRoom(ctx context.Context, client *pikpak.Client, need int64) error {
 		return videoUpstreamMessage(err)
 	}
 	if free < need {
+		slog.WarnContext(ctx, "make_room_insufficient", "need_bytes", need, "free_bytes", free, "result", "insufficient")
 		return errSpaceInsufficient
 	}
+	slog.InfoContext(ctx, "make_room_ok", "need_bytes", need, "free_bytes", free, "stage", "pack")
 	return nil
 }
 
@@ -591,6 +633,7 @@ func purgeOldest(ctx context.Context, client *pikpak.Client, parentID string, ne
 		if _, err := waitTask(ctx, client, task); err != nil {
 			return err
 		}
+		slog.InfoContext(ctx, "make_room_delete", "file_id", f.ID, "size", f.Size, "stage", "purge")
 	}
 	return nil
 }

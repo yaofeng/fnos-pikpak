@@ -322,4 +322,21 @@ CREATE TABLE desktop_tokens (
 );
 CREATE INDEX idx_desktop_tokens_uid ON desktop_tokens(uid, created_at);
 `,
+	`
+-- app_logs stores the redacted structured events shown in 设置 → 查看日志.
+-- The table lives in the business database so it survives PIKPAK_CACHE_DB=off
+-- and process restarts; every query is uid-scoped and bounded to 7 days.
+CREATE TABLE app_logs (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts_ms      INTEGER NOT NULL,
+  uid        INTEGER NOT NULL DEFAULT 0,
+  level      TEXT NOT NULL DEFAULT 'INFO',
+  msg        TEXT NOT NULL DEFAULT '',
+  request_id TEXT NOT NULL DEFAULT '',
+  fields     TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX idx_app_logs_uid_id ON app_logs(uid, id DESC);
+CREATE INDEX idx_app_logs_uid_request ON app_logs(uid, request_id, id);
+CREATE INDEX idx_app_logs_ts ON app_logs(ts_ms);
+`,
 }

@@ -53,17 +53,20 @@ func registerRestoredCopies(ctx context.Context, deps Deps, uid int, shareID, ac
 	if taskID == "" || len(requested) == 0 {
 		return
 	}
+	slog.InfoContext(ctx, "share_restore_register_start", "uid", uid,
+		"share_id", shareID, "account_id", accountID, "task_id", taskID, "count", len(requested))
 	task, done, err := client.WaitTaskSettled(ctx, taskID, videoTaskTimeout, videoTaskInterval)
 	if err != nil || !done {
-		slog.Warn("share restore registration: task not settled",
+		slog.WarnContext(ctx, "share_restore_register_task_unsettled", "uid", uid,
 			"share_id", shareID, "account_id", accountID, "task_id", taskID, "err", err)
 		return
 	}
-	noteRestoreTask(task, shareID, accountID)
+	noteRestoreTaskContext(ctx, uid, task, shareID, accountID)
 
 	entries, err := deps.Store.ShareCacheEntriesByIDs(ctx, uid, shareID, requested)
 	if err != nil {
-		slog.Warn("share restore registration: cache metadata", "share_id", shareID, "err", err)
+		slog.WarnContext(ctx, "share_restore_register_cache_metadata", "uid", uid,
+			"share_id", shareID, "account_id", accountID, "task_id", taskID, "err", err)
 		entries = map[string]store.ShareCacheEntry{}
 	}
 	owner := ""
@@ -75,12 +78,16 @@ func registerRestoredCopies(ctx context.Context, deps Deps, uid int, shareID, ac
 		id := requested[0]
 		recordShareFileCopy(ctx, deps, uid, shareID, id, accountID, task.FileID,
 			entries[id].Name, owner)
+		slog.InfoContext(ctx, "share_restore_registered", "uid", uid,
+			"share_id", shareID, "share_file_id", id, "account_id", accountID,
+			"task_id", taskID, "file_id", task.FileID, "stage", "file_id")
 		return
 	}
 
 	afterRoot, err := client.ListAllFiles(ctx, "")
 	if err != nil {
-		slog.Warn("share restore registration: list root", "share_id", shareID, "err", err)
+		slog.WarnContext(ctx, "share_restore_register_list_root", "uid", uid,
+			"share_id", shareID, "account_id", accountID, "task_id", taskID, "err", err)
 		return
 	}
 	newFiles := make([]pikpak.File, 0, len(afterRoot))
@@ -97,7 +104,8 @@ func registerRestoredCopies(ctx context.Context, deps Deps, uid int, shareID, ac
 				}
 			}
 		} else {
-			slog.Warn("share restore registration: list pack", "share_id", shareID, "err", err)
+			slog.WarnContext(ctx, "share_restore_register_list_pack", "uid", uid,
+				"share_id", shareID, "account_id", accountID, "task_id", taskID, "err", err)
 		}
 	}
 
@@ -119,5 +127,8 @@ func registerRestoredCopies(ctx context.Context, deps Deps, uid int, shareID, ac
 			continue // zero: nothing new; several: ambiguous
 		}
 		recordShareFileCopy(ctx, deps, uid, shareID, id, accountID, matches[0].ID, entry.Name, owner)
+		slog.InfoContext(ctx, "share_restore_registered", "uid", uid,
+			"share_id", shareID, "share_file_id", id, "account_id", accountID,
+			"task_id", taskID, "file_id", matches[0].ID, "stage", "diff")
 	}
 }

@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"log/slog"
 	"strings"
 	"sync/atomic"
@@ -21,15 +22,19 @@ var (
 // observation the rollout is watched through; every 20th task also logs the
 // running ratio.
 func noteRestoreTask(task pikpak.Task, shareID, accountID string) {
+	noteRestoreTaskContext(context.Background(), 0, task, shareID, accountID)
+}
+
+func noteRestoreTaskContext(ctx context.Context, uid int, task pikpak.Task, shareID, accountID string) {
 	total := restoreTaskTotal.Add(1)
 	empty := restoreTaskMissingFileID.Load()
 	if strings.TrimSpace(task.FileID) == "" {
 		empty = restoreTaskMissingFileID.Add(1)
-		slog.Warn("share restore task returned no file_id",
-			"share_id", shareID, "account_id", accountID, "task_id", task.ID)
+		slog.WarnContext(ctx, "share_restore_task_missing_file_id",
+			"uid", uid, "share_id", shareID, "account_id", accountID, "task_id", task.ID)
 	}
 	if total%20 == 0 {
-		slog.Info("share restore file_id coverage",
+		slog.InfoContext(ctx, "share_restore_file_id_coverage",
 			"total", total, "empty", empty, "empty_ratio", float64(empty)/float64(total))
 	}
 }
