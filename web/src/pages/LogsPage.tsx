@@ -8,6 +8,7 @@ import {
   appendLogPage,
   buildLogsQuery,
   logPageSize,
+  traceTaskFilters,
   type LogEntry,
   type LogFilters,
   type LogPage,
@@ -72,6 +73,13 @@ export default function LogsPage() {
 
   function traceRequest(requestId: string) {
     const next = { ...emptyFilters, request_id: requestId }
+    setExpanded(null)
+    setDraft(next)
+    setApplied(next)
+  }
+
+  function traceTask(taskId: string) {
+    const next = traceTaskFilters(draft, taskId)
     setExpanded(null)
     setDraft(next)
     setApplied(next)
@@ -236,9 +244,7 @@ export default function LogsPage() {
                                 <button
                                   type="button"
                                   className="logs-link mono small"
-                                  onClick={() =>
-                                    setApplied({ ...applied, request_id: '', task_id: taskId })
-                                  }
+                                  onClick={() => traceTask(taskId)}
                                 >
                                   {taskId}
                                 </button>

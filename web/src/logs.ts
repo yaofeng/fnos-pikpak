@@ -25,6 +25,13 @@ export type LogFilters = {
 
 export const logPageSize = 100
 
+// traceTaskFilters switches an active request trace to a task filter: the old
+// request_id must be cleared from both the form and the query, otherwise the
+// task button appears to work only until the next Search.
+export function traceTaskFilters(filters: LogFilters, taskId: string): LogFilters {
+  return { ...filters, request_id: '', task_id: taskId.trim() }
+}
+
 export function buildLogsQuery(filters: LogFilters, beforeId?: number, limit = logPageSize): string {
   const params = new URLSearchParams()
   params.set('limit', String(limit))

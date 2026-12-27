@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { appendLogPage, buildLogsQuery, type LogEntry } from './logs'
+import { appendLogPage, buildLogsQuery, traceTaskFilters, type LogEntry } from './logs'
 
 describe('buildLogsQuery', () => {
   it('drops blank filters and keeps the default limit', () => {
@@ -42,5 +42,16 @@ describe('appendLogPage', () => {
   it('replaces on a fresh query', () => {
     const merged = appendLogPage([entry(3)], { items: [entry(9)] }, true)
     expect(merged.map((e) => e.id)).toEqual([9])
+  })
+})
+
+describe('traceTaskFilters', () => {
+  it('clears the old request id and pins the task id while keeping other filters', () => {
+    const next = traceTaskFilters(
+      { level: 'WARN', q: '转存', request_id: 'req-old', task_id: '' },
+      ' task-42 ',
+    )
+    expect(next).toEqual({ level: 'WARN', q: '转存', request_id: '', task_id: 'task-42' })
+    expect(buildLogsQuery(next)).toBe('logs?limit=100&level=WARN&q=%E8%BD%AC%E5%AD%98&task_id=task-42')
   })
 })
