@@ -141,9 +141,9 @@ func (s *Store) DeleteRestoreAttemptsByAccount(ctx context.Context, uid int, acc
 
 func scanRestoreAttempt(row rowScanner) (RestoreAttempt, error) {
 	var (
-		a                 RestoreAttempt
+		a                  RestoreAttempt
 		rootJSON, packJSON string
-		created, updated  string
+		created, updated   string
 	)
 	err := row.Scan(&a.ShareID, &a.FileID, &a.AccountID, &a.TaskID,
 		&a.ShareFileName, &a.TargetName, &a.Owner, &a.Size,

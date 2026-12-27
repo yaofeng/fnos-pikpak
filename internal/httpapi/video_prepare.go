@@ -73,10 +73,23 @@ type videoSource struct {
 //
 // 转存换号（spec §10）：先在默认账号上解析来源与 share link；任何账号的
 // Pack From Shared 已有匹配副本就直接用副本账号播放并回写收藏；未命中则
-// 按随机顺序逐账号：makeRoom → openShareAs → RestoreShare → waitTask。
-// restore 任务落定前的失败换下一个账号，落定后的失败只报告——副本已经存
-// 在，别的账号重试只会造成重复。耗尽时报 errAllAccountsFailed。
+// 按随机顺序逐账号：makeRoom → openShareAs → 保存待确认记录与原始快照 →
+// RestoreShare → 确认副本。提交后响应丢失、task_id 为空或任务未落定时，
+// 记录保留；重试先恢复这条记录并只读续查，不再清理或重新提交，避免重复
+// 副本。只有提交前被明确拒绝时才换号，耗尽时报 errAllAccountsFailed。
 func prepareVideo(ctx context.Context, deps Deps, uid int, req videoPrepareRequest) (videoPrepareResult, error) {
+	// A previous submit may still be pending. Check that journal before
+	// opening the share, fetching a link, cleaning folders or restoring:
+	// after a restart the in-memory share session may be gone, but the copy
+	// can still be confirmed from the saved account and snapshot.
+	if attempt, ok, err := pendingRestoreForRequest(ctx, deps, uid, req); err != nil {
+		return videoPrepareResult{}, err
+	} else if ok {
+		slog.InfoContext(ctx, "video_prepare_start", "uid", uid,
+			"share_id", attempt.ShareID, "share_file_id", attempt.FileID)
+		return continueRestoreAttempt(ctx, deps, uid, attempt)
+	}
+
 	client, err := deps.Sessions.ClientForAccount(ctx, uid, "")
 	if errors.Is(err, pikpak.ErrNotBound) {
 		return videoPrepareResult{}, errNotBound
@@ -120,10 +133,24 @@ func prepareVideo(ctx context.Context, deps Deps, uid int, req videoPrepareReque
 	if res, ok, err := reuseShareFileCopy(ctx, deps, uid, source, targetName); err != nil {
 		return videoPrepareResult{}, err
 	} else if ok {
+		// A confirmed relation is authoritative; any older pending row is
+		// stale and must not cause a later confirmation loop.
+		if deps.Store != nil {
+			_ = deps.Store.DeleteRestoreAttempt(ctx, uid, source.shareID, source.fileID)
+		}
 		slog.InfoContext(ctx, "video_prepare_reuse", "uid", uid,
 			"share_id", source.shareID, "share_file_id", source.fileID,
 			"file_id", res.FileID, "account_id", res.AccountID, "stage", "reuse")
 		return res, nil
+	}
+
+	// A previous submit may have succeeded without a usable response, or the
+	// process may have restarted while it was pending. Resume it read-only
+	// before any cleanup or account rotation.
+	if attempt, err := deps.Store.GetRestoreAttempt(ctx, uid, source.shareID, source.fileID); err == nil {
+		return continueRestoreAttempt(ctx, deps, uid, attempt)
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return videoPrepareResult{}, err
 	}
 
 	accounts, err := deps.Store.ListAccounts(ctx, uid)
@@ -158,15 +185,17 @@ func prepareVideo(ctx context.Context, deps Deps, uid int, req videoPrepareReque
 	return videoPrepareResult{}, fmt.Errorf("%w：%s", errAllAccountsFailed, strings.Join(failures, "；"))
 }
 
-// restoreOnAccount runs one account's whole restore pipeline: snapshot the
-// folders, make room, open the share as this account, restore, wait. It
-// answers one of three ways:
+// restoreOnAccount runs one account's restore pipeline: snapshot the folders,
+// make room, open the share as this account, persist the attempt and its
+// original snapshot, submit once, then confirm the copy. It answers one of
+// three ways:
 //
 //	(result, "", nil)  the copy exists on this account — done
-//	({}, reason, nil)  this account failed; try the next one
+//	({}, reason, nil)  this account was definitively refused before submit;
+//	                   try the next one
 //	({}, "", err)      stop and report err: the refusal travels with the
-//	                   share, or the restore task already settled so another
-//	                   account retrying would only duplicate the copy
+//	                   share, or a restore may already have been accepted and
+//	                   its pending attempt must be resumed instead of rotating
 func restoreOnAccount(ctx context.Context, deps Deps, uid int, acct store.PikPakAccount, source videoSource, link pikpak.ShareFileLink, targetName string) (videoPrepareResult, string, error) {
 	client, err := deps.Sessions.ClientForAccount(ctx, uid, acct.ID)
 	if err != nil {
@@ -210,88 +239,79 @@ func restoreOnAccount(ctx context.Context, deps Deps, uid int, acct store.PikPak
 		}
 		return videoPrepareResult{}, rotateReason(err), nil
 	}
+
+	// Save the pending attempt and its original snapshot atomically before
+	// the non-idempotent POST. If the process dies or the response is lost,
+	// the next prepare resumes this baseline instead of resubmitting.
+	saved, created, err := deps.Store.CreateRestoreAttempt(ctx, uid, store.RestoreAttempt{
+		ShareID: source.shareID, FileID: source.fileID, AccountID: acct.ID,
+		ShareFileName: link.Name, TargetName: targetName,
+		Owner: source.owner, Size: link.Size,
+		BeforeRoot: sortedIDs(knownRoot), BeforePack: sortedIDs(knownPack),
+	})
+	if err != nil {
+		slog.ErrorContext(ctx, "restore_attempt_save_failed", "uid", uid,
+			"share_id", source.shareID, "share_file_id", source.fileID,
+			"account_id", acct.ID, "err", err)
+		return videoPrepareResult{}, "", errors.New("无法保存转存记录，请稍后重试")
+	}
+	if !created {
+		// Another run already saved an attempt for this share file. Never
+		// submit a second restore; continue confirming the saved one.
+		res, err := continueRestoreAttempt(ctx, deps, uid, saved)
+		if err != nil {
+			return videoPrepareResult{}, "", err
+		}
+		return res, "", nil
+	}
+
 	restoreTaskID, err := client.RestoreShare(ctx, source.shareID, token, []string{source.fileID})
 	if err != nil {
+		if restoreSubmitUncertain(err) {
+			// Response lost or the request may have been accepted. Keep the
+			// pending row and only confirm read-only; never rotate accounts
+			// or resubmit.
+			slog.WarnContext(ctx, "restore_submit_uncertain", "uid", uid,
+				"share_id", source.shareID, "share_file_id", source.fileID,
+				"account_id", acct.ID, "err", err)
+			res, cerr := confirmRestoreAttempt(ctx, deps, uid, client, saved)
+			if cerr != nil {
+				return videoPrepareResult{}, "", cerr
+			}
+			return res, "", nil
+		}
 		slog.WarnContext(ctx, "restore_submit_failed", "uid", uid,
 			"share_id", source.shareID, "share_file_id", source.fileID,
 			"account_id", acct.ID, "err", err)
+		if derr := deps.Store.DeleteRestoreAttempt(ctx, uid, source.shareID, source.fileID); derr != nil {
+			slog.WarnContext(ctx, "restore_attempt_delete_failed", "uid", uid,
+				"share_id", source.shareID, "share_file_id", source.fileID,
+				"account_id", acct.ID, "err", derr)
+		}
 		if !isAccountLevelErr(err) {
 			return videoPrepareResult{}, "", videoUpstreamMessage(err)
 		}
 		return videoPrepareResult{}, rotateReason(err), nil
 	}
+	hasTaskID := strings.TrimSpace(restoreTaskID) != ""
+	if hasTaskID {
+		if serr := deps.Store.SetRestoreAttemptTaskID(ctx, uid, source.shareID, source.fileID, restoreTaskID); serr != nil {
+			slog.WarnContext(ctx, "restore_task_id_save_failed", "uid", uid,
+				"share_id", source.shareID, "share_file_id", source.fileID,
+				"account_id", acct.ID, "err", serr)
+		}
+		saved.TaskID = restoreTaskID
+	}
 	slog.InfoContext(ctx, "restore_submitted", "uid", uid,
 		"share_id", source.shareID, "share_file_id", source.fileID,
-		"account_id", acct.ID, "task_id", restoreTaskID, "size", link.Size)
-	task, err := waitTask(ctx, client, restoreTaskID)
-	if err != nil {
-		slog.WarnContext(ctx, "restore_task_unsettled", "uid", uid,
-			"share_id", source.shareID, "share_file_id", source.fileID,
-			"account_id", acct.ID, "task_id", restoreTaskID, "err", err)
-		return videoPrepareResult{}, rotateReason(err), nil
-	}
-	noteRestoreTaskContext(ctx, uid, task, source.shareID, acct.ID)
-
-	// 从这里开始 restore 任务已经落定：副本已存在，之后的失败只报告，不
-	// 再换号重试——别的账号再转存只会造成重复。
-	//
-	// 任务返回的 file_id 是最便宜的答案：非空就直接按它登记，不列 after
-	// 目录、不看名字。为空才退回「转存前快照 + 差集 + 唯一名称」——这是
-	// PikPak 不返回 id 时让播放继续的唯一机制，绝不能因此报错（只有差集
-	// 里完全找不到新增文件时才报）。
-	var restored pikpak.File
-	locateStage := "file_id"
-	if task.FileID != "" {
-		if f, err := client.FileDetail(ctx, task.FileID); err == nil {
-			restored = f
-		} else {
-			slog.WarnContext(ctx, "restore_file_detail_failed", "uid", uid,
-				"share_id", source.shareID, "share_file_id", source.fileID,
-				"account_id", acct.ID, "task_id", restoreTaskID,
-				"file_id", task.FileID, "err", err)
-		}
-	}
-	if restored.ID == "" {
-		locateStage = "diff"
-		afterRoot, err := client.ListAllFiles(ctx, "")
-		if err != nil {
-			return videoPrepareResult{}, "", videoUpstreamMessage(err)
-		}
-		var afterPack []pikpak.File
-		if pack, ok := findFolder(afterRoot, packFromSharedName); ok {
-			afterPack, err = client.ListAllFiles(ctx, pack.ID)
-			if err != nil {
-				return videoPrepareResult{}, "", videoUpstreamMessage(err)
-			}
-		}
-		var ok bool
-		restored, ok = findRestoredFile(afterPack, knownPack, link.Name)
-		if !ok {
-			restored, ok = findRestoredFile(afterRoot, knownRoot, link.Name)
-		}
-		if !ok {
-			slog.ErrorContext(ctx, "restore_locate_missing", "uid", uid,
-				"share_id", source.shareID, "share_file_id", source.fileID,
-				"account_id", acct.ID, "task_id", restoreTaskID, "stage", "diff")
-			return videoPrepareResult{}, "", errors.New("转存已完成，但没有找到该视频")
-		}
-	}
-	slog.InfoContext(ctx, "restore_located", "uid", uid,
-		"share_id", source.shareID, "share_file_id", source.fileID,
 		"account_id", acct.ID, "task_id", restoreTaskID,
-		"file_id", restored.ID, "stage", locateStage)
-	if restored.Name != targetName {
-		if err := client.Rename(ctx, restored.ID, targetName); err != nil {
-			return videoPrepareResult{}, "", videoUpstreamMessage(err)
-		}
-		restored.Name = targetName
+		"has_task_id", hasTaskID, "size", link.Size)
+
+	res, err := confirmRestoreAttempt(ctx, deps, uid, client, saved)
+	if err != nil {
+		return videoPrepareResult{}, "", err
 	}
-	recordShareFileCopy(ctx, deps, uid, source.shareID, source.fileID, acct.ID, restored.ID, link.Name, source.owner)
-	slog.InfoContext(ctx, "restore_copy_recorded", "uid", uid,
-		"share_id", source.shareID, "share_file_id", source.fileID,
-		"account_id", acct.ID, "task_id", restoreTaskID, "file_id", restored.ID)
-	res, err := finishedVideoResult(ctx, deps, client, uid, acct.ID, restored)
-	return res, "", err
+	return res, "", nil
 }
 
 // rotateReason renders one account's failure for the all_accounts_failed
@@ -656,26 +676,6 @@ func fileIDs(files []pikpak.File) map[string]bool {
 		out[f.ID] = true
 	}
 	return out
-}
-
-// findRestoredFile picks the file the restore just dropped into a folder.
-// Comparing against the pre-restore snapshot matters: a file of the same name
-// may already be there, and moving that one would play the wrong video. A nil
-// known set means the folder itself is new.
-func findRestoredFile(after []pikpak.File, known map[string]bool, name string) (pikpak.File, bool) {
-	var first pikpak.File
-	for _, f := range after {
-		if known[f.ID] || f.Kind != "drive#file" {
-			continue
-		}
-		if f.Name == name {
-			return f, true
-		}
-		if first.ID == "" {
-			first = f
-		}
-	}
-	return first, first.ID != ""
 }
 
 func waitTask(ctx context.Context, client *pikpak.Client, taskID string) (pikpak.Task, error) {
