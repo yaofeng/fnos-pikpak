@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"fnos-pikpak/internal/applog"
 	"fnos-pikpak/internal/fnos"
 	"fnos-pikpak/internal/httpapi"
 	"fnos-pikpak/internal/pikpak"
@@ -75,7 +76,8 @@ func main() {
 		return
 	}
 	// One JSON line per request; the launcher appends stderr to app.log.
-	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
+	baseLogger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	slog.SetDefault(baseLogger)
 
 	dir := dataDir()
 	st, err := store.Open(filepath.Join(dir, "pikpak.db"), filepath.Join(dir, "secret.key"))
@@ -84,6 +86,15 @@ func main() {
 		os.Exit(1)
 	}
 	defer st.Close()
+
+	// Fan every structured event out to stderr (app.log) and to the redacted,
+	// 7-day app_logs table so the Settings → Logs page can show them.
+	// The app logger is closed before the store (defer LIFO) so buffered rows
+	// still flush on shutdown.
+	logHandler := applog.NewHandler(st, baseLogger.Handler())
+	defer logHandler.Close()
+	logger := slog.New(logHandler)
+	slog.SetDefault(logger)
 
 	// The fnOS Open API gateway only exists on the NAS. In TCP development mode
 	// there is nothing to talk to, so the fnOS probes skip and the
@@ -157,6 +168,7 @@ func main() {
 		Sessions:   sessions,
 		Queue:      queue,
 		ShareCache: scheduler,
+		Logger:     logger,
 	}
 	deps.DirGuard = dirGuard
 	deps = httpapi.PrepareDeps(deps)

@@ -27,6 +27,7 @@ import { AccountSection } from '../components/AccountSection'
 import DesktopTokens from '../components/DesktopTokens'
 import ServerBrowser from '../components/ServerBrowser'
 import CacheManager from './CacheManager'
+import LogsPage from './LogsPage'
 import { reportCacheAlerts } from '../cacheAlerts'
 import {
   checkForUpdate,
@@ -596,6 +597,7 @@ export default function Settings() {
   const dbSize = diagDatabaseSize(diag)
 
   if (location.pathname === '/settings/cache') return <CacheManager />
+  if (location.pathname === '/settings/logs') return <LogsPage />
 
   return (
     <>
@@ -884,6 +886,18 @@ export default function Settings() {
           </button>
         </div>
         {isDesktop() && <p className="muted small">{t('desktop.settings.cache_note')}</p>}
+      </section>
+
+      <section className="card">
+        <div className="card-header">
+          <h2>{t('logs.settings_title')}</h2>
+        </div>
+        <p className="muted">{t('logs.settings_hint')}</p>
+        <div className="actions">
+          <button type="button" onClick={() => navigate('/settings/logs')}>
+            {t('logs.settings_button')}
+          </button>
+        </div>
       </section>
 
       <section className="card">

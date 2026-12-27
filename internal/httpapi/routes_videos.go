@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"fnos-pikpak/internal/applog"
 	"fnos-pikpak/internal/fnos"
 )
 
@@ -28,7 +29,8 @@ func registerVideoRoutes(mux *http.ServeMux, deps Deps) {
 		// must carry the desktop auth context forward to mint a bound stream
 		// token for the CS entry.
 		auth, hasDesktopAuth := desktopAuthFrom(r.Context())
-		jobID, started := deps.Videos.Start(id.UID, func(ctx context.Context) (videoPrepareResult, error) {
+		bgCtx := applog.DetachForBackground(r.Context())
+		jobID, started := deps.Videos.StartContext(bgCtx, id.UID, func(ctx context.Context) (videoPrepareResult, error) {
 			if hasDesktopAuth {
 				ctx = withDesktopAuth(ctx, auth)
 			}

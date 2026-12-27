@@ -3375,3 +3375,79 @@ button.link.danger {
     --page-top: 16px;
   }
 }
+
+/* Settings → logs page. */
+.logs-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 12px;
+  align-items: end;
+  margin: 12px 0;
+}
+
+.logs-filters .field {
+  margin: 0;
+}
+
+.logs-table {
+  min-width: 720px;
+}
+
+.logs-nowrap {
+  white-space: nowrap;
+}
+
+.logs-row {
+  cursor: pointer;
+}
+
+.logs-level {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.logs-level-error {
+  color: var(--error);
+  border-color: var(--error);
+}
+
+.logs-level-warn {
+  color: var(--warn);
+  border-color: var(--warn);
+}
+
+.logs-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent, inherit);
+  text-decoration: underline;
+  cursor: pointer;
+  font: inherit;
+  word-break: break-all;
+}
+
+.logs-detail-row td {
+  background: var(--bg-subtle, rgba(127, 127, 127, 0.06));
+}
+
+.logs-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.logs-fields {
+  margin: 0;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow-x: auto;
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}

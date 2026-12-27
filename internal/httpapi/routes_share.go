@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"fnos-pikpak/internal/applog"
 	"fnos-pikpak/internal/fnos"
 	"fnos-pikpak/internal/pikpak"
 	"fnos-pikpak/internal/probe"
@@ -300,6 +301,8 @@ func registerShareRoutes(mux *http.ServeMux, deps Deps) {
 			writeError(w, http.StatusBadRequest, "bad_share_link", "缺少分享编号")
 			return
 		}
+		slog.InfoContext(r.Context(), "share_restore_start", "uid", id.UID,
+			"share_id", shareID, "count", len(body.FileIDs))
 		// The pass code lives in the default account's session — the one
 		// opening the share seeded. Every account is reopened with it, because
 		// each account needs its own pass-code token to restore.
@@ -348,7 +351,8 @@ func registerShareRoutes(mux *http.ServeMux, deps Deps) {
 			// account about to restore, and only when a restore really runs.
 			before, snapErr := snapshotRestoreTargets(r.Context(), nc.C)
 			if snapErr != nil {
-				slog.Warn("share restore: snapshot targets", "share_id", shareID, "account_id", nc.Account.ID, "err", snapErr)
+				slog.WarnContext(r.Context(), "share_restore_snapshot_failed", "uid", id.UID,
+					"share_id", shareID, "account_id", nc.Account.ID, "err", snapErr)
 			}
 			taskID, err := nc.C.RestoreShare(r.Context(), shareID, token, body.FileIDs)
 			if err != nil {
@@ -362,9 +366,15 @@ func registerShareRoutes(mux *http.ServeMux, deps Deps) {
 				})
 				continue
 			}
+			slog.InfoContext(r.Context(), "share_restore_submitted", "uid", id.UID,
+				"share_id", shareID, "account_id", nc.Account.ID,
+				"task_id", taskID, "count", len(body.FileIDs))
 			// Registration waits for the task in the background; the route
 			// answers now. Failures there are logged and change nothing here.
-			go registerRestoredCopies(context.Background(), deps, id.UID, shareID,
+			// Detach keeps identity and request_id so the background events
+			// stay correlated with this HTTP request.
+			bgCtx := applog.DetachForBackground(r.Context())
+			go registerRestoredCopies(bgCtx, deps, id.UID, shareID,
 				nc.Account.ID, nc.C, taskID, append([]string(nil), body.FileIDs...), before)
 			resp := map[string]any{"ok": true}
 			if nc.Account.ID != "" {
@@ -378,6 +388,8 @@ func registerShareRoutes(mux *http.ServeMux, deps Deps) {
 		for i, rf := range refused {
 			parts[i] = rf.name + "：" + rf.reason
 		}
+		slog.WarnContext(r.Context(), "share_restore_failed", "uid", id.UID,
+			"share_id", shareID, "count", len(body.FileIDs), "reason", strings.Join(parts, "；"))
 		writeError(w, http.StatusTooManyRequests, "all_accounts_failed", strings.Join(parts, "；"))
 	})
 

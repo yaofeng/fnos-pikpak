@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -81,6 +82,12 @@ type Store struct {
 	cache *cacheStore
 	key   []byte
 	path  string
+
+	// App log retention loop lifecycle; started by Open, stopped by Close.
+	logMu      sync.Mutex
+	logStarted bool
+	logCancel  context.CancelFunc
+	logWg      sync.WaitGroup
 }
 
 func Open(dbPath, keyPath string) (*Store, error) {
@@ -120,11 +127,18 @@ func Open(dbPath, keyPath string) (*Store, error) {
 		_ = s.Close()
 		return nil, err
 	}
+	s.startAppLogMaintenance()
 	return s, nil
 }
 
 func (s *Store) Close() error {
 	var errs []error
+	s.logMu.Lock()
+	if s.logCancel != nil {
+		s.logCancel()
+	}
+	s.logMu.Unlock()
+	s.logWg.Wait()
 	if s.cache != nil {
 		if err := s.cache.close(); err != nil {
 			errs = append(errs, err)

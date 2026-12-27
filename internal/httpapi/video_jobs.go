@@ -4,8 +4,11 @@ import (
 	"context"
 	crand "crypto/rand"
 	"encoding/hex"
+	"log/slog"
 	"sync"
 	"time"
+
+	"fnos-pikpak/internal/applog"
 )
 
 // videoJobTTL bounds how long a finished prepare result stays readable. The
@@ -40,6 +43,9 @@ type videoJob struct {
 	State string `json:"state"`
 	Stage string `json:"stage"`
 	Error string `json:"error,omitempty"`
+	// RequestID is the request that started this prepare job, so the log
+	// viewer can follow the background work back to its HTTP request.
+	RequestID string `json:"request_id,omitempty"`
 
 	videoPrepareResult
 
@@ -65,9 +71,21 @@ func newVideoJobs() *videoJobs {
 	}
 }
 
-// Start begins run in the background and returns its job id. A second start
-// for the same user is refused with ok=false until the first settles.
+// Start begins run in the background with a fresh context.
 func (j *videoJobs) Start(uid int, run func(context.Context) (videoPrepareResult, error)) (string, bool) {
+	return j.StartContext(context.Background(), uid, run)
+}
+
+// StartContext begins run in the background, preserving ctx values such as
+// identity and request_id while detaching it from the HTTP request's
+// cancellation. A second start for the same user is refused with ok=false
+// until the first settles.
+func (j *videoJobs) StartContext(ctx context.Context, uid int, run func(context.Context) (videoPrepareResult, error)) (string, bool) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	runCtx := applog.DetachForBackground(ctx)
+	requestID := applog.RequestIDFrom(runCtx)
 	now := time.Now()
 	j.mu.Lock()
 	j.purgeLocked(now)
@@ -78,7 +96,8 @@ func (j *videoJobs) Start(uid int, run func(context.Context) (videoPrepareResult
 	id := newVideoJobID()
 	j.items[id] = videoJob{
 		ID: id, State: videoJobRunning, Stage: "准备中",
-		uid: uid, expires: now.Add(j.ttl),
+		RequestID: requestID,
+		uid:       uid, expires: now.Add(j.ttl),
 	}
 	j.busy[uid] = id
 	j.mu.Unlock()
@@ -86,7 +105,7 @@ func (j *videoJobs) Start(uid int, run func(context.Context) (videoPrepareResult
 	// The job outlives the request that started it: polling reads the result
 	// long after that request is gone.
 	go func() {
-		result, err := run(context.Background())
+		result, err := run(runCtx)
 		j.mu.Lock()
 		job := j.items[id]
 		if err != nil {
@@ -102,6 +121,12 @@ func (j *videoJobs) Start(uid int, run func(context.Context) (videoPrepareResult
 		j.items[id] = job
 		delete(j.busy, uid)
 		j.mu.Unlock()
+		if err != nil {
+			slog.ErrorContext(runCtx, "video_job_failed", "uid", uid, "job_id", id, "error", err.Error())
+		} else {
+			slog.InfoContext(runCtx, "video_job_ready", "uid", uid, "job_id", id,
+				"file_id", result.FileID, "account_id", result.AccountID)
+		}
 	}()
 	return id, true
 }
