@@ -9,7 +9,7 @@ import Breadcrumb from '../components/Breadcrumb'
 import FileGrid from '../components/FileGrid'
 import FileTable from '../components/FileTable'
 import ImageViewer from '../components/ImageViewer'
-import Player from '../components/Player'
+import DrivePlayer from '../components/DrivePlayer'
 import ServerBrowser from '../components/ServerBrowser'
 import { pickerMode } from '../desktop'
 import {
@@ -40,6 +40,7 @@ import {
   filesQuery,
   groupByAccount,
   isFolder,
+  isImage,
   isVideo,
   mergeFolderRows,
   openAction,
@@ -827,7 +828,13 @@ export default function Files() {
           {menu.file ? (
             <>
               {isFolder(menu.file) && (
-                <button type="button" onClick={() => openFile(menu.file!)}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    openFile(menu.file!)
+                    setMenu(null)
+                  }}
+                >
                   {t('files.open')}
                 </button>
               )}
@@ -863,11 +870,22 @@ export default function Files() {
               >
                 {t('files.copy_to')}
               </button>
+              {isImage(menu.file) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    openFile(menu.file!)
+                    setMenu(null)
+                  }}
+                >
+                  {t('files.preview')}
+                </button>
+              )}
               {isVideo(menu.file) && (
                 <button
                   type="button"
                   onClick={() => {
-                    setPlaying(menu.file!)
+                    openFile(menu.file!)
                     setMenu(null)
                   }}
                 >
@@ -935,7 +953,7 @@ export default function Files() {
       )}
 
       {playing && (
-        <Player
+        <DrivePlayer
           fileId={playing.id}
           name={playing.name}
           account={playing.account_id || accountId}

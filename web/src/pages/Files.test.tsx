@@ -5,12 +5,14 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import Files from './Files'
 import { configureDirCache } from '../dirCache'
 import { setLang } from '../i18n'
+import { getToasts, resetToasts } from '../toast'
 
 const h = vi.hoisted(() => ({
   apiGet: vi.fn(),
   apiGetQuiet: vi.fn(),
   apiPost: vi.fn(),
   apiPatch: vi.fn(),
+  openInIINA: vi.fn(),
   accounts: null as any,
 }))
 
@@ -39,6 +41,11 @@ vi.mock('../api', () => {
 
 vi.mock('../AccountContext', () => ({
   useAccounts: () => h.accounts,
+}))
+
+vi.mock('../iina', () => ({
+  openInIINA: h.openInIINA,
+  iinaURL: (url: string) => 'iina://weblink?url=' + encodeURIComponent(url),
 }))
 
 const accountList = [
@@ -153,6 +160,8 @@ beforeEach(() => {
   h.apiGetQuiet.mockReset().mockResolvedValue({ items: [], next_page_token: '' })
   h.apiPost.mockReset()
   h.apiPatch.mockReset()
+  h.openInIINA.mockReset()
+  resetToasts()
   h.accounts = accountContext()
   container = document.createElement('div')
   document.body.appendChild(container)
@@ -282,5 +291,262 @@ describe('Files merged listing account errors', () => {
     expect(h.apiGetQuiet).toHaveBeenCalledTimes(1)
     expect(container.textContent).toContain('部分账号的文件没有加载：')
     expect(container.textContent).toContain('工作备份号')
+  })
+})
+
+describe('Files 打开逻辑', () => {
+  const videoItem = {
+    id: 'v1',
+    parent_id: '',
+    name: 'movie.mp4',
+    kind: 'drive#file',
+    size: 2048,
+    category: 'VIDEO',
+    modified_time: '2026-12-12T10:00:00Z',
+    account_id: 'acc-b',
+  }
+  const imageItems = [
+    {
+      id: 'img1',
+      parent_id: '',
+      name: 'photo1.jpg',
+      kind: 'drive#file',
+      size: 100,
+      category: 'IMAGE',
+      modified_time: '2026-12-12T10:00:00Z',
+      account_id: 'acc-b',
+    },
+    {
+      id: 'img2',
+      parent_id: '',
+      name: 'photo2.png',
+      kind: 'drive#file',
+      size: 200,
+      category: 'IMAGE',
+      modified_time: '2026-12-12T10:00:00Z',
+      account_id: 'acc-b',
+    },
+  ]
+  const otherItems = [
+    {
+      id: 'doc1',
+      parent_id: '',
+      name: 'manual.pdf',
+      kind: 'drive#file',
+      size: 300,
+      category: 'DOCUMENT',
+      modified_time: '2026-12-12T10:00:00Z',
+      account_id: 'acc-b',
+    },
+    {
+      id: 'zip1',
+      parent_id: '',
+      name: 'archive.zip',
+      kind: 'drive#file',
+      size: 400,
+      category: 'ARCHIVE',
+      modified_time: '2026-12-12T10:00:00Z',
+      account_id: 'acc-b',
+    },
+    {
+      id: 'aud1',
+      parent_id: '',
+      name: 'song.mp3',
+      kind: 'drive#file',
+      size: 500,
+      category: 'AUDIO',
+      modified_time: '2026-12-12T10:00:00Z',
+      account_id: 'acc-b',
+    },
+    {
+      id: 'dir1',
+      parent_id: '',
+      name: 'docs',
+      kind: 'drive#folder',
+      size: 0,
+      modified_time: '2026-12-12T10:00:00Z',
+      account_id: 'acc-b',
+    },
+  ]
+
+  function mockApi(items: any[], play?: (path: string) => any) {
+    h.apiGet.mockImplementation(async (path: string) => {
+      if (path.startsWith('files')) return { items, next_page_token: '' }
+      if (path.startsWith('play/')) {
+        if (!play) throw new Error('unexpected play request: ' + path)
+        return play(path)
+      }
+      return { items: [], next_page_token: '' }
+    })
+    h.apiGetQuiet.mockImplementation(async (path: string) => {
+      if (path.startsWith('files')) return { items, next_page_token: '' }
+      return { items: [], next_page_token: '' }
+    })
+  }
+
+  function playInfoFor(id: string, directURL?: string) {
+    const name = id === 'v1' ? 'movie.mp4' : id === 'img1' ? 'photo1.jpg' : 'photo2.png'
+    const mime = id === 'v1' ? 'video/mp4' : id === 'img1' ? 'image/jpeg' : 'image/png'
+    return {
+      file_id: id,
+      name,
+      mime,
+      size: 100,
+      stream_url: `/api/stream/${id}?t=x`,
+      ...(directURL ? { direct_url: directURL } : {}),
+    }
+  }
+
+  async function dblclick(selector: string) {
+    const el = container.querySelector(selector)
+    if (!el) throw new Error(`element not found: ${selector}`)
+    await act(async () => {
+      el.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }))
+      await flush()
+    })
+    await act(async () => {
+      await flush()
+    })
+  }
+
+  function playCalls() {
+    return h.apiGet.mock.calls.map((c) => String(c[0])).filter((p) => p.startsWith('play/'))
+  }
+
+  test('双击视频（大图标视图）：内置播放器按行账号请求 play 并播放', async () => {
+    mockApi([videoItem], () => playInfoFor('v1'))
+    await mount()
+    await dblclick('.tile[data-file-id="v1"]')
+    expect(playCalls()).toEqual(['play/v1?account=acc-b'])
+    expect(container.querySelector('video')).not.toBeNull()
+    expect(h.openInIINA).not.toHaveBeenCalled()
+  })
+
+  test('双击视频（列表视图）：同样打开内置播放器', async () => {
+    mockApi([videoItem], () => playInfoFor('v1'))
+    await mount()
+    const listButton = container.querySelector('button[aria-label="列表视图"]') as HTMLButtonElement
+    await act(async () => {
+      listButton.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+      await flush()
+    })
+    const row = container.querySelector('tr[data-file-id="v1"]')
+    if (!row) throw new Error('row not found')
+    await act(async () => {
+      row.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }))
+      await flush()
+    })
+    await act(async () => {
+      await flush()
+    })
+    expect(playCalls()).toEqual(['play/v1?account=acc-b'])
+    expect(container.querySelector('video')).not.toBeNull()
+  })
+
+  test('双击视频（IINA 设置）：跳转 IINA、不挂载内置播放器并提示', async () => {
+    mockApi([videoItem], () => playInfoFor('v1', 'https://cdn.example.com/v1'))
+    await mount()
+    await dblclick('.tile[data-file-id="v1"]')
+    expect(playCalls()).toEqual(['play/v1?account=acc-b'])
+    expect(h.openInIINA).toHaveBeenCalledWith('https://cdn.example.com/v1')
+    expect(container.querySelector('video')).toBeNull()
+    expect(getToasts().some((toast) => toast.message.includes('IINA'))).toBe(true)
+  })
+
+  test('双击图片打开图片浮窗并按 shown 顺序轮播', async () => {
+    mockApi(imageItems, (path) => {
+      const id = path.slice('play/'.length).split('?')[0]
+      return playInfoFor(id)
+    })
+    await mount()
+    await dblclick('.tile[data-file-id="img1"]')
+    expect(container.querySelector('.image-viewer')).not.toBeNull()
+    expect(container.querySelector('.image-viewer-title')?.textContent).toBe('photo1.jpg')
+    expect(container.querySelector('.image-viewer-count')?.textContent).toBe('1 / 2')
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+      await flush()
+    })
+    expect(container.querySelector('.image-viewer-title')?.textContent).toBe('photo2.png')
+    expect(container.querySelector('.image-viewer-count')?.textContent).toBe('2 / 2')
+  })
+
+  test('双击 PDF、压缩包、音频不弹浮层也不请求 play', async () => {
+    mockApi(otherItems)
+    await mount()
+    for (const id of ['doc1', 'zip1', 'aud1']) {
+      await dblclick(`.tile[data-file-id="${id}"]`)
+    }
+    expect(container.querySelector('.modal-backdrop')).toBeNull()
+    expect(container.querySelector('.player')).toBeNull()
+    expect(playCalls()).toEqual([])
+  })
+
+  test('右键图片出现「预览」并打开图片浮窗', async () => {
+    mockApi(imageItems, (path) => playInfoFor(path.slice('play/'.length).split('?')[0]))
+    await mount()
+    const tile = container.querySelector('.tile[data-file-id="img1"]')!
+    await act(async () => {
+      tile.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 40, clientY: 60 }))
+      await flush()
+    })
+    const menu = container.querySelector('.context-menu')
+    expect(menu).not.toBeNull()
+    expect(menu!.textContent).toContain('预览')
+    const preview = Array.from(menu!.querySelectorAll('button')).find((b) => b.textContent?.includes('预览'))
+    expect(preview).toBeDefined()
+    await act(async () => {
+      preview!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+      await flush()
+    })
+    await act(async () => {
+      await flush()
+    })
+    expect(container.querySelector('.image-viewer')).not.toBeNull()
+    expect(container.querySelector('.image-viewer-title')?.textContent).toBe('photo1.jpg')
+  })
+
+  test('右键视频点「播放」与双击走同一入口（含 IINA）', async () => {
+    mockApi([videoItem], () => playInfoFor('v1', 'https://cdn.example.com/v1'))
+    await mount()
+    const tile = container.querySelector('.tile[data-file-id="v1"]')!
+    await act(async () => {
+      tile.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 40, clientY: 60 }))
+      await flush()
+    })
+    const play = Array.from(container.querySelectorAll('.context-menu button')).find((b) =>
+      b.textContent?.includes('播放'),
+    )
+    expect(play).toBeDefined()
+    await act(async () => {
+      play!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+      await flush()
+    })
+    await act(async () => {
+      await flush()
+    })
+    expect(playCalls()).toEqual(['play/v1?account=acc-b'])
+    expect(h.openInIINA).toHaveBeenCalledWith('https://cdn.example.com/v1')
+    expect(container.querySelector('video')).toBeNull()
+    expect(container.querySelector('.context-menu')).toBeNull()
+  })
+
+  test('右键文件夹点「打开」后菜单关闭', async () => {
+    mockApi(otherItems)
+    await mount()
+    const tile = container.querySelector('.tile[data-file-id="dir1"]')!
+    await act(async () => {
+      tile.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 40, clientY: 60 }))
+      await flush()
+    })
+    const open = Array.from(container.querySelectorAll('.context-menu button')).find((b) =>
+      b.textContent?.includes('打开'),
+    )
+    expect(open).toBeDefined()
+    await act(async () => {
+      open!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+      await flush()
+    })
+    expect(container.querySelector('.context-menu')).toBeNull()
   })
 })

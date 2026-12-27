@@ -38,13 +38,26 @@ func registerPlayRoutes(mux *http.ServeMux, deps Deps) {
 			writeError(w, http.StatusInternalServerError, "internal", "无法签发播放链接")
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{
+		out := map[string]any{
 			"file_id":    file.ID,
 			"name":       file.Name,
 			"mime":       file.MimeType,
 			"size":       file.Size,
 			"stream_url": "/api/stream/" + url.PathEscape(file.ID) + "?t=" + token,
-		})
+		}
+		// 设置 → 播放器 = IINA: hand the external player the file's own signed
+		// CDN link, which cannot go through the proxy. The link comes from the
+		// same per-account session that served the detail and is cached for
+		// linkTTL by linkFor. The built-in player never sees it.
+		if videoPlayer(r.Context(), deps, id.UID) == "iina" {
+			direct, err := deps.linkFor(r.Context(), id.UID, acct.ID, file.ID, false)
+			if err != nil {
+				writeUpstreamError(w, err)
+				return
+			}
+			out["direct_url"] = direct
+		}
+		writeJSON(w, http.StatusOK, out)
 	})
 }
 

@@ -188,9 +188,11 @@ export function previewMode(f: FileItem): 'video' | 'image' | null {
 
 export type OpenAction = 'folder' | 'video' | 'image' | 'none'
 
-// openAction is the one double-click rule every file list follows: a folder
-// navigates, a video full-plays, an image previews, anything else does
-// nothing. previewMode still names what the share browser can preview.
+// openAction is the one double-click rule every file list follows for the
+// action category: a folder navigates, a video plays, an image previews,
+// anything else does nothing. What "play" means depends on where the row
+// lives: share rows restore a copy into Pack From Shared and play that, while
+// 我的文件 / 回收站 stream the drive file itself (and follow the IINA setting).
 export function openAction(f: FileItem): OpenAction {
   if (isFolder(f)) return 'folder'
   return previewMode(f) ?? 'none'

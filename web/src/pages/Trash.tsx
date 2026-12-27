@@ -6,7 +6,7 @@ import { useAccounts } from '../AccountContext'
 import AccountSwitcher from '../components/AccountSwitcher'
 import FileTable from '../components/FileTable'
 import ImageViewer from '../components/ImageViewer'
-import Player from '../components/Player'
+import DrivePlayer from '../components/DrivePlayer'
 import { RefreshIcon, RestoreIcon, TrashIcon } from '../components/icons'
 import { groupByAccount, openAction, thumbPath, trashQuery, type FileItem } from '../files'
 import { cacheKeys, dropCachePrefix, readCache, resetCache, writeCache } from '../listCache'
@@ -299,7 +299,7 @@ export default function Trash() {
       <StatusBar selected={ids.length} total={items.length} />
 
       {playing && (
-        <Player
+        <DrivePlayer
           fileId={playing.id}
           name={playing.name}
           account={playing.account_id || accountId}
