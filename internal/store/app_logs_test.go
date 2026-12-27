@@ -12,7 +12,7 @@ import (
 func TestQueryAppLogsIsolatesUsersAndFilters(t *testing.T) {
 	s, _ := newStore(t)
 	ctx := context.Background()
-	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Truncate(time.Second)
 	recent := now.Add(-time.Hour)
 
 	err := s.InsertAppLogs(ctx, []AppLogEntry{
@@ -95,7 +95,7 @@ func TestQueryAppLogsIsolatesUsersAndFilters(t *testing.T) {
 func TestInsertAppLogsSanitizesAtPersistenceBoundary(t *testing.T) {
 	s, _ := newStore(t)
 	ctx := context.Background()
-	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Truncate(time.Second)
 
 	entry := AppLogEntry{
 		TS:        now,
@@ -190,9 +190,17 @@ func TestInsertAppLogsSanitizesAtPersistenceBoundary(t *testing.T) {
 }
 
 func TestAppLogRetentionWindowAndSweep(t *testing.T) {
+	oldNow := appLogNow
+	fixedNow := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	appLogNow = func() time.Time { return fixedNow }
+	t.Cleanup(func() { appLogNow = oldNow })
+
 	s, _ := newStore(t)
+	// Wait for Open's initial sweep on the empty table to finish so the
+	// explicit RunAppLogRetention below owns the deletion count.
+	time.Sleep(10 * time.Millisecond)
 	ctx := context.Background()
-	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	now := fixedNow
 	oldTS := now.Add(-AppLogRetention - time.Minute)
 	boundaryTS := now.Add(-AppLogRetention + time.Second)
 
@@ -247,7 +255,7 @@ func TestAppLogsSurviveRestart(t *testing.T) {
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "pikpak.db")
 	keyPath := filepath.Join(dir, "secret.key")
-	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Truncate(time.Second)
 
 	st, err := Open(dbPath, keyPath)
 	if err != nil {
