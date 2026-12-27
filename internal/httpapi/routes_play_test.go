@@ -1,7 +1,9 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -23,6 +25,10 @@ func newPlayEnv(t *testing.T) playEnv {
 	mux.HandleFunc("GET /drive/v1/files/{id}", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("usage") == "FETCH" {
 			_, _ = io.WriteString(w, `{"web_content_link":"https://cdn.example.com/secret-signed?token=abc","size":"123"}`)
+			return
+		}
+		if r.PathValue("id") == "fld1" {
+			_, _ = io.WriteString(w, `{"id":"fld1","name":"dir","kind":"drive#folder","size":"0"}`)
 			return
 		}
 		_, _ = io.WriteString(w, `{"id":"f1","name":"a.mp4","kind":"drive#file","size":"123",
@@ -64,6 +70,87 @@ func TestPlayReturnsTokenisedStreamURL(t *testing.T) {
 	// The upstream signed link must never reach the browser unproxied.
 	if strings.Contains(streamURL, "cdn.example.com") || strings.Contains(streamURL, "web_content_link") {
 		t.Fatalf("stream_url leaks the upstream link: %q", streamURL)
+	}
+	if _, ok := body["direct_url"]; ok {
+		t.Fatalf("builtin player got a direct link: %v", body["direct_url"])
+	}
+}
+
+func TestPlayHandsIINATheDirectLink(t *testing.T) {
+	env := newPlayEnv(t)
+	h := NewMux(env.deps)
+	if err := env.deps.Store.SetUserSetting(context.Background(), 1000, "player", "iina"); err != nil {
+		t.Fatalf("set player: %v", err)
+	}
+
+	rec, body := getJSON(t, h, "/api/play/f1", "1000")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%v", rec.Code, body)
+	}
+	if body["direct_url"] != "https://cdn.example.com/secret-signed?token=abc" {
+		t.Fatalf("direct_url = %v", body["direct_url"])
+	}
+	// The proxy URL stays available for the built-in player.
+	streamURL := env.streamTarget(t, body)
+	if !strings.HasPrefix(streamURL, "/api/stream/f1?t=") {
+		t.Fatalf("stream_url = %q", streamURL)
+	}
+
+	// A folder has no stream and no direct link, even with IINA selected.
+	rec, body = getJSON(t, h, "/api/play/fld1", "1000")
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("folder status = %d body=%v", rec.Code, body)
+	}
+	assertErrorCode(t, rec, "not_a_file")
+}
+
+func TestPlayIINADirectLinkUsesRequestedAccount(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /drive/v1/files/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("usage") == "FETCH" {
+			link := "https://cdn.example.com/acct-1000/file"
+			if r.Header.Get("Authorization") == "Bearer at-acct-b" {
+				link = "https://cdn.example.com/acct-b/file"
+			}
+			_, _ = fmt.Fprintf(w, `{"web_content_link":%q,"size":"123"}`, link)
+			return
+		}
+		_, _ = io.WriteString(w, `{"id":"f1","name":"a.mp4","kind":"drive#file","size":"123",
+			"mime_type":"video/mp4","phase":"PHASE_TYPE_COMPLETE"}`)
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	deps, st := newAuthTestDeps(t, srv.URL)
+	bindTestUser(t, st, 1000)
+	bindAccount(t, st, 1000, "acct-b", "sub-b", "active")
+	deps.PlaySecret = []byte("test-play-secret-test-play-secret")
+	if err := st.SetUserSetting(context.Background(), 1000, "player", "iina"); err != nil {
+		t.Fatalf("set player: %v", err)
+	}
+	h := NewMux(deps)
+
+	_, body := getJSON(t, h, "/api/play/f1?account=acct-b", "1000")
+	if body["direct_url"] != "https://cdn.example.com/acct-b/file" {
+		t.Fatalf("direct_url = %v", body["direct_url"])
+	}
+}
+
+func TestPlayIINASettingIsPerUser(t *testing.T) {
+	env := newPlayEnv(t)
+	bindTestUser(t, env.deps.Store, 2000)
+	if err := env.deps.Store.SetUserSetting(context.Background(), 1000, "player", "iina"); err != nil {
+		t.Fatalf("set player: %v", err)
+	}
+	h := NewMux(env.deps)
+
+	_, mine := getJSON(t, h, "/api/play/f1", "1000")
+	if mine["direct_url"] == nil {
+		t.Fatalf("user 1000 selected IINA but got no direct_url: %v", mine)
+	}
+	_, other := getJSON(t, h, "/api/play/f1", "2000")
+	if _, ok := other["direct_url"]; ok {
+		t.Fatalf("user 2000 uses the built-in player but got direct_url: %v", other["direct_url"])
 	}
 }
 

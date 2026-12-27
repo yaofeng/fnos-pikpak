@@ -6,7 +6,7 @@ import { formatClock, guessMime, playPath } from '../player'
 import { reopenKey, shouldSkipReopen } from '../reopen'
 import { notifyError } from '../toast'
 
-type PlayInfo = {
+export type PlayInfo = {
   file_id: string
   name: string
   mime: string
@@ -22,6 +22,7 @@ export default function Player({
   onClose,
   infoPath,
   streamURL,
+  initialInfo,
   account,
 }: {
   fileId: string
@@ -33,12 +34,15 @@ export default function Player({
   // streamURL plays a URL the caller already signed (完整播放), skipping the
   // info request entirely.
   streamURL?: string
+  // initialInfo is play info the caller already fetched (自有文件播放入口),
+  // so the mime and stream_url come from the server without a second request.
+  initialInfo?: PlayInfo
   // account scopes the default info route to one bound account. Shares pass
   // infoPath instead, so they simply leave it out.
   account?: string
 }) {
   const t = makeT(getLang())
-  const [info, setInfo] = useState<PlayInfo | null>(null)
+  const [info, setInfo] = useState<PlayInfo | null>(initialInfo ?? null)
   // Set when the info fetch failed: the placeholder below must not keep
   // claiming a load that already died — the toast carries the failure.
   const [failed, setFailed] = useState(false)
@@ -61,6 +65,12 @@ export default function Player({
   const loadedKey = useRef<string | null>(null)
   useEffect(() => {
     const depsKey = reopenKey([fileId, infoPath, streamURL, account, name])
+    if (initialInfo) {
+      loadedKey.current = depsKey
+      setFailed(false)
+      setInfo(initialInfo)
+      return
+    }
     if (shouldSkipReopen(loadedKey.current, depsKey)) return
     let alive = true
     setInfo(null)
@@ -95,7 +105,7 @@ export default function Player({
       // unsettled ones forget it so the next run retries the fetch.
       if (loadedKey.current !== depsKey) loadedKey.current = null
     }
-  }, [fileId, infoPath, streamURL, name, account])
+  }, [fileId, infoPath, streamURL, name, account, initialInfo])
 
   const mime = info ? guessMime(info.name, info.mime) : ''
   const src = info ? `${basePath}${info.stream_url}` : ''

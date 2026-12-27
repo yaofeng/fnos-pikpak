@@ -895,6 +895,7 @@ const messages: Record<string, Entry> = {
   'files.move_to': { 'zh-CN': '移动到…', en: 'Move to…' },
   'files.copy_to': { 'zh-CN': '复制到…', en: 'Copy to…' },
   'files.play': { 'zh-CN': '播放', en: 'Play' },
+  'files.preview': { 'zh-CN': '预览', en: 'Preview' },
   'files.trash_it': { 'zh-CN': '移入回收站', en: 'Move to trash' },
   'files.select_all': { 'zh-CN': '全选', en: 'Select all' },
   'files.clear_selection': { 'zh-CN': '取消选择', en: 'Clear selection' },
