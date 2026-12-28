@@ -339,4 +339,28 @@ CREATE INDEX idx_app_logs_uid_id ON app_logs(uid, id DESC);
 CREATE INDEX idx_app_logs_uid_request ON app_logs(uid, request_id, id);
 CREATE INDEX idx_app_logs_ts ON app_logs(ts_ms);
 `,
+	`
+-- restore_attempts is the pre-submit journal for a share restore. The row
+-- and the original folder snapshot are written in one statement before the
+-- non-idempotent /share/restore POST, so an empty or lost task id can still be
+-- confirmed after a process restart. The row is deleted only when the copy is
+-- recorded in share_file_copies or the submit is definitively rejected.
+CREATE TABLE restore_attempts (
+  uid             INTEGER NOT NULL,
+  share_id        TEXT NOT NULL,
+  share_file_id   TEXT NOT NULL,
+  account_id      TEXT NOT NULL,
+  task_id         TEXT NOT NULL DEFAULT '',
+  share_file_name TEXT NOT NULL DEFAULT '',
+  target_name     TEXT NOT NULL DEFAULT '',
+  share_owner     TEXT NOT NULL DEFAULT '',
+  size            INTEGER NOT NULL DEFAULT 0,
+  before_root     TEXT NOT NULL DEFAULT '[]',
+  before_pack     TEXT NOT NULL DEFAULT '[]',
+  created_at      TEXT NOT NULL,
+  updated_at      TEXT NOT NULL,
+  PRIMARY KEY (uid, share_id, share_file_id)
+);
+CREATE INDEX idx_restore_attempts_uid_account ON restore_attempts(uid, account_id);
+`,
 }

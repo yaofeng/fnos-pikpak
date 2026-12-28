@@ -2,8 +2,10 @@ package httpapi
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"fnos-pikpak/internal/pikpak"
 	"fnos-pikpak/internal/store"
@@ -153,15 +155,21 @@ func TestPrepareFallsBackToDiffWhenTaskFileIDEmpty(t *testing.T) {
 	}
 }
 
-// Only when the diff cannot identify any new file does the play fail — and it
-// writes no relation.
+// Only when the diff cannot identify any new file does the play fail — it
+// keeps the attempt pending, writes no relation, and does not claim the
+// restore completed.
 func TestPrepareErrorsOnlyWhenDiffCannotIdentify(t *testing.T) {
+	oldTimeout, oldInterval := restoreLocateTimeout, restoreLocateInterval
+	restoreLocateTimeout, restoreLocateInterval = 50*time.Millisecond, 10*time.Millisecond
+	t.Cleanup(func() {
+		restoreLocateTimeout, restoreLocateInterval = oldTimeout, oldInterval
+	})
 	deps, _, up := newVideoEnv(t, func(up *videoUpstream) {
 		up.restoreNothing = true
 	})
 	_, err := prepareVideo(context.Background(), deps, 1000,
 		videoPrepareRequest{ShareID: "VOabc123", FileID: "sf2"})
-	if err == nil || !strings.Contains(err.Error(), "没有找到该视频") {
+	if !errors.Is(err, errRestoreUnconfirmed) || !strings.Contains(err.Error(), "转存结果暂未确认") {
 		t.Fatalf("err = %v", err)
 	}
 	if rel, ok := relationOf(t, deps, "VOabc123", "sf2"); ok {
@@ -169,6 +177,9 @@ func TestPrepareErrorsOnlyWhenDiffCannotIdentify(t *testing.T) {
 	}
 	if _, _, restores, _ := up.snapshot(); restores != 1 {
 		t.Fatalf("restores = %d", restores)
+	}
+	if _, err := deps.Store.GetRestoreAttempt(context.Background(), 1000, "VOabc123", "sf2"); err != nil {
+		t.Fatalf("attempt not retained: %v", err)
 	}
 }
 
