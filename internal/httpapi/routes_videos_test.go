@@ -56,6 +56,25 @@ type videoUpstream struct {
 	// restoredList replaces restored with several dropped files, for batch
 	// restores.
 	restoredList []map[string]any
+	// restoreTaskID is the task id the restore response carries. Empty mimics
+	// PikPak answering success without a task id.
+	restoreTaskID string
+	// restoreDelayRounds hides the restored entries for the first N root
+	// listings after the restore, to mimic directory visibility lag.
+	restoreDelayRounds int
+	// restoreDropResponse applies the restore but cuts the response
+	// connection before answering, mimicking a lost response.
+	restoreDropResponse bool
+	// pendingRestored holds the entries a delayed restore has not exposed yet.
+	pendingRestored      []map[string]any
+	pendingRestoreParent string
+	postRestoreRootLists int
+	// taskCalls counts /drive/v1/tasks/* requests, to assert an empty task id
+	// never polls the task API.
+	taskCalls int
+	// url is the fake server's URL so a test can build a fresh Deps that
+	// reconnects to the same upstream after a simulated process restart.
+	url string
 	// listsBeforeRestore counts live directory listings taken before any
 	// restore ran, which is what the pre-restore snapshot costs.
 	listsBeforeRestore int
@@ -98,6 +117,7 @@ func newVideoUpstream() *videoUpstream {
 		usage:            900,
 		folders:          map[string][]map[string]any{},
 		restored:         fileEntry("df1", "new.mp4", 50, "2026-11-20T10:00:00Z"),
+		restoreTaskID:    "rt1",
 		detailStatus:     map[string]int{},
 		deleteFailIDs:    map[string]bool{},
 		deleteSkipIDs:    map[string]bool{},
@@ -198,6 +218,12 @@ func (u *videoUpstream) batchDeletes() [][]string {
 	return out
 }
 
+func (u *videoUpstream) taskCallsCount() int {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.taskCalls
+}
+
 func (u *videoUpstream) handler() http.Handler {
 	mux := http.NewServeMux()
 
@@ -256,20 +282,34 @@ func (u *videoUpstream) handler() http.Handler {
 				u.folders[parent] = []map[string]any{}
 			}
 		}
+		var drop []map[string]any
 		switch {
 		case u.restoreNothing:
 		case len(u.restoredList) > 0:
-			u.folders[parent] = append(u.folders[parent], u.restoredList...)
+			drop = append(drop, u.restoredList...)
 		default:
-			u.folders[parent] = append(u.folders[parent], u.restored)
+			drop = append(drop, u.restored)
 		}
+		if len(drop) > 0 && u.restoreDelayRounds > 0 {
+			u.pendingRestored = append(u.pendingRestored, drop...)
+			u.pendingRestoreParent = parent
+			u.postRestoreRootLists = 0
+		} else if len(drop) > 0 {
+			u.folders[parent] = append(u.folders[parent], drop...)
+		}
+		taskID := u.restoreTaskID
+		dropResp := u.restoreDropResponse
 		u.mu.Unlock()
-		_ = json.NewEncoder(w).Encode(map[string]any{"task_id": "rt1"})
+		if dropResp {
+			panic(http.ErrAbortHandler)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"task_id": taskID})
 	})
 
 	mux.HandleFunc("/drive/v1/tasks/", func(w http.ResponseWriter, r *http.Request) {
 		id := strings.TrimPrefix(r.URL.Path, "/drive/v1/tasks/")
 		u.mu.Lock()
+		u.taskCalls++
 		phase := "PHASE_TYPE_COMPLETE"
 		if p, ok := u.deleteTaskPhases[id]; ok {
 			phase = p
@@ -338,6 +378,13 @@ func (u *videoUpstream) handler() http.Handler {
 			u.mu.Unlock()
 			_ = json.NewEncoder(w).Encode(map[string]any{"files": items, "next_page_token": ""})
 			return
+		}
+		if r.Method == http.MethodGet && r.URL.Query().Get("parent_id") == "" && len(u.pendingRestored) > 0 {
+			u.postRestoreRootLists++
+			if u.postRestoreRootLists > u.restoreDelayRounds {
+				u.folders[u.pendingRestoreParent] = append(u.folders[u.pendingRestoreParent], u.pendingRestored...)
+				u.pendingRestored = nil
+			}
 		}
 		u.mu.Unlock()
 		if r.Method == http.MethodPost {
@@ -491,6 +538,7 @@ func newVideoEnv(t *testing.T, tweak func(up *videoUpstream)) (Deps, http.Handle
 	}
 	srv := httptest.NewServer(up.handler())
 	t.Cleanup(srv.Close)
+	up.url = srv.URL
 	deps, st := newAuthTestDeps(t, srv.URL)
 	bindTestUser(t, st, 1000)
 	deps.ShareSessions = newShareSessions()

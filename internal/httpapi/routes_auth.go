@@ -183,6 +183,10 @@ func registerAuthRoutes(mux *http.ServeMux, deps Deps) {
 				writeError(w, http.StatusInternalServerError, "internal", "解绑失败")
 				return
 			}
+			if err := deps.Store.DeleteRestoreAttemptsByAccount(r.Context(), id.UID, body.AccountID); err != nil {
+				writeError(w, http.StatusInternalServerError, "internal", "解绑失败")
+				return
+			}
 			// Unbinding throws the account away; its transfer jobs can never
 			// run again, so their workers stop and the records go with them.
 			// Files on disk stay.
