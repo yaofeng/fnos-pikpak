@@ -700,6 +700,7 @@ func makeRoom(ctx context.Context, client *pikpak.Client, need int64, scopes ...
 	}
 
 	cleanup := &roomCleanup{uid: scope.uid, accountID: scope.accountID}
+	var outcome quotaOutcome
 	for {
 		if state.free >= need {
 			return nil
@@ -716,7 +717,7 @@ func makeRoom(ctx context.Context, client *pikpak.Client, need int64, scopes ...
 			return fmt.Errorf("%w（已确认配额更新，当前可用 %d 字节，需要 %d 字节）", errSpaceInsufficient, state.free, need)
 		}
 		stage := batchStage(batch)
-		state, outcome, err := executeCleanupBatch(ctx, client, cleanup, batch, state, need, stage)
+		state, outcome, err = executeCleanupBatch(ctx, client, cleanup, batch, state, need, stage)
 		if err != nil {
 			return err
 		}
@@ -947,13 +948,18 @@ func executeCleanupBatch(ctx context.Context, client *pikpak.Client, cleanup *ro
 			expectedBytes += f.file.Size
 		}
 		if actualDrop := state.usage - res.state.usage; actualDrop < expectedBytes {
-			if actual, remaining, verifyErr := partitionDeletedBatch(ctx, client, batch); verifyErr == nil && len(remaining) > 0 {
-				for _, f := range remaining {
-					cleanup.markFailed(f.file.ID)
-				}
-				cleanup.forgetDeleted(remaining)
-				confirmed = actual
-			}
+			confirmed, _ = reconcileDeletedBatch(ctx, client, cleanup, batch, deleted)
+		}
+	}
+	if res.outcome == quotaLagTimeout {
+		// Before reporting a timeout, verify the selected files really left
+		// the folders. A delete task can settle complete while silently
+		// skipping some (or all) entries, and the timeout log/error must not
+		// claim files that are still present.
+		confirmed, _ = reconcileDeletedBatch(ctx, client, cleanup, batch, deleted)
+		expectedFree = state.free
+		for _, f := range confirmed {
+			expectedFree += f.file.Size
 		}
 	}
 	logCleanupDeletes(ctx, cleanup, confirmed, taskID)
@@ -985,6 +991,33 @@ func executeCleanupBatch(ctx context.Context, client *pikpak.Client, cleanup *ro
 		return res.state, quotaLagTimeout, qerr
 	}
 	return res.state, res.outcome, nil
+}
+
+// reconcileDeletedBatch re-lists the cleanup folders and reconciles the
+// selected batch with what is still present. Files that remain are marked
+// failed and removed from the deleted accounting; recorded is the subset of
+// selected files that this batch had counted as deleted.
+func reconcileDeletedBatch(ctx context.Context, client *pikpak.Client, cleanup *roomCleanup, selected, recorded []cleanupCandidate) ([]cleanupCandidate, bool) {
+	_, remaining, err := partitionDeletedBatch(ctx, client, selected)
+	if err != nil {
+		return recorded, false
+	}
+	if len(remaining) == 0 {
+		return recorded, true
+	}
+	present := make(map[string]bool, len(remaining))
+	for _, f := range remaining {
+		present[f.file.ID] = true
+		cleanup.markFailed(f.file.ID)
+	}
+	cleanup.forgetDeleted(remaining)
+	confirmed := make([]cleanupCandidate, 0, len(recorded))
+	for _, f := range recorded {
+		if !present[f.file.ID] {
+			confirmed = append(confirmed, f)
+		}
+	}
+	return confirmed, true
 }
 
 func logCleanupDeletes(ctx context.Context, cleanup *roomCleanup, files []cleanupCandidate, taskID string) {

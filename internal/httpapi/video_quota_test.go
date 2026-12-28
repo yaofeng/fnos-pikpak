@@ -400,3 +400,168 @@ func TestPrepareStopsCleanupAtQuotaWaitLimit(t *testing.T) {
 		t.Fatalf("task_ids = %v, want [d1]", fields["task_ids"])
 	}
 }
+
+// 第二批必须使用第一轮刷新后的新缺口：首批 a(20)+b(30) 中 b 失败，实际可用 30、
+// 缺口 20，后续候选 c(25)、d(100) 时第二批只能选 c，不能按旧缺口 40 把 d 也删掉。
+func TestPrepareSecondBatchUsesUpdatedGapAndStopsAtCutoff(t *testing.T) {
+	newFakeQuotaClock(t)
+	_, h, up := newVideoEnv(t, func(up *videoUpstream) {
+		queueForQuotaDelete(up, 990) // free 10, need 50, gap 40
+		up.set("f3",
+			fileEntry("a", "a.mkv", 20, "2026-10-01T00:00:00Z"),
+			fileEntry("b", "b.mkv", 30, "2026-10-02T00:00:00Z"),
+			fileEntry("c", "c.mkv", 25, "2026-10-03T00:00:00Z"),
+			fileEntry("d", "d.mkv", 100, "2026-10-04T00:00:00Z"),
+		)
+		up.deleteFailIDs["b"] = true
+	})
+
+	job := readyVideoJob(t, h, `{"share_id":"VOabc123","file_id":"sf2"}`)
+	if job["state"] != "ready" || job["file_id"] != "df1" {
+		t.Fatalf("job = %v", job)
+	}
+	if got, want := up.batchDeletes(), [][]string{{"a", "b"}, {"c"}}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("batch deletes = %v, want %v", got, want)
+	}
+	deleted, _, restores, _ := up.snapshot()
+	if !reflect.DeepEqual(deleted, []string{"a", "c"}) || restores != 1 {
+		t.Fatalf("deleted=%v restores=%d, want actual successes a, c and one restore", deleted, restores)
+	}
+	rest := up.children("f3")
+	if len(rest) != 2 || rest[0]["id"] != "b" || rest[1]["id"] != "d" {
+		t.Fatalf("临时 = %v, want failed b and untouched d", rest)
+	}
+	assertTrace(t, up,
+		"about", "delete",
+		"about", "about",
+		"delete",
+		"about",
+		"restore",
+	)
+}
+
+// 第二轮删除后配额仍有延迟刷新：waitQuotaAfterDelete 必须以第一轮刷新后的
+// usage 作为基线，不能把第一轮旧值当成已收敛而误报空间不足。
+func TestPrepareSecondBatchWithDelayedQuotaRefreshUsesUpdatedBaseline(t *testing.T) {
+	newFakeQuotaClock(t)
+	_, h, up := newVideoEnv(t, func(up *videoUpstream) {
+		up.usageLagReads = 2
+		queueForQuotaDelete(up, 990) // free 10, need 50, gap 40
+		up.set("f3",
+			fileEntry("a", "a.mkv", 20, "2026-10-01T00:00:00Z"),
+			fileEntry("b", "b.mkv", 30, "2026-10-02T00:00:00Z"),
+			fileEntry("c", "c.mkv", 25, "2026-10-03T00:00:00Z"),
+			fileEntry("d", "d.mkv", 100, "2026-10-04T00:00:00Z"),
+		)
+		up.deleteFailIDs["b"] = true
+	})
+
+	job := readyVideoJob(t, h, `{"share_id":"VOabc123","file_id":"sf2"}`)
+	if job["state"] != "ready" || job["file_id"] != "df1" {
+		t.Fatalf("job = %v", job)
+	}
+	if got, want := up.batchDeletes(), [][]string{{"a", "b"}, {"c"}}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("batch deletes = %v, want %v", got, want)
+	}
+	deleted, _, restores, _ := up.snapshot()
+	if !reflect.DeepEqual(deleted, []string{"a", "c"}) || restores != 1 {
+		t.Fatalf("deleted=%v restores=%d, want actual successes a, c and one restore", deleted, restores)
+	}
+	if rest := up.children("f3"); len(rest) != 2 || rest[0]["id"] != "b" || rest[1]["id"] != "d" {
+		t.Fatalf("临时 = %v, want failed b and untouched d", rest)
+	}
+	assertTrace(t, up,
+		"about", "delete",
+		"about", "about", "about", "about", // stale, stale, dropped, stable -> still short
+		"delete",
+		"about", "about", "about", // stale, stale, refreshed -> enough
+		"restore",
+	)
+}
+
+// 删除任务报完成但静默漏删整批文件：超时前必须列举目录核对，错误与日志不能
+// 声称已删除仍存在的文件。
+func TestPrepareTimeoutReportsActualDeletesAfterSilentSkip(t *testing.T) {
+	newFakeQuotaClock(t)
+	deps, _, up := newVideoEnv(t, func(up *videoUpstream) {
+		queueForQuotaDelete(up, 990) // free 10, need 50, gap 40
+		up.set("f3",
+			fileEntry("m1", "m1.mkv", 20, "2026-10-01T00:00:00Z"),
+			fileEntry("m2", "m2.mkv", 30, "2026-10-02T00:00:00Z"),
+			fileEntry("m3", "m3.mkv", 40, "2026-10-03T00:00:00Z"),
+		)
+		up.deleteSkipIDs["m1"] = true
+		up.deleteSkipIDs["m2"] = true
+	})
+	logger, logs := installLogSink(t, deps.Store)
+	deps.Logger = logger
+	web := NewMux(deps)
+
+	job := readyVideoJob(t, web, `{"share_id":"VOabc123","file_id":"sf2"}`)
+	if job["state"] != "failed" {
+		t.Fatalf("job = %v, want failed", job)
+	}
+	msg, _ := job["error"].(string)
+	for _, want := range []string{"配额未及时更新", "已删除 0 个文件", "task_id=d1"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("error = %q, want %q", msg, want)
+		}
+	}
+	if strings.Contains(msg, "已删除 2 个文件") {
+		t.Fatalf("error = %q, must not claim silently skipped files were deleted", msg)
+	}
+	if got := up.batchDeletes(); !reflect.DeepEqual(got, [][]string{{"m1", "m2"}}) {
+		t.Fatalf("batch deletes = %v, want one batch [m1 m2]", got)
+	}
+	deleted, _, restores, _ := up.snapshot()
+	if len(deleted) != 0 || restores != 0 {
+		t.Fatalf("deleted=%v restores=%d, want no actual deletion and no restore", deleted, restores)
+	}
+	if rest := up.children("f3"); len(rest) != 3 || rest[0]["id"] != "m1" || rest[1]["id"] != "m2" || rest[2]["id"] != "m3" {
+		t.Fatalf("临时 = %v, want m1,m2,m3 still present", rest)
+	}
+	counts := up.requestCounts()
+	if counts["about"] != 12 || counts["delete"] != 1 || counts["restore"] != 0 {
+		t.Fatalf("request counts = %v, want about=12 delete=1 restore=0", counts)
+	}
+
+	requestID, _ := job["request_id"].(string)
+	if requestID == "" {
+		t.Fatalf("job did not carry request_id: %v", job)
+	}
+	flushLogs(t, logs)
+	items := apiItems(t, web, "/api/logs?request_id="+requestID+"&limit=500", "1000")
+	var timeoutRow map[string]any
+	for _, item := range items {
+		if item["msg"] == "make_room_delete" {
+			t.Fatalf("make_room_delete logged for silently skipped file: %v", item)
+		}
+		if item["msg"] == "quota_settle_timeout" {
+			timeoutRow = item
+		}
+	}
+	if timeoutRow == nil {
+		t.Fatalf("missing quota_settle_timeout in logs: %v", items)
+	}
+	fields, _ := timeoutRow["fields"].(map[string]any)
+	for key, want := range map[string]any{
+		"account_id":          testAccountID(1000),
+		"deleted_count":       float64(0),
+		"need_bytes":          float64(50),
+		"expected_free_bytes": float64(10),
+		"free_bytes":          float64(10),
+		"last_usage":          float64(990),
+		"attempts":            float64(11),
+		"stage":               "temp",
+	} {
+		if fields[key] != want {
+			t.Fatalf("quota_settle_timeout field %s = %v, want %v (fields=%v)", key, fields[key], want, fields)
+		}
+	}
+	if ids := fieldStrings(fields["deleted_ids"]); len(ids) != 0 {
+		t.Fatalf("deleted_ids = %v, want empty", fields["deleted_ids"])
+	}
+	if ids := fieldStrings(fields["task_ids"]); !reflect.DeepEqual(ids, []string{"d1"}) {
+		t.Fatalf("task_ids = %v, want [d1]", fields["task_ids"])
+	}
+}
