@@ -131,7 +131,7 @@ func mergeFilePages(pages [][]pikpak.File, srcs []namedClient) []pikpak.File {
 // with the link and would fail on every account the same way, which is why
 // they stop the rotation instead.
 func isAccountLevelErr(err error) bool {
-	if errors.Is(err, errSpaceInsufficient) {
+	if errors.Is(err, errSpaceInsufficient) || errors.Is(err, errQuotaSettleTimeout) {
 		return true
 	}
 	var apiErr *pikpak.APIError
