@@ -512,27 +512,6 @@ func videoUpstreamMessage(err error) error {
 	}
 }
 
-// tempFolderID returns the id of 我的视频/临时, or "" when the folders do not
-// exist yet (nothing has been prepared before).
-func tempFolderID(ctx context.Context, client *pikpak.Client) (string, error) {
-	root, err := client.ListAllFiles(ctx, "")
-	if err != nil {
-		return "", err
-	}
-	videoFolder, ok := findFolder(root, videoFolderName)
-	if !ok {
-		return "", nil
-	}
-	children, err := client.ListAllFiles(ctx, videoFolder.ID)
-	if err != nil {
-		return "", err
-	}
-	if temp, ok := findFolder(children, tempFolderName); ok {
-		return temp.ID, nil
-	}
-	return "", nil
-}
-
 func findFolder(files []pikpak.File, name string) (pikpak.File, bool) {
 	for _, f := range files {
 		if f.Kind == "drive#folder" && f.Name == name {
@@ -618,16 +597,53 @@ type roomScope struct {
 	accountID string
 }
 
+type cleanupCandidate struct {
+	file  pikpak.File
+	stage string
+}
+
 type roomCleanup struct {
 	uid        int
 	accountID  string
 	deletedIDs []string
 	taskIDs    []string
+	failedIDs  map[string]bool
 }
 
-func (c *roomCleanup) recordDelete(fileID, taskID string) {
-	c.deletedIDs = append(c.deletedIDs, fileID)
-	c.taskIDs = append(c.taskIDs, taskID)
+func (c *roomCleanup) recordBatch(files []cleanupCandidate, taskID string) {
+	for _, f := range files {
+		c.deletedIDs = append(c.deletedIDs, f.file.ID)
+	}
+	if len(files) > 0 && taskID != "" {
+		c.taskIDs = append(c.taskIDs, taskID)
+	}
+}
+
+func (c *roomCleanup) markFailed(fileID string) {
+	if c.failedIDs == nil {
+		c.failedIDs = make(map[string]bool)
+	}
+	c.failedIDs[fileID] = true
+}
+
+// forgetDeleted removes selected files that turned out to be still present
+// from the deleted accounting, so later timeout errors report only real
+// deletions.
+func (c *roomCleanup) forgetDeleted(files []cleanupCandidate) {
+	if len(files) == 0 {
+		return
+	}
+	present := make(map[string]bool, len(files))
+	for _, f := range files {
+		present[f.file.ID] = true
+	}
+	kept := c.deletedIDs[:0]
+	for _, id := range c.deletedIDs {
+		if !present[id] {
+			kept = append(kept, id)
+		}
+	}
+	c.deletedIDs = kept
 }
 
 func (c *roomCleanup) lastTaskID() string {
@@ -637,12 +653,14 @@ func (c *roomCleanup) lastTaskID() string {
 	return c.taskIDs[len(c.taskIDs)-1]
 }
 
-// makeRoom frees enough quota for need bytes. It purges the oldest files in
-// 我的视频/临时 first, then the oldest files in the root Pack From Shared
-// folder. After every settled delete it waits for the quota reading to catch
-// up before deciding whether another delete is needed: PikPak's usage figure
-// lags the delete task, and deleting on the stale reading would empty both
-// folders and still report insufficient space.
+// makeRoom frees enough quota for need bytes. Each round plans one batch from
+// the oldest files in 我的视频/临时 first and then the oldest files in Pack From
+// Shared, stopping as soon as the planned sizes cover the current shortfall.
+// The batch is submitted in one BatchDelete call; once every delete task has
+// settled, quota is polled until it catches up before deciding whether to stop
+// or plan the next batch. PikPak's usage figure lags the delete task, so
+// deleting on a stale reading would empty both folders and still report
+// insufficient space.
 func makeRoom(ctx context.Context, client *pikpak.Client, need int64, scopes ...roomScope) error {
 	if need <= 0 {
 		return nil
@@ -662,41 +680,103 @@ func makeRoom(ctx context.Context, client *pikpak.Client, need int64, scopes ...
 	}
 
 	cleanup := &roomCleanup{uid: scope.uid, accountID: scope.accountID}
-	if tempID, err := tempFolderID(ctx, client); err != nil {
-		return videoUpstreamMessage(err)
-	} else if tempID != "" {
-		var outcome quotaOutcome
-		state, outcome, err = purgeOldest(ctx, client, tempID, need, state, cleanup, "temp")
+	for {
+		if state.free >= need {
+			return nil
+		}
+		gap := need - state.free
+		candidates, err := listCleanupCandidates(ctx, client)
+		if err != nil {
+			return videoUpstreamMessage(err)
+		}
+		batch := planCleanupBatch(candidates, gap, cleanup.failedIDs)
+		if len(batch) == 0 {
+			slog.WarnContext(ctx, "make_room_insufficient", "uid", scope.uid, "account_id", scope.accountID,
+				"need_bytes", need, "free_bytes", state.free, "result", "insufficient")
+			return fmt.Errorf("%w（已确认配额更新，当前可用 %d 字节，需要 %d 字节）", errSpaceInsufficient, state.free, need)
+		}
+		stage := batchStage(batch)
+		state, outcome, err := executeCleanupBatch(ctx, client, cleanup, batch, state, need, stage)
 		if err != nil {
 			return err
 		}
 		if outcome == quotaConvergedEnough {
 			slog.InfoContext(ctx, "make_room_ok", "uid", scope.uid, "account_id", scope.accountID,
-				"need_bytes", need, "free_bytes", state.free, "stage", "temp")
+				"need_bytes", need, "free_bytes", state.free, "stage", stage)
 			return nil
 		}
 	}
+}
 
+// listCleanupCandidates returns live files from 我的视频/临时 followed by live
+// files from Pack From Shared, each folder sorted oldest first. Folders and
+// trashed entries are left alone: folders are cheap and may be someone's
+// structure, and trashed files are not live quota candidates.
+func listCleanupCandidates(ctx context.Context, client *pikpak.Client) ([]cleanupCandidate, error) {
 	root, err := client.ListAllFiles(ctx, "")
 	if err != nil {
-		return videoUpstreamMessage(err)
+		return nil, err
+	}
+	type stageFolder struct {
+		id    string
+		stage string
+	}
+	var folders []stageFolder
+	if videoFolder, ok := findFolder(root, videoFolderName); ok {
+		children, err := client.ListAllFiles(ctx, videoFolder.ID)
+		if err != nil {
+			return nil, err
+		}
+		if temp, ok := findFolder(children, tempFolderName); ok {
+			folders = append(folders, stageFolder{id: temp.ID, stage: "temp"})
+		}
 	}
 	if pack, ok := findFolder(root, packFromSharedName); ok {
-		var outcome quotaOutcome
-		state, outcome, err = purgeOldest(ctx, client, pack.ID, need, state, cleanup, "pack")
-		if err != nil {
-			return err
-		}
-		if outcome == quotaConvergedEnough {
-			slog.InfoContext(ctx, "make_room_ok", "uid", scope.uid, "account_id", scope.accountID,
-				"need_bytes", need, "free_bytes", state.free, "stage", "pack")
-			return nil
-		}
+		folders = append(folders, stageFolder{id: pack.ID, stage: "pack"})
 	}
 
-	slog.WarnContext(ctx, "make_room_insufficient", "uid", scope.uid, "account_id", scope.accountID,
-		"need_bytes", need, "free_bytes", state.free, "result", "insufficient")
-	return fmt.Errorf("%w（已确认配额更新，当前可用 %d 字节，需要 %d 字节）", errSpaceInsufficient, state.free, need)
+	var candidates []cleanupCandidate
+	for _, folder := range folders {
+		items, err := client.ListAllFiles(ctx, folder.id)
+		if err != nil {
+			return nil, err
+		}
+		files := make([]pikpak.File, 0, len(items))
+		for _, f := range items {
+			if f.Kind == "drive#file" && !f.Trashed && f.Size > 0 {
+				files = append(files, f)
+			}
+		}
+		sort.SliceStable(files, func(i, j int) bool {
+			return modifiedSortKey(files[i]) < modifiedSortKey(files[j])
+		})
+		for _, f := range files {
+			candidates = append(candidates, cleanupCandidate{file: f, stage: folder.stage})
+		}
+	}
+	return candidates, nil
+}
+
+// planCleanupBatch takes candidates oldest first, skipping files whose delete
+// already failed in this cleanup, and stops immediately once the accumulated
+// size covers gap. Files after the cutoff are deliberately not selected.
+func planCleanupBatch(candidates []cleanupCandidate, gap int64, failed map[string]bool) []cleanupCandidate {
+	if gap <= 0 {
+		return nil
+	}
+	var batch []cleanupCandidate
+	var total int64
+	for _, candidate := range candidates {
+		if failed[candidate.file.ID] {
+			continue
+		}
+		batch = append(batch, candidate)
+		total += candidate.file.Size
+		if total >= gap {
+			break
+		}
+	}
+	return batch
 }
 
 func readQuota(ctx context.Context, client *pikpak.Client) (quotaState, error) {
@@ -710,8 +790,8 @@ func readQuota(ctx context.Context, client *pikpak.Client) (quotaState, error) {
 	}, nil
 }
 
-// waitQuotaAfterDelete polls About immediately after one delete settles. It
-// stops as soon as the reported free space covers need, or once usage has
+// waitQuotaAfterDelete polls About immediately after a delete batch settles.
+// It stops as soon as the reported free space covers need, or once usage has
 // dropped below prevUsage and two consecutive reads agree that it stopped
 // falling (the release is accounted for, just not enough). If nothing changes
 // before timeout it reports quotaLagTimeout so the caller stops cleaning.
@@ -765,78 +845,171 @@ func waitQuotaAfterDelete(ctx context.Context, client *pikpak.Client, prevUsage,
 	}
 }
 
-// purgeOldest deletes files from parentID oldest first until the quota fits.
-// Folders and trashed entries are left alone: folders are cheap and may be
-// someone's structure, and trashed files are not live quota candidates.
-func purgeOldest(ctx context.Context, client *pikpak.Client, parentID string, need int64, state quotaState, cleanup *roomCleanup, stage string) (quotaState, quotaOutcome, error) {
-	if state.free >= need {
-		return state, quotaConvergedEnough, nil
+func batchStage(batch []cleanupCandidate) string {
+	stage := ""
+	for _, candidate := range batch {
+		if stage == "" {
+			stage = candidate.stage
+		} else if stage != candidate.stage {
+			return "temp+pack"
+		}
 	}
-	items, err := client.ListAllFiles(ctx, parentID)
+	if stage == "" {
+		return "temp"
+	}
+	return stage
+}
+
+func candidateFileIDs(files []cleanupCandidate) []string {
+	ids := make([]string, 0, len(files))
+	for _, f := range files {
+		ids = append(ids, f.file.ID)
+	}
+	return ids
+}
+
+// executeCleanupBatch submits one planned batch and waits for its delete task.
+// A task failure can still leave part of the batch deleted, so the actual
+// filesystem state is reconciled before waiting for quota; only confirmed
+// deletions count towards quota and the next batch's shortfall.
+func executeCleanupBatch(ctx context.Context, client *pikpak.Client, cleanup *roomCleanup, batch []cleanupCandidate, state quotaState, need int64, stage string) (quotaState, quotaOutcome, error) {
+	ids := candidateFileIDs(batch)
+	taskID, submitErr := client.BatchDelete(ctx, ids)
+	var taskErr error
+	if submitErr == nil {
+		taskErr = waitDeleteTask(ctx, client, taskID)
+	}
+
+	deleted := batch
+	if submitErr != nil || taskErr != nil {
+		failure := taskErr
+		if submitErr != nil {
+			failure = videoUpstreamMessage(submitErr)
+		}
+		actual, remaining, verifyErr := partitionDeletedBatch(ctx, client, batch)
+		if verifyErr != nil {
+			return state, quotaConvergedStillShort, failure
+		}
+		for _, f := range remaining {
+			cleanup.markFailed(f.file.ID)
+		}
+		if len(actual) == 0 {
+			return state, quotaConvergedStillShort, failure
+		}
+		taskIDs := []string{}
+		if taskID != "" {
+			taskIDs = append(taskIDs, taskID)
+		}
+		slog.WarnContext(ctx, "make_room_batch_partial", "uid", cleanup.uid, "account_id", cleanup.accountID,
+			"deleted_count", len(actual), "deleted_ids", candidateFileIDs(actual),
+			"task_ids", taskIDs, "need_bytes", need, "stage", stage, "err", failure)
+		deleted = actual
+	}
+
+	expectedFree := state.free
+	for _, f := range deleted {
+		expectedFree += f.file.Size
+	}
+	cleanup.recordBatch(deleted, taskID)
+
+	res, err := waitQuotaAfterDelete(ctx, client, state.usage, need, quotaSettleTimeout)
 	if err != nil {
 		return state, quotaConvergedStillShort, videoUpstreamMessage(err)
 	}
-	files := make([]pikpak.File, 0, len(items))
-	for _, f := range items {
-		if f.Kind == "drive#file" && !f.Trashed {
-			files = append(files, f)
+	confirmed := deleted
+	if res.outcome == quotaConvergedStillShort {
+		// A delete task can report complete while leaving some selected files
+		// behind. If the quota drop accounts for fewer bytes than the batch,
+		// re-list once to find what actually disappeared; the next round then
+		// plans from the real remaining shortfall and skips still-present files.
+		var expectedBytes int64
+		for _, f := range deleted {
+			expectedBytes += f.file.Size
 		}
-	}
-	sort.SliceStable(files, func(i, j int) bool {
-		return modifiedSortKey(files[i]) < modifiedSortKey(files[j])
-	})
-	for _, f := range files {
-		if state.free >= need {
-			return state, quotaConvergedEnough, nil
-		}
-		expectedFree := state.free + f.Size
-		taskID, err := client.BatchDelete(ctx, []string{f.ID})
-		if err != nil {
-			return state, quotaConvergedStillShort, videoUpstreamMessage(err)
-		}
-		if _, err := waitTask(ctx, client, taskID); err != nil {
-			return state, quotaConvergedStillShort, err
-		}
-		cleanup.recordDelete(f.ID, taskID)
-		slog.InfoContext(ctx, "make_room_delete", "uid", cleanup.uid, "account_id", cleanup.accountID,
-			"file_id", f.ID, "size", f.Size, "task_id", taskID, "stage", stage)
-
-		res, err := waitQuotaAfterDelete(ctx, client, state.usage, need, quotaSettleTimeout)
-		if err != nil {
-			return state, quotaConvergedStillShort, videoUpstreamMessage(err)
-		}
-		state = res.state
-		switch res.outcome {
-		case quotaConvergedEnough:
-			return state, quotaConvergedEnough, nil
-		case quotaConvergedStillShort:
-			// The release is accounted for and short; move to the next file.
-		case quotaLagTimeout:
-			qerr := &quotaSettleTimeoutError{
-				Deleted:    len(cleanup.deletedIDs),
-				LastTaskID: cleanup.lastTaskID(),
-				Free:       res.state.free,
-				Need:       need,
-				Timeout:    quotaSettleTimeout,
-				Attempts:   res.attempts,
-				LastUsage:  res.state.usage,
+		if actualDrop := state.usage - res.state.usage; actualDrop < expectedBytes {
+			if actual, remaining, verifyErr := partitionDeletedBatch(ctx, client, batch); verifyErr == nil && len(remaining) > 0 {
+				for _, f := range remaining {
+					cleanup.markFailed(f.file.ID)
+				}
+				cleanup.forgetDeleted(remaining)
+				confirmed = actual
 			}
-			slog.WarnContext(ctx, "quota_settle_timeout",
-				"uid", cleanup.uid, "account_id", cleanup.accountID,
-				"deleted_count", len(cleanup.deletedIDs),
-				"deleted_ids", cleanup.deletedIDs,
-				"task_ids", cleanup.taskIDs,
-				"need_bytes", need,
-				"expected_free_bytes", expectedFree,
-				"free_bytes", res.state.free,
-				"last_usage", res.state.usage,
-				"attempts", res.attempts,
-				"stage", stage,
-				"err", qerr)
-			return state, quotaLagTimeout, qerr
 		}
 	}
-	return state, quotaConvergedStillShort, nil
+	logCleanupDeletes(ctx, cleanup, confirmed, taskID)
+	switch res.outcome {
+	case quotaConvergedEnough, quotaConvergedStillShort:
+		return res.state, res.outcome, nil
+	case quotaLagTimeout:
+		qerr := &quotaSettleTimeoutError{
+			Deleted:    len(cleanup.deletedIDs),
+			LastTaskID: cleanup.lastTaskID(),
+			Free:       res.state.free,
+			Need:       need,
+			Timeout:    quotaSettleTimeout,
+			Attempts:   res.attempts,
+			LastUsage:  res.state.usage,
+		}
+		slog.WarnContext(ctx, "quota_settle_timeout",
+			"uid", cleanup.uid, "account_id", cleanup.accountID,
+			"deleted_count", len(cleanup.deletedIDs),
+			"deleted_ids", cleanup.deletedIDs,
+			"task_ids", cleanup.taskIDs,
+			"need_bytes", need,
+			"expected_free_bytes", expectedFree,
+			"free_bytes", res.state.free,
+			"last_usage", res.state.usage,
+			"attempts", res.attempts,
+			"stage", stage,
+			"err", qerr)
+		return res.state, quotaLagTimeout, qerr
+	}
+	return res.state, res.outcome, nil
+}
+
+func logCleanupDeletes(ctx context.Context, cleanup *roomCleanup, files []cleanupCandidate, taskID string) {
+	for _, f := range files {
+		slog.InfoContext(ctx, "make_room_delete", "uid", cleanup.uid, "account_id", cleanup.accountID,
+			"file_id", f.file.ID, "size", f.file.Size, "task_id", taskID, "stage", f.stage)
+	}
+}
+
+func waitDeleteTask(ctx context.Context, client *pikpak.Client, taskID string) error {
+	if taskID == "" {
+		return nil
+	}
+	task, ok, err := client.WaitTaskSettled(ctx, taskID, videoTaskTimeout, videoTaskInterval)
+	if err != nil {
+		return videoUpstreamMessage(err)
+	}
+	if ok {
+		return nil
+	}
+	if task.Phase == "PHASE_TYPE_ERROR" {
+		return errors.New("PikPak 删除任务失败，请稍后重试")
+	}
+	return errors.New("PikPak 删除任务超时，请稍后重试")
+}
+
+// partitionDeletedBatch re-lists candidates after a failed delete task to tell
+// which selected files actually disappeared and which are still present.
+func partitionDeletedBatch(ctx context.Context, client *pikpak.Client, batch []cleanupCandidate) (deleted, remaining []cleanupCandidate, err error) {
+	candidates, err := listCleanupCandidates(ctx, client)
+	if err != nil {
+		return nil, nil, err
+	}
+	present := make(map[string]bool, len(candidates))
+	for _, candidate := range candidates {
+		present[candidate.file.ID] = true
+	}
+	for _, candidate := range batch {
+		if present[candidate.file.ID] {
+			remaining = append(remaining, candidate)
+		} else {
+			deleted = append(deleted, candidate)
+		}
+	}
+	return deleted, remaining, nil
 }
 
 // modifiedSortKey normalises PikPak's timestamps for oldest-first sorting.
