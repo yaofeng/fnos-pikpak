@@ -114,8 +114,9 @@ func writeVideoError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusUnauthorized, "pikpak_reauth_required", err.Error())
 	case errors.Is(err, errAllAccountsFailed):
 		writeError(w, http.StatusTooManyRequests, "all_accounts_failed", err.Error())
-	case errors.Is(err, errSpaceInsufficient), errors.Is(err, errUpstream), errors.Is(err, errSessionLoad),
-		errors.Is(err, errVideoNoLink), errors.Is(err, errRestoreUnconfirmed):
+	case errors.Is(err, errSpaceInsufficient), errors.Is(err, errQuotaSettleTimeout),
+		errors.Is(err, errUpstream), errors.Is(err, errSessionLoad), errors.Is(err, errVideoNoLink),
+		errors.Is(err, errRestoreUnconfirmed):
 		writeError(w, http.StatusBadGateway, "video_failed", err.Error())
 	default:
 		writeError(w, http.StatusBadGateway, "video_failed", "视频准备失败，请稍后重试")

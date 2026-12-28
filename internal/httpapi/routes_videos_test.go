@@ -78,6 +78,26 @@ type videoUpstream struct {
 	// listsBeforeRestore counts live directory listings taken before any
 	// restore ran, which is what the pre-restore snapshot costs.
 	listsBeforeRestore int
+
+	// usageLagReads keeps reporting the pre-delete usage for that many
+	// /drive/v1/about responses after a delete; 0 reports the new usage at
+	// once. The file itself disappears immediately, like PikPak.
+	usageLagReads int
+	quotaLagLeft  int
+	staleUsage    int64
+	// requests records quota reads, deletes and restores in arrival order.
+	requests []string
+	// deleteBatches records the ids sent in each BatchDelete request.
+	deleteBatches [][]string
+	// deleteFailIDs makes batchDelete leave those files in place and settle
+	// its delete task as PHASE_TYPE_ERROR.
+	deleteFailIDs map[string]bool
+	// deleteSkipIDs leaves those files in place while the delete task still
+	// reports PHASE_TYPE_COMPLETE, like an upstream partial deletion.
+	deleteSkipIDs map[string]bool
+	// deleteTaskPhases maps each delete task id to its phase.
+	deleteTaskPhases map[string]string
+	nextDeleteTask   int
 }
 
 func fileEntry(id, name string, size int64, modified string) map[string]any {
@@ -93,12 +113,15 @@ func folderEntry(id, name string) map[string]any {
 
 func newVideoUpstream() *videoUpstream {
 	return &videoUpstream{
-		limit:         1000,
-		usage:         900,
-		folders:       map[string][]map[string]any{},
-		restored:      fileEntry("df1", "new.mp4", 50, "2026-11-20T10:00:00Z"),
-		restoreTaskID: "rt1",
-		detailStatus:  map[string]int{},
+		limit:            1000,
+		usage:            900,
+		folders:          map[string][]map[string]any{},
+		restored:         fileEntry("df1", "new.mp4", 50, "2026-11-20T10:00:00Z"),
+		restoreTaskID:    "rt1",
+		detailStatus:     map[string]int{},
+		deleteFailIDs:    map[string]bool{},
+		deleteSkipIDs:    map[string]bool{},
+		deleteTaskPhases: map[string]string{},
 	}
 }
 
@@ -156,10 +179,43 @@ func (u *videoUpstream) snapshot() (deleted, moved []string, restores, aboutCall
 	return append([]string(nil), u.deleted...), append([]string(nil), u.moved...), u.restores, u.aboutCalls
 }
 
+// trace returns the quota/delete/restore requests in the order they arrived.
+func (u *videoUpstream) trace() []string {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return append([]string(nil), u.requests...)
+}
+
+func (u *videoUpstream) requestCounts() map[string]int {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	out := make(map[string]int)
+	for _, name := range u.requests {
+		out[name]++
+	}
+	return out
+}
+
+func (u *videoUpstream) recordRequest(name string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.requests = append(u.requests, name)
+}
+
 func (u *videoUpstream) renames() []string {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	return append([]string(nil), u.renamed...)
+}
+
+func (u *videoUpstream) batchDeletes() [][]string {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	out := make([][]string, len(u.deleteBatches))
+	for i, batch := range u.deleteBatches {
+		out[i] = append([]string(nil), batch...)
+	}
+	return out
 }
 
 func (u *videoUpstream) taskCallsCount() int {
@@ -174,8 +230,13 @@ func (u *videoUpstream) handler() http.Handler {
 	mux.HandleFunc("/drive/v1/about", func(w http.ResponseWriter, r *http.Request) {
 		u.mu.Lock()
 		u.aboutCalls++
+		reportedUsage := u.usage
+		if u.quotaLagLeft > 0 {
+			reportedUsage = u.staleUsage
+			u.quotaLagLeft--
+		}
 		body := map[string]any{"quota": map[string]any{
-			"limit": jsonInt(u.limit), "usage": jsonInt(u.usage),
+			"limit": jsonInt(u.limit), "usage": jsonInt(reportedUsage),
 		}}
 		u.mu.Unlock()
 		_ = json.NewEncoder(w).Encode(body)
@@ -246,9 +307,14 @@ func (u *videoUpstream) handler() http.Handler {
 	})
 
 	mux.HandleFunc("/drive/v1/tasks/", func(w http.ResponseWriter, r *http.Request) {
+		id := strings.TrimPrefix(r.URL.Path, "/drive/v1/tasks/")
 		u.mu.Lock()
 		u.taskCalls++
-		body := map[string]any{"phase": "PHASE_TYPE_COMPLETE"}
+		phase := "PHASE_TYPE_COMPLETE"
+		if p, ok := u.deleteTaskPhases[id]; ok {
+			phase = p
+		}
+		body := map[string]any{"phase": phase}
 		if u.taskFileID != "" {
 			body["file_id"] = u.taskFileID
 		}
@@ -348,14 +414,32 @@ func (u *videoUpstream) handler() http.Handler {
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		u.mu.Lock()
+		u.deleteBatches = append(u.deleteBatches, append([]string(nil), body.IDs...))
+		u.nextDeleteTask++
+		taskID := "d" + strconv.Itoa(u.nextDeleteTask)
+		hadFailure := false
 		for _, id := range body.IDs {
+			if u.deleteFailIDs[id] {
+				hadFailure = true
+				continue
+			}
+			if u.deleteSkipIDs[id] {
+				continue
+			}
 			if size, ok := u.take(id); ok {
+				if u.usageLagReads > 0 && u.quotaLagLeft == 0 {
+					u.staleUsage = u.usage
+					u.quotaLagLeft = u.usageLagReads
+				}
 				u.usage -= size
 				u.deleted = append(u.deleted, id)
 			}
 		}
+		if hadFailure {
+			u.deleteTaskPhases[taskID] = "PHASE_TYPE_ERROR"
+		}
 		u.mu.Unlock()
-		_ = json.NewEncoder(w).Encode(map[string]any{"task_id": "d1"})
+		_ = json.NewEncoder(w).Encode(map[string]any{"task_id": taskID})
 	})
 
 	mux.HandleFunc("/drive/v1/files:batchUntrash", func(w http.ResponseWriter, r *http.Request) {
@@ -427,7 +511,17 @@ func (u *videoUpstream) handler() http.Handler {
 		_ = json.NewEncoder(w).Encode(map[string]any{"task_id": "m1"})
 	})
 
-	return mux
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/drive/v1/about":
+			u.recordRequest("about")
+		case "/drive/v1/files:batchDelete":
+			u.recordRequest("delete")
+		case "/drive/v1/share/restore":
+			u.recordRequest("restore")
+		}
+		mux.ServeHTTP(w, r)
+	})
 }
 
 // jsonInt formats a number the way PikPak sends quota values: as a string.

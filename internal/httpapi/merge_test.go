@@ -80,6 +80,7 @@ func TestIsAccountLevelErr(t *testing.T) {
 		&pikpak.APIError{Status: http.StatusTooManyRequests},
 		&pikpak.APIError{Status: http.StatusInternalServerError},
 		errSpaceInsufficient,
+		&quotaSettleTimeoutError{Deleted: 1, Need: 50, Free: 10},
 	} {
 		if !isAccountLevelErr(err) {
 			t.Fatalf("%v should be account-level", err)

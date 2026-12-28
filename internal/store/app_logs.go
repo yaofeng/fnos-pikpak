@@ -91,6 +91,8 @@ var appLogAllowedFields = map[string]bool{
 	"size":                true,
 	"need_bytes":          true,
 	"free_bytes":          true,
+	"expected_free_bytes": true,
+	"last_usage":          true,
 	"has_task_id":         true,
 	"rounds":              true,
 	"candidates":          true,
